@@ -123,6 +123,35 @@ impl<D: DmaDirection> Common<D> {
         let offset = self.alloc_range.start;
         self.data_range.start - offset..self.data_range.end - offset
     }
+
+    fn memory_usage(&self) -> usize {
+        let alloc_size = self.alloc_range.end - self.alloc_range.start;
+        // Account for the packet metadata.
+        let common_size = size_of::<Self>();
+
+        alloc_size + common_size
+    }
+
+    fn clone(&self) -> Result<Box<RxCommon>> {
+        let total_len = self.data_range.end - self.alloc_range.start;
+        let headroom_len = self.data_range.start - self.alloc_range.start;
+
+        let nframes = total_len.div_ceil(PAGE_SIZE);
+        let segment = FrameAllocOptions::new().alloc_segment(nframes)?;
+
+        let mut writer = segment.writer();
+        writer.skip(headroom_len).limit(total_len - headroom_len);
+        writer.write(self.segment.reader().skip(self.data_range.start));
+
+        let common = Common {
+            segment: segment.into(),
+            alloc_range: 0..nframes * PAGE_SIZE,
+            data_range: headroom_len..total_len,
+            dma_buffer: None,
+        };
+
+        Ok(Box::new(common))
+    }
 }
 
 type TxCommon = Common<ToDevice>;
@@ -146,7 +175,7 @@ impl<L: Layer> FreshTxPacket<L> {
 
         let common = Common {
             segment,
-            alloc_range: 0..total_len,
+            alloc_range: 0..nframes * PAGE_SIZE,
             data_range: head_room_size..head_room_size,
             dma_buffer: None,
         };
@@ -270,6 +299,14 @@ impl<L> TxPacket<L> {
         self.0.data_range.end - self.0.data_range.start
     }
 
+    /// Returns the number of bytes used to account for memory usage.
+    ///
+    /// The return value should not change for the same packet, regardless of operations such as
+    /// [`Self::pack`].
+    pub fn memory_usage(&self) -> usize {
+        self.0.memory_usage()
+    }
+
     /// Returns a writer that can prepend a header at `header_len` bytes before the `L` layer.
     ///
     /// # Panics
@@ -317,6 +354,12 @@ impl<L> TxPacket<L> {
             dma_buffer: None,
         });
         Some(RxPacket(common, PhantomData))
+    }
+
+    /// Creates a cloned RX packet by copying the payload.
+    pub fn clone_rx_packet(&self) -> Result<RxPacket<L>> {
+        let common = self.0.clone()?;
+        Ok(RxPacket(common, PhantomData))
     }
 }
 
@@ -500,6 +543,14 @@ impl<L> RxPacket<L> {
         self.0.data_range.end - self.0.data_range.start
     }
 
+    /// Rreturns the number of bytes used to account for memory usage.
+    ///
+    /// The return value should not change for the same packet, regardless of operations such as
+    /// [`Self::peel`].
+    pub fn memory_usage(&self) -> usize {
+        self.0.memory_usage()
+    }
+
     /// Truncates the number of bytes at the `L` layter to `len`.
     ///
     /// # Panics
@@ -508,6 +559,13 @@ impl<L> RxPacket<L> {
     pub fn truncate(&mut self, len: usize) {
         assert!(len <= self.0.data_range.end - self.0.data_range.start);
         self.0.data_range.end = self.0.data_range.start + len;
+    }
+
+    /// Creates a cloned packet by copying the payload.
+    #[expect(clippy::should_implement_trait)]
+    pub fn clone(&self) -> Result<Self> {
+        let common = self.0.clone()?;
+        Ok(Self(common, PhantomData))
     }
 }
 
