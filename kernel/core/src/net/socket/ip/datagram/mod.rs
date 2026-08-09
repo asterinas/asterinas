@@ -21,7 +21,7 @@ use crate::{
             private::SocketPrivate,
             util::{
                 MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
-                datagram_common::{Bound, Inner, select_remote_and_bind_mut},
+                datagram_common::{Inner, select_remote_and_bind_mut},
                 options::{
                     GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
                 },
@@ -79,11 +79,17 @@ impl DatagramSocket {
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
     ) -> Result<(RecvOutput, SocketAddr)> {
-        let result = self
-            .inner
-            .lock()
-            .try_recv(writer, flags)
-            .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?;
+        let result = {
+            let mut inner = self.inner.lock();
+            let Inner::Bound(bound_datagram) = &mut *inner else {
+                return Err(errno!(EAGAIN, "the socket is not bound"));
+            };
+
+            bound_datagram
+                .try_recv(writer, flags)
+                .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?
+        };
+
         self.pollee.invalidate();
 
         Ok(result)
@@ -105,7 +111,7 @@ impl DatagramSocket {
                 inner.bind_ephemeral(remote_endpoint, &self.pollee)
             },
             |bound_datagram, remote_endpoint| {
-                let sent_bytes = bound_datagram.try_send(reader, remote_endpoint, flags, ())?;
+                let sent_bytes = bound_datagram.try_send(reader, remote_endpoint, flags)?;
                 let iface_to_poll = bound_datagram.iface().clone();
                 Ok((sent_bytes, iface_to_poll))
             },
@@ -218,8 +224,9 @@ impl Socket for DatagramSocket {
             warn!("sending control message is not supported");
         }
 
-        // TODO: Block if the send buffer is full
-        self.try_send(reader, endpoint.as_ref(), flags)
+        self.block_on(IoEvents::OUT, self.timeouts.send_timeout(), || {
+            self.try_send(reader, endpoint.as_ref(), flags)
+        })
     }
 
     fn recvmsg(
