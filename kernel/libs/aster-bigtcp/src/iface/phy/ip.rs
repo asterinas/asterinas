@@ -58,9 +58,18 @@ impl<D: WithDevice, E: Ext> IpIface<D, E> {
     }
 }
 
-impl<D, E: Ext> IfaceInternal<E> for IpIface<D, E> {
+impl<D: WithDevice, E: Ext> IfaceInternal<E> for IpIface<D, E> {
     fn common(&self) -> &IfaceCommon<E> {
         &self.common
+    }
+
+    fn alloc_buffer_to_dst(
+        &self,
+        dst_addr: wire::IpAddress,
+        payload_len: usize,
+    ) -> Result<FreshTxPacket, ostd::Error> {
+        self.common
+            .alloc_buffer_to_dst::<D::Device>(dst_addr, payload_len)
     }
 }
 
