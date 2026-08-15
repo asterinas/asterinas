@@ -75,9 +75,16 @@ pub trait WithDevice: Send + Sync {
     // the device lock.
     type Device: AnyNetworkDevice;
 
+    /// The maximum number of packets that can be received in a single polling round.
+    const RX_BUDGET: usize;
+
     fn with<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mut dyn AnyNetworkDevice) -> R;
+
+    /// The callback will be invoked if [`Self::RX_BUDGET`] has been reached in a single polling
+    /// round but there are still packets pending.
+    fn on_rx_exhausted();
 }
 
 /// Creates a smoltcp [`Interface`] with the specified capabilities.
