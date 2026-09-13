@@ -3,7 +3,7 @@
 SUBDIRS := \
 	empty_write \
 	exfat \
-	ext2 \
+	ext \
 	fdatasync \
 	getcwd \
 	inotify \
