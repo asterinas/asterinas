@@ -1,0 +1,121 @@
+# Extent preallocation, hole punching and range operations
+ext4/001
+ext4/046
+generic/213
+generic/214
+generic/312
+generic/438
+generic/568
+generic/590
+generic/619
+
+# File offsets near 2^63 exceed the extent logical block limit
+generic/466
+
+# Bigalloc and meta_bg
+ext4/003
+ext4/025
+
+# The guest lacks the dump utility
+ext4/004
+
+# Changing the extent flag with chattr -e
+ext4/005
+
+# Metadata fuzzing requires e2fuzz and a fully populated filesystem
+ext4/006
+
+# Metadata checksum tests, including MMP, journal and xattr blocks
+ext4/007
+ext4/008
+ext4/009
+ext4/010
+ext4/011
+ext4/012
+ext4/013
+ext4/014
+ext4/015
+ext4/016
+ext4/017
+ext4/018
+ext4/019
+
+# Online defragmentation
+ext4/020
+ext4/301
+ext4/302
+ext4/303
+ext4/304
+ext4/307
+ext4/308
+
+# Journal, recovery and checkpoint operations
+ext4/021
+ext4/037
+ext4/039
+ext4/044
+ext4/050
+ext4/051
+
+# Extended attributes with large inodes or external attribute inodes
+ext4/022
+ext4/026
+
+# Metadata population requires hole punching and indexed directories
+ext4/023
+
+# Filesystem encryption
+ext4/024
+
+# FS_IOC_GETFSMAP
+ext4/027
+ext4/028
+ext4/029
+
+# DAX
+ext4/030
+ext4/031
+ext4/047
+
+# Online resize
+ext4/032
+ext4/033
+ext4/035
+ext4/056
+ext4/059
+ext4/060
+ext4/306
+
+# Quotas and mount options
+ext4/034
+ext4/053
+ext4/055
+
+# Mount-time orphan recovery
+ext4/036
+ext4/038
+
+# Indexed or large directories
+ext4/045
+ext4/048
+ext4/052
+
+# 4096-byte inodes and lazy inode table initialization
+ext4/049
+
+# 1 KiB blocks and hole punching
+ext4/054
+
+# UUID ioctls and metadata_csum_seed
+ext4/057
+
+# Atomic writes
+ext4/061
+ext4/062
+ext4/063
+
+# Synchronous inode flag (chattr +S)
+ext4/271
+
+# Linux mb_groups procfs interface
+ext4/305

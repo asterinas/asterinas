@@ -1,0 +1,18 @@
+# Regression tests selected by the mounted filesystem profile.
+file_io
+namei
+open_dir
+open_unlink
+permissions
+readdir
+rename
+rmdir
+short_rw
+sparse
+sticky
+symlink
+unix_socket
+preadv_short_read
+fallocate
+mknod
+xattr

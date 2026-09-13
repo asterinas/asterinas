@@ -14,7 +14,9 @@
 
 #include "../../common/test.h"
 
-#define FILE_PATH "/ext2/aster_preadv_short_read"
+#include "fs_test.h"
+
+#define FILE_PATH EXT_TEST_ROOT "/aster_preadv_short_read"
 #define BLOCK_SIZE 4096
 #define SENTINEL 0xAA
 #define ROUNDS 20000
