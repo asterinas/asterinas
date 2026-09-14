@@ -54,8 +54,8 @@ pub(super) const DOT_DOT_BYTE: &[u8] = b"..";
 /// The `name` slice borrows from the iterator's reusable name buffer.
 #[derive(Clone, Debug)]
 pub(super) struct DirEntry<'a> {
-    pub header: DirEntryHeader,
-    pub name: &'a [u8],
+    pub(super) header: DirEntryHeader,
+    pub(super) name: &'a [u8],
 }
 
 #[repr(u8)]
@@ -105,10 +105,10 @@ impl From<InodeType> for DirEntryFileType {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(super) struct DirEntryHeader {
-    pub ino: u32,
-    pub rec_len: u16,
-    pub name_len: u8,
-    pub file_type: u8,
+    pub(super) ino: u32,
+    pub(super) rec_len: u16,
+    pub(super) name_len: u8,
+    pub(super) file_type: u8,
 }
 
 const_assert!(size_of::<DirEntryHeader>() == 8);
