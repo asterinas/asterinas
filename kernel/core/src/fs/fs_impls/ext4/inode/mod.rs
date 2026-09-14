@@ -26,7 +26,8 @@
 //! - `InodeInner` — the `RwMutex`-guarded interior: the dirty descriptor
 //!   and the type-specific inode payload.
 //! - `InodeDesc` — a decoded, Rust-typed mirror of all on-disk inode fields.
-//! - `RawInode` — the 128-byte on-disk layout (`#[repr(C)]`); converted
+//! - `RawInode` — the 256-byte ext4 disk layout (`#[repr(C)]`); transferred
+//!   according to the volume's 128- or 256-byte inode slot size and converted
 //!   to/from `InodeDesc` at I/O boundaries.
 //!
 //! # Submodules
@@ -104,7 +105,7 @@ pub(super) type Ext4Ino = u32;
 
 /// Ext4 file permission bits (lower 12 bits of `i_mode`).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct FilePerm(u16);
+pub(in ext4) struct FilePerm(u16);
 
 impl FilePerm {
     /// Constructs a `FilePerm` from raw permission bits, discarding unknown bits.
@@ -130,7 +131,7 @@ impl FilePerm {
 /// bitmaps belong to the parent `Ext4` and `BlockGroup`. See the module-level
 /// documentation, especially the `Locking` section, for the full lock ordering
 /// across inode, filesystem, and block-group layers.
-pub(crate) struct Inode {
+pub(in ext4) struct Inode {
     ino: Ext4Ino,
     type_: InodeType,
     inner: RwMutex<InodeInner>,
@@ -145,11 +146,12 @@ impl Inode {
     /// Creates a new `Inode` and returns it wrapped in `Arc`.
     pub(super) fn new(
         ino: Ext4Ino,
-        type_: InodeType,
-        inode_desc: Dirty<InodeDesc>,
+        inode_desc: InodeDesc,
+        inode_size: usize,
         block_group_idx: usize,
         fs: Weak<Ext4>,
     ) -> Arc<Self> {
+        let type_ = inode_desc.type_;
         Arc::new_cyclic(|weak_self: &Weak<Self>| {
             let xattr = match type_ {
                 InodeType::Dir | InodeType::File => Some(Xattr::new(
@@ -166,7 +168,7 @@ impl Inode {
             Self {
                 ino,
                 type_,
-                inner: RwMutex::new(InodeInner::new(inode_desc, fs.clone())),
+                inner: RwMutex::new(InodeInner::new(inode_desc, inode_size, fs.clone())),
                 block_group_idx,
                 fs,
                 xattr,
@@ -251,9 +253,15 @@ pub(super) struct InodeDesc {
     file_acl: u32,
     generation: u32,
     block_ptrs: [u32; RAW_BLOCK_PTRS_LEN],
+    /// Original disk image used to preserve fields that this driver does not model.
+    raw: RawInode,
 }
 
 impl InodeDesc {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the arguments describe the initial on-disk inode attributes"
+    )]
     pub(super) fn new(
         type_: InodeType,
         perm: FilePerm,
@@ -262,7 +270,9 @@ impl InodeDesc {
         link_count: u16,
         generation: u32,
         now: Duration,
+        extent_based: bool,
     ) -> Self {
+        let extent_based = extent_based && matches!(type_, InodeType::File | InodeType::Dir);
         Self {
             type_,
             perm,
@@ -275,16 +285,28 @@ impl InodeDesc {
             dtime: Duration::ZERO,
             link_count,
             sector_count: 0,
-            flags: FileFlags::empty(),
+            flags: if extent_based {
+                FileFlags::EXTENTS
+            } else {
+                FileFlags::empty()
+            },
             file_acl: 0,
             generation,
-            block_ptrs: [0; RAW_BLOCK_PTRS_LEN],
+            block_ptrs: if extent_based {
+                block_mapping::extent::empty_extent_root()
+            } else {
+                [0; RAW_BLOCK_PTRS_LEN]
+            },
+            raw: RawInode::default(),
         }
     }
 
-    /// Returns the inode type stored in this descriptor.
-    pub(super) fn type_(&self) -> InodeType {
-        self.type_
+    pub(super) fn uses_extents(&self) -> bool {
+        self.flags.contains(FileFlags::EXTENTS)
+    }
+
+    pub(super) fn is_indexed_directory(&self) -> bool {
+        self.type_ == InodeType::Dir && self.flags.contains(FileFlags::INDEX_DIR)
     }
 }
 
@@ -319,6 +341,9 @@ impl TryFrom<&RawInode> for InodeDesc {
 
         let flags =
             FileFlags::from_bits(raw.flags).ok_or_else(|| errno!(EIO, "invalid inode flags"))?;
+        if flags.contains(FileFlags::EXTENTS) {
+            block_mapping::extent::validate_extent_root(raw.block)?;
+        }
         let raw_block_ptrs = RawBlockPtrs::new(raw.sector_count, raw.block);
 
         Ok(InodeDesc {
@@ -337,6 +362,7 @@ impl TryFrom<&RawInode> for InodeDesc {
             file_acl: raw.file_acl,
             generation: raw.generation,
             block_ptrs: raw_block_ptrs.block_ptrs,
+            raw: *raw,
         })
     }
 }
@@ -355,70 +381,90 @@ impl From<&InodeDesc> for RawInode {
             (desc.size as u32, 0)
         };
 
-        Self {
-            mode,
-            uid,
-            size_lo,
-            atime: utils::duration_to_ext2_secs(desc.atime),
-            ctime: utils::duration_to_ext2_secs(desc.ctime),
-            mtime: utils::duration_to_ext2_secs(desc.mtime),
-            dtime: utils::duration_to_ext2_secs(desc.dtime),
-            gid,
-            link_count: desc.link_count,
-            sector_count: desc.sector_count,
-            flags: desc.flags.bits(),
-            osd1: 0,
-            block: desc.block_ptrs,
-            generation: desc.generation,
-            file_acl: desc.file_acl,
-            size_high,
-            faddr: 0,
-            frag: 0,
-            fsize: 0,
-            pad1: 0,
-            uid_high,
-            gid_high,
-            reserved2: 0,
-        }
+        let mut raw = desc.raw;
+        raw.mode = mode;
+        raw.uid = uid;
+        raw.size_lo = size_lo;
+        raw.atime = utils::duration_to_ext2_secs(desc.atime);
+        raw.ctime = utils::duration_to_ext2_secs(desc.ctime);
+        raw.mtime = utils::duration_to_ext2_secs(desc.mtime);
+        raw.dtime = utils::duration_to_ext2_secs(desc.dtime);
+        raw.gid = gid;
+        raw.link_count = desc.link_count;
+        raw.sector_count = desc.sector_count;
+        raw.flags = desc.flags.bits();
+        raw.block = desc.block_ptrs;
+        raw.generation = desc.generation;
+        raw.file_acl = desc.file_acl;
+        raw.size_high = size_high;
+        raw.uid_high = uid_high;
+        raw.gid_high = gid_high;
+        raw
     }
 }
 
-/// On-disk inode structure (128 bytes for GOOD_OLD_REV).
+/// On-disk inode structure used by ext4's default 256-byte inode format.
+///
+/// The first 128 bytes are layout-compatible with ext2. Callers must honor the
+/// filesystem's actual inode slot size when transferring this structure.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod)]
+#[derive(Clone, Copy, Debug, Default, Pod)]
 pub(super) struct RawInode {
-    pub mode: u16,                        // i_mode
-    pub uid: u16,                         // i_uid (low 16 bits)
-    pub size_lo: u32,                     // i_size
-    pub atime: u32,                       // i_atime
-    pub ctime: u32,                       // i_ctime
-    pub mtime: u32,                       // i_mtime
-    pub dtime: u32,                       // i_dtime
-    pub gid: u16,                         // i_gid (low 16 bits)
-    pub link_count: u16,                  // i_link_count
-    pub sector_count: u32,                // i_blocks (512-byte sectors)
-    pub flags: u32,                       // i_flags
-    pub osd1: u32,                        // osd1.linux1.l_i_reserved1
-    pub block: [u32; RAW_BLOCK_PTRS_LEN], // i_block
-    pub generation: u32,                  // i_generation
-    pub file_acl: u32,                    // i_file_acl
-    pub size_high: u32,                   // i_dir_acl (size high)
-    pub faddr: u32,                       // i_faddr
-    pub frag: u8,                         // osd2.linux2.l_i_frag
-    pub fsize: u8,                        // osd2.linux2.l_i_fsize
-    pub pad1: u16,                        // osd2.linux2.i_pad1
-    pub uid_high: u16,                    // osd2.linux2.l_i_uid_high
-    pub gid_high: u16,                    // osd2.linux2.l_i_gid_high
-    pub reserved2: u32,                   // osd2.linux2.l_i_reserved2
+    pub(in ext4) mode: u16,                        // i_mode
+    pub(in ext4) uid: u16,                         // i_uid (low 16 bits)
+    pub(in ext4) size_lo: u32,                     // i_size
+    pub(in ext4) atime: u32,                       // i_atime
+    pub(in ext4) ctime: u32,                       // i_ctime
+    pub(in ext4) mtime: u32,                       // i_mtime
+    pub(in ext4) dtime: u32,                       // i_dtime
+    pub(in ext4) gid: u16,                         // i_gid (low 16 bits)
+    pub(in ext4) link_count: u16,                  // i_link_count
+    pub(in ext4) sector_count: u32,                // i_blocks (512-byte sectors)
+    pub(in ext4) flags: u32,                       // i_flags
+    pub(in ext4) osd1: u32,                        // osd1.linux1.l_i_reserved1
+    pub(in ext4) block: [u32; RAW_BLOCK_PTRS_LEN], // i_block
+    pub(in ext4) generation: u32,                  // i_generation
+    pub(in ext4) file_acl: u32,                    // i_file_acl_lo
+    pub(in ext4) size_high: u32,                   // i_dir_acl (size high)
+    pub(in ext4) obso_faddr: u32,                  // i_obso_faddr
+    pub(in ext4) blocks_high: u16,                 // osd2.linux2.l_i_blocks_high
+    pub(in ext4) file_acl_high: u16,               // osd2.linux2.l_i_file_acl_high
+    pub(in ext4) uid_high: u16,                    // osd2.linux2.l_i_uid_high
+    pub(in ext4) gid_high: u16,                    // osd2.linux2.l_i_gid_high
+    pub(in ext4) checksum_lo: u16,                 // osd2.linux2.l_i_checksum_lo
+    pub(in ext4) osd2_reserved: u16,               // osd2.linux2.l_i_reserved
+    pub(in ext4) extra_isize: u16,                 // i_extra_isize
+    pub(in ext4) checksum_hi: u16,                 // i_checksum_hi
+    pub(in ext4) ctime_extra: u32,                 // i_ctime_extra
+    pub(in ext4) mtime_extra: u32,                 // i_mtime_extra
+    pub(in ext4) atime_extra: u32,                 // i_atime_extra
+    pub(in ext4) crtime: u32,                      // i_crtime
+    pub(in ext4) crtime_extra: u32,                // i_crtime_extra
+    pub(in ext4) version_hi: u32,                  // i_version_hi
+    pub(in ext4) projid: u32,                      // i_projid
+    pub tail: InodeTail,
 }
 
-const_assert!(size_of::<RawInode>() == 128);
+/// Unmodeled bytes in a 256-byte ext4 inode.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct InodeTail([u8; 96]);
+
+impl Default for InodeTail {
+    fn default() -> Self {
+        Self([0; 96])
+    }
+}
+
+const_assert!(size_of::<RawInode>() == 256);
 
 /// Interior of `Inode` guarded by a single `RwMutex`.
 #[derive(Debug)]
 struct InodeInner {
     /// Full persistence mirror of the on-disk inode.
     desc: Dirty<InodeDesc>,
+    /// Legacy 128-byte inodes store timestamps in whole seconds.
+    seconds_only: bool,
     /// Type-specific payload stored in ext2's overloaded `i_block` area.
     payload: InodePayload,
 }
@@ -440,11 +486,19 @@ enum InodePayload {
 }
 
 impl InodeInner {
-    fn new(inode_desc: Dirty<InodeDesc>, fs: Weak<Ext4>) -> Self {
+    fn new(mut inode_desc: InodeDesc, inode_size: usize, fs: Weak<Ext4>) -> Self {
+        let seconds_only = inode_size == 128;
+        if seconds_only {
+            inode_desc.atime = Duration::from_secs(inode_desc.atime.as_secs());
+            inode_desc.mtime = Duration::from_secs(inode_desc.mtime.as_secs());
+            inode_desc.ctime = Duration::from_secs(inode_desc.ctime.as_secs());
+        }
+        let inode_desc = Dirty::new(inode_desc);
         let payload = InodePayload::new(&inode_desc, fs);
 
         Self {
             desc: inode_desc,
+            seconds_only,
             payload,
         }
     }
@@ -530,8 +584,20 @@ impl InodeInner {
         self.desc.size as usize
     }
 
+    fn uses_extents(&self) -> bool {
+        self.desc.flags.contains(FileFlags::EXTENTS)
+    }
+
     fn set_file_size(&mut self, new_size: usize) {
         self.desc.size = new_size as u64;
+    }
+
+    fn truncate_time(&self, time: Duration) -> Duration {
+        if self.seconds_only {
+            Duration::from_secs(time.as_secs())
+        } else {
+            time
+        }
     }
 
     fn atime(&self) -> Duration {
@@ -539,7 +605,7 @@ impl InodeInner {
     }
 
     fn set_atime(&mut self, time: Duration) {
-        self.desc.atime = time;
+        self.desc.atime = self.truncate_time(time);
     }
 
     fn mtime(&self) -> Duration {
@@ -547,7 +613,7 @@ impl InodeInner {
     }
 
     fn set_mtime(&mut self, time: Duration) {
-        self.desc.mtime = time;
+        self.desc.mtime = self.truncate_time(time);
     }
 
     fn ctime(&self) -> Duration {
@@ -555,7 +621,7 @@ impl InodeInner {
     }
 
     fn set_ctime(&mut self, time: Duration) {
-        self.desc.ctime = time;
+        self.desc.ctime = self.truncate_time(time);
     }
 
     fn set_mtime_ctime(&mut self, time: Duration) {
@@ -597,15 +663,16 @@ impl InodeInner {
 impl InodePayload {
     fn new(inode_desc: &Dirty<InodeDesc>, fs: Weak<Ext4>) -> Self {
         let raw_block_ptrs = RawBlockPtrs::new(inode_desc.sector_count, inode_desc.block_ptrs);
+        let extent_based = inode_desc.flags.contains(FileFlags::EXTENTS);
         match inode_desc.type_ {
             InodeType::File | InodeType::Dir => {
-                Self::new_data_backed(inode_desc.size as usize, raw_block_ptrs, fs)
+                Self::new_data_backed(inode_desc.size as usize, raw_block_ptrs, fs, extent_based)
             }
             InodeType::SymLink if Self::is_fast_symlink(inode_desc) => Self::FastSymlink {
                 target: FastSymlinkTarget::new(inode_desc.block_ptrs),
             },
             InodeType::SymLink => {
-                Self::new_data_backed(inode_desc.size as usize, raw_block_ptrs, fs)
+                Self::new_data_backed(inode_desc.size as usize, raw_block_ptrs, fs, extent_based)
             }
             InodeType::CharDevice | InodeType::BlockDevice => Self::Device {
                 device_id: raw_block_ptrs.read_device_id(),
@@ -614,10 +681,20 @@ impl InodePayload {
         }
     }
 
-    fn new_data_backed(size: usize, raw_block_ptrs: RawBlockPtrs, fs: Weak<Ext4>) -> Self {
+    fn new_data_backed(
+        size: usize,
+        raw_block_ptrs: RawBlockPtrs,
+        fs: Weak<Ext4>,
+        extent_based: bool,
+    ) -> Self {
         let page_cache_size = size.align_up(PAGE_SIZE);
         let page_count = page_cache_size / PAGE_SIZE;
-        let block_manager = Arc::new(BlockMapping::new_indirect(raw_block_ptrs, fs, page_count));
+        let block_manager = Arc::new(if extent_based {
+            BlockMapping::new_extent(raw_block_ptrs, fs, page_count)
+                .expect("extent root was validated while decoding the inode")
+        } else {
+            BlockMapping::new_indirect(raw_block_ptrs, fs, page_count)
+        });
         let page_cache_backend: Weak<dyn PageCacheBackend> = Arc::downgrade(&block_manager) as _;
         // Keep page-cache capacity aligned with inode size so `npages`/VMO window
         // and on-disk data extent stay consistent from mount time.
@@ -712,6 +789,8 @@ bitflags! {
         const DIR_SYNC     = 1 << 16;
         /// Top of directory hierarchies.
         const TOP_DIR      = 1 << 17;
+        /// `i_block` contains an extent tree.
+        const EXTENTS      = 1 << 19;
         /// Reserved for the ext2 library.
         const RESERVED     = 1 << 31;
     }
@@ -732,10 +811,15 @@ mod test {
         let block_index = offset_bytes / BLOCK_SIZE;
         let offset_in_block = offset_bytes % BLOCK_SIZE;
         let table_block = f.descs[group_idx].inode_table_bid + block_index as u32;
+        let mut raw = RawInode::default();
         f.disk
             .segment()
-            .read_val(Bid::new(table_block as u64).to_offset() + offset_in_block)
-            .unwrap()
+            .read_bytes(
+                Bid::new(table_block as u64).to_offset() + offset_in_block,
+                &mut raw.as_mut_bytes()[..inode_size],
+            )
+            .unwrap();
+        raw
     }
 
     /// Builds a live in-memory file inode (not on disk) for low-level tests.
