@@ -23,7 +23,7 @@ pub(crate) mod oops;
 mod softirqd;
 mod stats;
 pub(crate) mod task;
-pub(crate) mod work_queue;
+pub mod work_queue;
 
 pub(crate) use self::stats::collect_context_switch_count;
 

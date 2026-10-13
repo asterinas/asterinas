@@ -67,7 +67,8 @@
 use intrusive_collections::linked_list::LinkedList;
 use ostd::cpu::{CpuId, CpuSet};
 use spin::Once;
-use work_item::{WorkItem, WorkItemAdapter};
+pub use work_item::WorkItem;
+use work_item::WorkItemAdapter;
 use worker_pool::WorkerPool;
 
 use crate::prelude::*;
@@ -92,7 +93,7 @@ where
 }
 
 /// Submits a work item to a global work queue.
-pub(crate) fn submit_work_item(work_item: Arc<WorkItem>, work_priority: WorkPriority) -> bool {
+pub fn submit_work_item(work_item: Arc<WorkItem>, work_priority: WorkPriority) -> bool {
     match work_priority {
         WorkPriority::High => WORKQUEUE_GLOBAL_HIGH_PRI
             .get()
@@ -209,7 +210,7 @@ impl Drop for WorkQueue {
 }
 
 #[derive(PartialEq)]
-pub(crate) enum WorkPriority {
+pub enum WorkPriority {
     High,
     Normal,
 }
