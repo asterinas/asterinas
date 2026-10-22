@@ -199,7 +199,7 @@ impl BlockGroup {
         let filesystem = fs
             .upgrade()
             .ok_or_else(|| errno!(EIO, "filesystem already dropped"))?;
-        if inode_desc.uses_extents() && !filesystem.super_block().has_extents() {
+        if inode_desc.uses_extents() && !filesystem.has_extents() {
             return Err(errno!(
                 EUCLEAN,
                 "extent inode found on a filesystem without the extents feature"
