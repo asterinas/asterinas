@@ -26,12 +26,8 @@ static const struct device_spec root_bus_devices[] = {
 		.subsystem = "/sys/bus/pci",
 		.attributes = pci_attributes,
 	},
-	/*
-	 * VirtIO block device backed by `ext2.img` through `drive=x0`.
-	 * `bus=pcie.0,addr=0x6` selects bus 0, device 6, with function 0 by default.
-	 */
 	{
-		.path = "/sys/devices/pci0000:00/0000:00:06.0",
+		.path = Q35_PCI_PATH(Q35_EXT2_SLOT),
 		.subsystem = "/sys/bus/pci",
 		.driver = "/sys/bus/pci/drivers/virtio-pci",
 		.attributes = pci_attributes,
@@ -46,12 +42,8 @@ static const struct device_spec normal_devices[] = {
 		.subsystem = "/sys/bus/pci",
 		.attributes = pci_attributes,
 	},
-	/*
-	 * NVMe controller backed by `nvme0n1.img` through `drive=nvme0n1`.
-	 * `bus=pcie.0,addr=0x4` selects bus 0, device 4, with function 0 by default.
-	 */
 	{
-		.path = "/sys/devices/pci0000:00/0000:00:04.0",
+		.path = Q35_PCI_PATH(Q35_NVME_SLOT),
 		.subsystem = "/sys/bus/pci",
 		.driver = "/sys/bus/pci/drivers/nvme",
 		.attributes = pci_attributes,

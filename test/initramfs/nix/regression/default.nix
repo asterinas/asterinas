@@ -15,7 +15,6 @@ let
   commonBuild = dir: callPackage ./common.nix (commonArgs // { inherit dir; });
 
   subDirs = [
-    "fs"
     "hello_world"
     "io"
     "ipc"
@@ -30,6 +29,13 @@ let
   allPkgs =
     lib.genAttrs subDirs commonBuild
     // {
+      fs = callPackage ./common.nix (
+        commonArgs
+        // {
+          dir = "fs";
+          extraAttrs.Q35_DEVICES_CONFIG = ../../../../tools/q35_devices.conf;
+        }
+      );
       device = callPackage ./common.nix (
         commonArgs
         // {
