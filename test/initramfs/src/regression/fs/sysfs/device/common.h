@@ -13,6 +13,7 @@
 #include <sys/sysmacros.h>
 
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+#define Q35_PCI_PATH(slot) "/sys/devices/pci0000:00/0000:00:" slot ".0"
 
 struct device_attribute {
 	/* Attribute path relative to the device directory. */
