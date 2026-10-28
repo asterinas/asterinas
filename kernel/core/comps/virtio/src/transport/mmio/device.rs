@@ -9,7 +9,7 @@ use ostd::{
     io::IoMem,
     irq::IrqCallbackFunction,
     mm::{HasDaddr, PAGE_SIZE, dma::DmaCoherent},
-    sync::RwLock,
+    sync::{Mutex, RwLock},
     warn,
 };
 
@@ -39,6 +39,7 @@ pub(crate) struct VirtioMmioTransport {
     device: Arc<VirtioMmioDevice>,
     common_device: MmioCommonDevice,
     multiplex: Arc<RwLock<MultiplexIrq>>,
+    config_lock: Mutex<()>,
 }
 
 impl MmioDevice for VirtioMmioDevice {
@@ -92,6 +93,7 @@ impl VirtioMmioTransport {
             device: Arc::new(VirtioMmioDevice { device_id }),
             common_device: device,
             multiplex: MultiplexIrq::new(irq, interrupt_ack, interrupt_status),
+            config_lock: Mutex::new(()),
         };
         if device.common_device.read_version().unwrap() == VirtioMmioVersion::Legacy {
             field_ptr!(&device.layout, VirtioMmioLayout, legacy_guest_page_size)
@@ -107,14 +109,116 @@ impl VirtioTransport for VirtioMmioTransport {
         self.device_type
     }
 
+    fn read_device_features(&self) -> u64 {
+        let _lock = self.config_lock.lock();
+
+        // select low
+        field_ptr!(&self.layout, VirtioMmioLayout, device_features_select)
+            .write_once(&0u32)
+            .unwrap();
+        let device_feature_low = field_ptr!(&self.layout, VirtioMmioLayout, device_features)
+            .read_once()
+            .unwrap();
+        // select high
+        field_ptr!(&self.layout, VirtioMmioLayout, device_features_select)
+            .write_once(&1u32)
+            .unwrap();
+        let device_feature_high = field_ptr!(&self.layout, VirtioMmioLayout, device_features)
+            .read_once()
+            .unwrap() as u64;
+        (device_feature_high << 32) | device_feature_low as u64
+    }
+
+    fn write_driver_features(&self, features: u64) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
+        let low = features as u32;
+        let high = (features >> 32) as u32;
+        field_ptr!(&self.layout, VirtioMmioLayout, driver_features_select)
+            .write_once(&0u32)
+            .unwrap();
+        field_ptr!(&self.layout, VirtioMmioLayout, driver_features)
+            .write_once(&low)
+            .unwrap();
+        field_ptr!(&self.layout, VirtioMmioLayout, driver_features_select)
+            .write_once(&1u32)
+            .unwrap();
+        field_ptr!(&self.layout, VirtioMmioLayout, driver_features)
+            .write_once(&high)
+            .unwrap();
+        Ok(())
+    }
+
+    fn read_device_status(&self) -> DeviceStatus {
+        DeviceStatus::from_bits(
+            field_ptr!(&self.layout, VirtioMmioLayout, status)
+                .read_once()
+                .unwrap() as u8,
+        )
+        .unwrap()
+    }
+
+    fn write_device_status(&self, status: DeviceStatus) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
+        field_ptr!(&self.layout, VirtioMmioLayout, status)
+            .write_once(&(status.bits() as u32))
+            .unwrap();
+        Ok(())
+    }
+
+    fn add_device_status(&self, bits: DeviceStatus) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
+        let status = self.read_device_status() | bits;
+        field_ptr!(&self.layout, VirtioMmioLayout, status)
+            .write_once(&(status.bits() as u32))
+            .unwrap();
+        Ok(())
+    }
+
+    fn device_config_mem(&self) -> Option<IoMem> {
+        // offset: 0x100~0x200
+        Some(self.common_device.io_mem().slice(0x100..0x200))
+    }
+
+    fn device_config_bar(&self) -> Option<(aster_pci::cfg_space::BarAccess, usize)> {
+        None
+    }
+
+    fn num_queues(&self) -> u16 {
+        let _lock = self.config_lock.lock();
+
+        // We use the field `queue_num_max` to get queue size.
+        // If the queue is not exists, the field should be zero
+        let mut num_queues = 0;
+        const MAX_QUEUES: u32 = 512;
+        while num_queues < MAX_QUEUES {
+            field_ptr!(&self.layout, VirtioMmioLayout, queue_sel)
+                .write_once(&num_queues)
+                .unwrap();
+            if field_ptr!(&self.layout, VirtioMmioLayout, queue_num_max)
+                .read_once()
+                .unwrap()
+                == 0u32
+            {
+                return num_queues as u16;
+            }
+            num_queues += 1;
+        }
+        todo!()
+    }
+
     fn set_queue(
-        &mut self,
+        &self,
         idx: u16,
         queue_size: u16,
         descriptor_ptr: &SafePtr<Descriptor, Arc<DmaCoherent>>,
         driver_ptr: &SafePtr<AvailRing, Arc<DmaCoherent>>,
         device_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
     ) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
         field_ptr!(&self.layout, VirtioMmioLayout, queue_sel)
             .write_once(&(idx as u32))
             .unwrap();
@@ -186,100 +290,9 @@ impl VirtioTransport for VirtioMmioTransport {
         Ok(())
     }
 
-    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
-        let offset = offset_of!(VirtioMmioLayout, queue_notify);
-        let safe_ptr = Some(SafePtr::new(self.common_device.io_mem().clone(), offset));
-
-        ConfigManager::new(safe_ptr, None)
-    }
-
-    fn num_queues(&self) -> u16 {
-        // We use the field `queue_num_max` to get queue size.
-        // If the queue is not exists, the field should be zero
-        let mut num_queues = 0;
-        const MAX_QUEUES: u32 = 512;
-        while num_queues < MAX_QUEUES {
-            field_ptr!(&self.layout, VirtioMmioLayout, queue_sel)
-                .write_once(&num_queues)
-                .unwrap();
-            if field_ptr!(&self.layout, VirtioMmioLayout, queue_num_max)
-                .read_once()
-                .unwrap()
-                == 0u32
-            {
-                return num_queues as u16;
-            }
-            num_queues += 1;
-        }
-        todo!()
-    }
-
-    fn device_config_mem(&self) -> Option<IoMem> {
-        // offset: 0x100~0x200
-        Some(self.common_device.io_mem().slice(0x100..0x200))
-    }
-
-    fn device_config_bar(&self) -> Option<(aster_pci::cfg_space::BarAccess, usize)> {
-        None
-    }
-
-    fn read_device_features(&self) -> u64 {
-        // select low
-        field_ptr!(&self.layout, VirtioMmioLayout, device_features_select)
-            .write_once(&0u32)
-            .unwrap();
-        let device_feature_low = field_ptr!(&self.layout, VirtioMmioLayout, device_features)
-            .read_once()
-            .unwrap();
-        // select high
-        field_ptr!(&self.layout, VirtioMmioLayout, device_features_select)
-            .write_once(&1u32)
-            .unwrap();
-        let device_feature_high = field_ptr!(&self.layout, VirtioMmioLayout, device_features)
-            .read_once()
-            .unwrap() as u64;
-        (device_feature_high << 32) | device_feature_low as u64
-    }
-
-    fn write_driver_features(&mut self, features: u64) -> Result<(), VirtioTransportError> {
-        let low = features as u32;
-        let high = (features >> 32) as u32;
-        field_ptr!(&self.layout, VirtioMmioLayout, driver_features_select)
-            .write_once(&0u32)
-            .unwrap();
-        field_ptr!(&self.layout, VirtioMmioLayout, driver_features)
-            .write_once(&low)
-            .unwrap();
-        field_ptr!(&self.layout, VirtioMmioLayout, driver_features_select)
-            .write_once(&1u32)
-            .unwrap();
-        field_ptr!(&self.layout, VirtioMmioLayout, driver_features)
-            .write_once(&high)
-            .unwrap();
-        Ok(())
-    }
-
-    fn read_device_status(&self) -> DeviceStatus {
-        DeviceStatus::from_bits(
-            field_ptr!(&self.layout, VirtioMmioLayout, status)
-                .read_once()
-                .unwrap() as u8,
-        )
-        .unwrap()
-    }
-
-    fn write_device_status(&mut self, status: DeviceStatus) -> Result<(), VirtioTransportError> {
-        field_ptr!(&self.layout, VirtioMmioLayout, status)
-            .write_once(&(status.bits() as u32))
-            .unwrap();
-        Ok(())
-    }
-
-    fn is_legacy_version(&self) -> bool {
-        self.common_device.read_version().unwrap() == VirtioMmioVersion::Legacy
-    }
-
     fn max_queue_size(&self, idx: u16) -> Result<u16, VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
         field_ptr!(&self.layout, VirtioMmioLayout, queue_sel)
             .write_once(&(idx as u32))
             .unwrap();
@@ -288,8 +301,19 @@ impl VirtioTransport for VirtioMmioTransport {
             .unwrap() as u16)
     }
 
+    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
+        let offset = offset_of!(VirtioMmioLayout, queue_notify);
+        let safe_ptr = Some(SafePtr::new(self.common_device.io_mem().clone(), offset));
+
+        ConfigManager::new(safe_ptr, None)
+    }
+
+    fn is_legacy_version(&self) -> bool {
+        self.common_device.read_version().unwrap() == VirtioMmioVersion::Legacy
+    }
+
     fn register_queue_callback(
-        &mut self,
+        &self,
         _index: u16,
         func: Box<IrqCallbackFunction>,
         single_interrupt: bool,
@@ -305,7 +329,7 @@ impl VirtioTransport for VirtioMmioTransport {
     }
 
     fn register_cfg_callback(
-        &mut self,
+        &self,
         func: Box<IrqCallbackFunction>,
     ) -> Result<(), VirtioTransportError> {
         self.multiplex.write().register_cfg_callback(func);

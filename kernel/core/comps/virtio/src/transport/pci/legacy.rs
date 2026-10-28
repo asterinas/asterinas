@@ -12,6 +12,7 @@ use ostd::{
     io::IoMem,
     irq::IrqCallbackFunction,
     mm::{HasDaddr, PAGE_SIZE, dma::DmaCoherent},
+    sync::Mutex,
     warn,
 };
 
@@ -67,6 +68,10 @@ pub(crate) struct VirtioPciLegacyTransport {
     common_device: Arc<PciDevice>,
     config_bar: BarAccess,
     num_queues: u16,
+    config_lock: Mutex<ExclusiveState>,
+}
+
+struct ExclusiveState {
     msix_manager: VirtioMsixManager,
 }
 
@@ -107,7 +112,7 @@ impl VirtioPciLegacyTransport {
             common_device,
             config_bar,
             num_queues,
-            msix_manager,
+            config_lock: Mutex::new(ExclusiveState { msix_manager }),
         })
     }
 
@@ -137,14 +142,85 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         self.device_type
     }
 
+    fn read_device_features(&self) -> u64 {
+        // Only Feature Bits 0 to 31 are accessible through the Legacy Interface.
+        let features = self
+            .config_bar
+            .read_once::<u32>(DEVICE_FEATURES_OFFSET)
+            .unwrap();
+        features as u64
+    }
+
+    fn write_driver_features(&self, features: u64) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
+        // When used through the Legacy Interface, Transitional Devices MUST assume that
+        // Feature Bits 32 to 63 are not acknowledged by Driver.
+        self.config_bar
+            .write_once(DRIVER_FEATURES_OFFSET, features as u32)
+            .unwrap();
+        Ok(())
+    }
+
+    fn read_device_status(&self) -> DeviceStatus {
+        let status = self
+            .config_bar
+            .read_once::<u8>(DEVICE_STATUS_OFFSET)
+            .unwrap();
+        DeviceStatus::from_bits_truncate(status)
+    }
+
+    fn write_device_status(&self, status: DeviceStatus) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
+        let status = status.bits();
+        self.config_bar
+            .write_once(DEVICE_STATUS_OFFSET, status)
+            .unwrap();
+        Ok(())
+    }
+
+    fn add_device_status(&self, bits: DeviceStatus) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
+        let status = self.read_device_status() | bits;
+        self.config_bar
+            .write_once(DEVICE_STATUS_OFFSET, status.bits())
+            .unwrap();
+        Ok(())
+    }
+
+    fn device_config_mem(&self) -> Option<IoMem> {
+        None
+    }
+
+    fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
+        let state = self.config_lock.lock();
+
+        let bar = self.config_bar.clone();
+        let base = if state.msix_manager.is_enabled() {
+            DEVICE_CONFIG_OFFSET_WITH_MSIX
+        } else {
+            DEVICE_CONFIG_OFFSET
+        };
+
+        Some((bar, base))
+    }
+
+    fn num_queues(&self) -> u16 {
+        self.num_queues
+    }
+
     fn set_queue(
-        &mut self,
+        &self,
         idx: u16,
         _queue_size: u16,
         descriptor_ptr: &SafePtr<Descriptor, Arc<DmaCoherent>>,
         _avail_ring_ptr: &SafePtr<AvailRing, Arc<DmaCoherent>>,
         _used_ring_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
     ) -> Result<(), VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
         // When using the legacy interface, there was no mechanism to negotiate
         // the queue size! The transitional driver MUST retrieve the `Queue Size`
         // field from the device and MUST allocate the total number of bytes
@@ -168,66 +244,9 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         Ok(())
     }
 
-    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
-        let bar_space = Some((self.config_bar.clone(), QUEUE_NOTIFY_OFFSET));
-
-        ConfigManager::new(None, bar_space)
-    }
-
-    fn num_queues(&self) -> u16 {
-        self.num_queues
-    }
-
-    fn device_config_mem(&self) -> Option<IoMem> {
-        None
-    }
-
-    fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
-        let bar = self.config_bar.clone();
-        let base = if self.msix_manager.is_enabled() {
-            DEVICE_CONFIG_OFFSET_WITH_MSIX
-        } else {
-            DEVICE_CONFIG_OFFSET
-        };
-
-        Some((bar, base))
-    }
-
-    fn read_device_features(&self) -> u64 {
-        // Only Feature Bits 0 to 31 are accessible through the Legacy Interface.
-        let features = self
-            .config_bar
-            .read_once::<u32>(DEVICE_FEATURES_OFFSET)
-            .unwrap();
-        features as u64
-    }
-
-    fn write_driver_features(&mut self, features: u64) -> Result<(), VirtioTransportError> {
-        // When used through the Legacy Interface, Transitional Devices MUST assume that
-        // Feature Bits 32 to 63 are not acknowledged by Driver.
-        self.config_bar
-            .write_once(DRIVER_FEATURES_OFFSET, features as u32)
-            .unwrap();
-        Ok(())
-    }
-
-    fn read_device_status(&self) -> DeviceStatus {
-        let status = self
-            .config_bar
-            .read_once::<u8>(DEVICE_STATUS_OFFSET)
-            .unwrap();
-        DeviceStatus::from_bits_truncate(status)
-    }
-
-    fn write_device_status(&mut self, status: DeviceStatus) -> Result<(), VirtioTransportError> {
-        let status = status.bits();
-        self.config_bar
-            .write_once(DEVICE_STATUS_OFFSET, status)
-            .unwrap();
-        Ok(())
-    }
-
     fn max_queue_size(&self, idx: u16) -> Result<u16, VirtioTransportError> {
+        let _lock = self.config_lock.lock();
+
         self.config_bar
             .write_once(QUEUE_SELECT_OFFSET, idx)
             .unwrap();
@@ -240,27 +259,39 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         Ok(self.config_bar.read_once(QUEUE_SIZE_OFFSET).unwrap())
     }
 
+    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
+        let bar_space = Some((self.config_bar.clone(), QUEUE_NOTIFY_OFFSET));
+
+        ConfigManager::new(None, bar_space)
+    }
+
+    fn is_legacy_version(&self) -> bool {
+        true
+    }
+
     fn register_queue_callback(
-        &mut self,
+        &self,
         index: u16,
         func: Box<IrqCallbackFunction>,
         single_interrupt: bool,
     ) -> Result<(), VirtioTransportError> {
+        let mut state = self.config_lock.lock();
+
         if index >= self.num_queues() {
             return Err(VirtioTransportError::InvalidArgs);
         }
         let (vector, irq) = if single_interrupt {
-            if let Some(unused_irq) = self.msix_manager.pop_unused_irq() {
+            if let Some(unused_irq) = state.msix_manager.pop_unused_irq() {
                 unused_irq
             } else {
                 warn!(
                     "{:?}: `single_interrupt` ignored: no more IRQ lines available",
                     self.device_type
                 );
-                self.msix_manager.shared_irq_line()
+                state.msix_manager.shared_irq_line()
             }
         } else {
-            self.msix_manager.shared_irq_line()
+            state.msix_manager.shared_irq_line()
         };
         irq.on_active(func);
 
@@ -280,20 +311,18 @@ impl VirtioTransport for VirtioPciLegacyTransport {
     }
 
     fn register_cfg_callback(
-        &mut self,
+        &self,
         func: Box<IrqCallbackFunction>,
     ) -> Result<(), VirtioTransportError> {
-        let (vector, irq) = self.msix_manager.config_msix_irq();
+        let mut state = self.config_lock.lock();
+
+        let (vector, irq) = state.msix_manager.config_msix_irq();
         irq.on_active(func);
 
         self.config_bar
             .write_once(CONFIG_MSIX_VECTOR_OFFSET, vector)
             .unwrap();
         Ok(())
-    }
-
-    fn is_legacy_version(&self) -> bool {
-        true
     }
 }
 
