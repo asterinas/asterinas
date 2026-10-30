@@ -38,7 +38,7 @@ use crate::{
     prelude::*,
     thread::work_queue::{self, WorkPriority},
     time::clocks::MonotonicCoarseClock,
-    util::ReadWithLen,
+    vm::page_cache::Readahead,
 };
 
 /// Use one page for each `FUSE_READDIR` request.
@@ -52,6 +52,7 @@ impl VirtioFsInode {
         writer: &mut VmWriter,
         fh: FuseFileHandle,
         flags: u32,
+        readahead: Option<&Readahead>,
     ) -> Result<usize> {
         if self.inner.read().page_cache().is_none() {
             return self.direct_read_at(offset, writer, fh, flags);
@@ -70,7 +71,7 @@ impl VirtioFsInode {
         let read_len = end - start;
 
         let page_cache = inner.page_cache().unwrap();
-        page_cache.read_with_len(start, writer, read_len)?;
+        page_cache.read_buffered_with_len(start, writer, read_len, readahead)?;
 
         Ok(read_len)
     }
