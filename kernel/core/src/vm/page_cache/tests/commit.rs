@@ -62,7 +62,7 @@ fn shares_cold_read() {
 
     let mut read_buffer = vec![0; PAGE_SIZE];
     let mut writer = VmWriter::from(read_buffer.as_mut_slice()).to_fallible();
-    vmo.read(0, &mut writer).unwrap();
+    vmo.read(0, &mut writer, None).unwrap();
     assert_eq!(read_buffer, vec![0x6b; PAGE_SIZE]);
 }
 
