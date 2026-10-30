@@ -103,13 +103,18 @@ pub(super) fn write_first_page_via_vmo(vmo: &Vmo, bytes: &[u8]) {
 /// Waits until a test predicate becomes true.
 #[track_caller]
 pub(super) fn wait_until(mut condition: impl FnMut() -> bool, failure_message: &str) {
+    assert!(try_wait_until(&mut condition), "{failure_message}");
+}
+
+/// Waits for a predicate without panicking, so a test can clean up on timeout.
+pub(super) fn try_wait_until(mut condition_fn: impl FnMut() -> bool) -> bool {
     for _ in 0..MAX_WAIT_YIELDS {
-        if condition() {
-            return;
+        if condition_fn() {
+            return true;
         }
 
         Thread::yield_now();
     }
 
-    panic!("{failure_message}");
+    false
 }
