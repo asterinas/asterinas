@@ -22,7 +22,7 @@ use crate::{
         },
     },
     prelude::*,
-    vm::page_cache::Vmo,
+    vm::page_cache::{Readahead, Vmo},
 };
 
 impl OverlayInode {
@@ -31,10 +31,16 @@ impl OverlayInode {
         offset: usize,
         writer: &mut VmWriter,
         status_flags: StatusFlags,
+        readahead: Option<&Readahead>,
     ) -> Result<usize> {
         let data = self.data_object();
-        data.real_inode()
-            .read_at(offset, writer, data.status_flags_for_read(status_flags))
+        let status_flags = data.status_flags_for_read(status_flags);
+        if let Some(readahead) = readahead {
+            data.real_inode()
+                .read_at_ahead(offset, writer, status_flags, readahead)
+        } else {
+            data.real_inode().read_at(offset, writer, status_flags)
+        }
     }
 
     pub(super) fn write_at_impl(

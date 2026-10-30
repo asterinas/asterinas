@@ -363,6 +363,30 @@ impl PageCache {
         self.0.fill_zeros(range)
     }
 
+    /// Reads exactly `len` bytes using the open file's readahead when available.
+    ///
+    /// Has the same writer and zero-length semantics as [`crate::util::ReadWithLen::read_with_len`].
+    pub(crate) fn read_buffered_with_len(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        len: usize,
+        readahead: Option<&Readahead>,
+    ) -> ostd::Result<()> {
+        debug_assert!(len <= writer.avail());
+        if len == 0 {
+            return Ok(());
+        }
+
+        {
+            let mut limited_writer = writer.clone_exclusive();
+            limited_writer.limit(len);
+            self.read_buffered(offset, &mut limited_writer, readahead)?;
+        }
+        writer.skip(len);
+        Ok(())
+    }
+
     /// Reads through the page cache, using an open file's readahead when available.
     pub(crate) fn read_buffered(
         &self,
