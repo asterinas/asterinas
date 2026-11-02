@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 pub mod device;
+mod driver;
 
 use core::mem::offset_of;
 
@@ -13,6 +14,10 @@ use ostd_pod::FromZeros;
 use crate::transport::{ConfigManager, VirtioTransport};
 
 pub const DEVICE_NAME: &str = "Virtio-Block";
+
+pub(crate) fn init() {
+    crate::driver::register_driver(driver::VirtioBlockDriver).unwrap();
+}
 
 bitflags! {
     /// features for virtio block device

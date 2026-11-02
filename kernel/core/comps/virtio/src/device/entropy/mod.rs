@@ -14,6 +14,7 @@ use spin::Once;
 use crate::device::entropy::device::EntropyDevice;
 
 pub mod device;
+mod driver;
 
 /// Registers an [`EntropyDevice`] under `name`.
 fn register_device(name: String, device: Arc<EntropyDevice>) {
@@ -29,9 +30,11 @@ pub fn first_device() -> Option<Arc<EntropyDevice>> {
     entropy_devs.values().next().cloned()
 }
 
-/// Initializes the entropy device registry.
+/// Initializes the entropy device registry and registers the driver.
 pub(crate) fn init() {
     ENTROPY_DEVICE_TABLE.call_once(|| SpinLock::new(BTreeMap::new()));
+
+    crate::driver::register_driver(driver::VirtioRngDriver).unwrap();
 }
 
 static ENTROPY_DEVICE_TABLE: Once<SpinLock<BTreeMap<String, Arc<EntropyDevice>>>> = Once::new();

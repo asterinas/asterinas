@@ -7,7 +7,12 @@
 
 mod config;
 pub mod device;
+mod driver;
 pub mod pool;
 
 /// The default virtio-fs device name used by the kernel filesystem.
 pub const DEVICE_NAME: &str = "Virtio-FS";
+
+pub(crate) fn init() {
+    crate::driver::register_driver(driver::VirtioFsDriver).unwrap();
+}
