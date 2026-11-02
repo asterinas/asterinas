@@ -19,52 +19,61 @@ use ostd_pod::Pod;
 use self::{mmio::virtio_mmio_init, pci::virtio_pci_init};
 use crate::{
     VirtioDeviceType,
+    bus::VirtioDevice,
     queue::{AvailRing, Descriptor, UsedRing},
 };
 
 pub(crate) mod mmio;
 pub(crate) mod pci;
 
-/// The transport of virtio device. Virtio device can use this transport to:
+/// The transport for a VirtIO device.
+///
+/// A VirtIO driver can use this transport for the following operations.
+///
 /// 1. Set device status.
 /// 2. Negotiate features.
 /// 3. Access device config memory.
-/// 4. Config virtqueue.
+/// 4. Configure virtqueues.
 /// 5. Get the interrupt resources allocated to the device.
 pub(crate) trait VirtioTransport: Sync + Send + Debug {
     // ====================Device related APIs=======================
 
-    /// Get device type.
+    /// Gets the device type.
     fn device_type(&self) -> VirtioDeviceType;
 
-    /// Get device features.
+    /// Returns the VirtIO vendor ID.
+    fn vendor_id(&self) -> u32;
+
+    /// Gets the device features.
     fn read_device_features(&self) -> u64;
 
-    /// Set driver features.
+    /// Sets the driver features.
     fn write_driver_features(&self, features: u64) -> Result<(), VirtioTransportError>;
 
-    /// Get device status.
+    /// Gets the device status.
     fn read_device_status(&self) -> DeviceStatus;
 
-    /// Set device status.
+    /// Sets the device status.
     fn write_device_status(&self, status: DeviceStatus) -> Result<(), VirtioTransportError>;
 
     /// Reads the current device status, ORs it with `bits`, and writes the result back.
     /// This read-modify-write is atomic with respect to other status updates through this transport.
     fn add_device_status(&self, bits: DeviceStatus) -> Result<(), VirtioTransportError>;
 
-    /// Get access to the device config memory.
+    /// Gets access to the device config memory.
     fn device_config_mem(&self) -> Option<IoMem>;
 
-    /// Get access to the device config BAR space.
+    /// Gets access to the device config BAR space.
     fn device_config_bar(&self) -> Option<(BarAccess, usize)>;
 
     // ====================Virtqueue related APIs====================
 
-    /// Get the total number of queues
+    /// Gets the total number of queues.
     fn num_queues(&self) -> u16;
 
-    /// Set virtqueue information. Some transport may set other necessary information such as MSI-X vector in PCI transport.
+    /// Sets virtqueue information.
+    ///
+    /// The PCI transport sets the MSI-X vector in [`Self::register_queue_callback`].
     fn set_queue(
         &self,
         idx: u16,
@@ -74,13 +83,16 @@ pub(crate) trait VirtioTransport: Sync + Send + Debug {
         used_ring_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
     ) -> Result<(), VirtioTransportError>;
 
-    /// The max queue size of one virtqueue.
+    /// Gets the maximum queue size of a virtqueue.
     fn max_queue_size(&self, idx: u16) -> Result<u16, VirtioTransportError>;
 
-    /// Get notify manager of a virtqueue. User should send notification (e.g. write 0 to the pointer)
-    /// after it add buffers into the corresponding virtqueue.
+    /// Gets the notify manager for a virtqueue.
+    ///
+    /// The driver should send a notification (e.g., by writing the queue index)
+    /// after adding buffers to the corresponding virtqueue.
     fn notify_config(&self, idx: usize) -> ConfigManager<u32>;
 
+    /// Returns whether the transport uses the legacy VirtIO interface.
     fn is_legacy_version(&self) -> bool;
 
     // ====================Device interrupt APIs=====================
@@ -98,7 +110,7 @@ pub(crate) trait VirtioTransport: Sync + Send + Debug {
         single_interrupt: bool,
     ) -> Result<(), VirtioTransportError>;
 
-    /// Register configuration space change interrupt callback.
+    /// Registers a callback for configuration space change interrupts.
     fn register_cfg_callback(
         &self,
         func: Box<IrqCallbackFunction>,
@@ -247,10 +259,15 @@ bitflags::bitflags! {
         /// Indicates that the device has experienced an error from which it
         /// can’t recover.
         const DEVICE_NEEDS_RESET = 64;
+
+        // Reset completes when the device reports zero. Discarding unrecognized bits
+        // could turn a nonzero status into zero. Keeping all eight bits also lets
+        // sysfs report the exact status byte.
+        const _                  = !0;
     }
 }
 
-/// A wrapper around [`Arc<dyn VirtioTransport>`] that sets the device status to FAILED
+/// A wrapper around [`Arc<VirtioDevice>`] that sets the device status to FAILED
 /// on drop unless [`Self::finish_init`] has been called.
 ///
 /// This ensures that the FAILED status bit is set whenever a device initialization
@@ -262,7 +279,7 @@ bitflags::bitflags! {
 /// `finish_init` is called, the FAILED bit is no longer set on drop.
 #[derive(Debug)]
 pub(crate) struct DeviceTransport {
-    inner: Arc<dyn VirtioTransport>,
+    inner: Arc<VirtioDevice>,
     is_completed: bool,
 }
 
@@ -271,7 +288,7 @@ impl DeviceTransport {
     ///
     /// The wrapper will set the device status to [`DeviceStatus::FAILED`] on drop
     /// unless [`Self::finish_init`] is called first.
-    pub(super) fn new(transport: Arc<dyn VirtioTransport>) -> Self {
+    pub(super) fn new(transport: Arc<VirtioDevice>) -> Self {
         Self {
             inner: transport,
             is_completed: false,
@@ -290,15 +307,15 @@ impl DeviceTransport {
 }
 
 impl Deref for DeviceTransport {
-    type Target = Arc<dyn VirtioTransport>;
+    type Target = Arc<VirtioDevice>;
 
-    fn deref(&self) -> &Arc<dyn VirtioTransport> {
+    fn deref(&self) -> &Arc<VirtioDevice> {
         &self.inner
     }
 }
 
 impl DerefMut for DeviceTransport {
-    fn deref_mut(&mut self) -> &mut Arc<dyn VirtioTransport> {
+    fn deref_mut(&mut self) -> &mut Arc<VirtioDevice> {
         &mut self.inner
     }
 }

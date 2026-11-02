@@ -109,6 +109,12 @@ impl VirtioTransport for VirtioMmioTransport {
         self.device_type
     }
 
+    fn vendor_id(&self) -> u32 {
+        field_ptr!(&self.layout, VirtioMmioLayout, vendor_id)
+            .read_once()
+            .unwrap()
+    }
+
     fn read_device_features(&self) -> u64 {
         let _lock = self.config_lock.lock();
 
@@ -150,12 +156,11 @@ impl VirtioTransport for VirtioMmioTransport {
     }
 
     fn read_device_status(&self) -> DeviceStatus {
-        DeviceStatus::from_bits(
+        DeviceStatus::from_bits_retain(
             field_ptr!(&self.layout, VirtioMmioLayout, status)
                 .read_once()
                 .unwrap() as u8,
         )
-        .unwrap()
     }
 
     fn write_device_status(&self, status: DeviceStatus) -> Result<(), VirtioTransportError> {

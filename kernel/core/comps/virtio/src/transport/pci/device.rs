@@ -5,7 +5,7 @@ use core::fmt::Debug;
 
 use aster_pci::{
     bus::{PciDevice, PciDeviceExt},
-    cfg_space::BarAccess,
+    cfg_space::{BarAccess, PciGeneralDeviceCfgOffset},
 };
 use aster_util::{field_ptr, safe_ptr::SafePtr};
 use ostd::{
@@ -61,6 +61,12 @@ impl VirtioTransport for VirtioPciModernTransport {
         self.device_type
     }
 
+    fn vendor_id(&self) -> u32 {
+        self.common_device
+            .location()
+            .read16(PciGeneralDeviceCfgOffset::SubsystemVendorId as u16) as u32
+    }
+
     fn read_device_features(&self) -> u64 {
         let _lock = self.config_lock.lock();
 
@@ -105,7 +111,7 @@ impl VirtioTransport for VirtioPciModernTransport {
         let status = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, device_status)
             .read_once()
             .unwrap();
-        DeviceStatus::from_bits(status).unwrap()
+        DeviceStatus::from_bits_retain(status)
     }
 
     fn write_device_status(&self, status: DeviceStatus) -> Result<(), VirtioTransportError> {
