@@ -330,6 +330,12 @@ impl VirtioTransport for VirtioPciLegacyTransport {
             .unwrap();
         Ok(())
     }
+
+    fn clear_callbacks(&self) {
+        let irqs = self.config_lock.lock().msix_manager.take_callbacks();
+        // Callback destruction waits for running handlers without holding the config lock.
+        drop(irqs);
+    }
 }
 
 impl Debug for VirtioPciLegacyTransport {

@@ -282,6 +282,12 @@ impl VirtioTransport for VirtioPciModernTransport {
         irq.on_active(func);
         Ok(())
     }
+
+    fn clear_callbacks(&self) {
+        let irqs = self.config_lock.lock().msix_manager.take_callbacks();
+        // Callback destruction waits for running handlers without holding the config lock.
+        drop(irqs);
+    }
 }
 
 impl VirtioPciModernTransport {
