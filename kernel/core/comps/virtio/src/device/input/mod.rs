@@ -27,6 +27,7 @@
 //
 
 pub mod device;
+mod driver;
 
 use aster_util::safe_ptr::SafePtr;
 use ostd::io::IoMem;
@@ -34,6 +35,10 @@ use ostd::io::IoMem;
 use crate::transport::VirtioTransport;
 
 pub const DEVICE_NAME: &str = "Virtio-Input";
+
+pub(crate) fn init() {
+    crate::driver::register_driver(driver::VirtioInputDriver).unwrap();
+}
 
 /// Select value used for `device::InputDevice::select_config`.
 #[repr(u8)]

@@ -16,6 +16,7 @@
 mod buffer;
 mod config;
 pub mod device;
+mod driver;
 pub mod header;
 pub mod packet;
 pub mod queue;
@@ -48,7 +49,7 @@ struct Component {
 
 static COMPONENT: Once<Component> = Once::new();
 
-/// Initializes the global virtio-vsock component state.
+/// Initializes the global virtio-vsock state and registers the driver.
 pub(crate) fn init() {
     buffer::init();
     COMPONENT.call_once(|| Component {
@@ -60,6 +61,8 @@ pub(crate) fn init() {
         tx_taskless: Taskless::new(process_pending_tx),
         event_taskless: Taskless::new(process_pending_event),
     });
+
+    crate::driver::register_driver(driver::VirtioVsockDriver).unwrap();
 }
 
 /// Registers a virtio-vsock device under `name`.
