@@ -892,6 +892,13 @@ impl RamInode {
             return Ok(false);
         }
         self_dir.remove_entry(idx);
+
+        // Drop the link count while `target_dir` is still locked, so that
+        // `check_dir_not_removed` sees it under the same lock.
+        let mut target_meta = target.metadata.lock();
+        target_meta.dec_nlinks();
+        target_meta.dec_nlinks();
+        drop(target_meta);
         drop(self_dir);
         drop(target_dir);
 
@@ -901,10 +908,6 @@ impl RamInode {
         self_meta.dec_nlinks();
         self_meta.set_mtime(now);
         self_meta.set_ctime(now);
-        drop(self_meta);
-        let mut target_meta = target.metadata.lock();
-        target_meta.dec_nlinks();
-        target_meta.dec_nlinks();
 
         Ok(true)
     }
@@ -922,6 +925,7 @@ impl RamInode {
         }
 
         let mut self_dir = self.inner.as_direntry().unwrap().write();
+        self.check_dir_not_removed()?;
         if self_dir.contains_entry(name) {
             return Err(errno!(EEXIST, "entry exists"));
         }
@@ -970,6 +974,7 @@ impl RamInode {
         }
 
         let mut self_dir = self.inner.as_direntry().unwrap().write();
+        self.check_dir_not_removed()?;
         if self_dir.contains_entry(name) {
             return Err(errno!(EEXIST, "entry exists"));
         }
@@ -1002,6 +1007,18 @@ impl RamInode {
 
         self.metadata.lock().inc_size();
         Ok(new_inode)
+    }
+
+    /// Returns `ENOENT` if this directory has been removed.
+    ///
+    /// `rmdir`, and `rename` when it replaces a directory, drop the link count
+    /// of the directory to zero while holding the lock on the directory's entries,
+    /// so the caller must hold that lock too.
+    fn check_dir_not_removed(&self) -> Result<()> {
+        if self.metadata.lock().nlinks == 0 {
+            return Err(errno!(ENOENT, "the directory has been removed"));
+        }
+        Ok(())
     }
 
     fn resize_impl(&self, new_size: usize) -> Result<()> {
@@ -1284,6 +1301,7 @@ impl Inode for RamInode {
         }
 
         let mut self_dir = self.inner.as_direntry().unwrap().write();
+        self.check_dir_not_removed()?;
         if self_dir.contains_entry(name) {
             return Err(errno!(EEXIST, "entry exist"));
         }
@@ -1446,6 +1464,7 @@ impl Inode for RamInode {
                 replaced_dir,
             ]);
             let (mut self_dir, mut target_dir) = (self_dir.unwrap(), target_dir.unwrap());
+            new_dir_inode.check_dir_not_removed()?;
             self_dir.validate_child(&old_name, Some(old_inode))?;
             target_dir.validate_child(new_name, replaced_inode)?;
             // The source is guaranteed to exist (checked by `validate_child`).
