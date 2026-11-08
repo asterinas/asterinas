@@ -18,6 +18,7 @@ use crate::{
         objects::{
             KmsObjectIndex, KmsObjectStore,
             connector::{DrmConnector, DrmConnectorProbeState},
+            crtc::DrmCrtc,
             framebuffer::DrmFramebuffer,
         },
     },
@@ -68,6 +69,12 @@ pub trait DrmKmsOps: DrmDevice {
         framebuffer: &DrmFramebuffer,
         source_rects: &[DrmRect],
     ) -> Result<()>;
+
+    /// Enables vblank notifications for the CRTC.
+    fn enable_vblank(&self, crtc: &DrmCrtc) -> Result<()>;
+
+    /// Disables vblank notifications for the CRTC.
+    fn disable_vblank(&self, crtc: &DrmCrtc);
 }
 
 /// A DRM device's mode configuration, KMS objects, and current modeset state.

@@ -505,7 +505,7 @@ impl DrmFile {
                 .display_mode()
                 .is_none()
             {
-                crtc.enable_vblank()?;
+                crtc.enable_vblank(kms_ops)?;
             }
 
             modeset_state.set_crtc_state(crtc.index(), DrmCrtcState::new(display_mode));
@@ -530,7 +530,7 @@ impl DrmFile {
                 .display_mode()
                 .is_some()
             {
-                crtc.disable_vblank();
+                crtc.disable_vblank(kms_ops);
             }
             modeset_state.set_crtc_state(crtc.index(), DrmCrtcState::default());
             modeset_state.set_plane_state(primary_plane.index(), DrmPlaneState::default());
