@@ -8,12 +8,13 @@
 //! Modesetting enables or disables reporting through [`DrmCrtc`](super::DrmCrtc)
 //! as the display pipeline becomes active or inactive.
 
-use alloc::collections::VecDeque;
-use core::{fmt::Debug, mem, time::Duration};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use core::{fmt::Debug, mem, num::NonZeroU32, time::Duration};
 
 use aster_core::{prelude::*, process::signal::Pause};
 use ostd::sync::{Mutex, WaitQueue};
 
+use super::vblank_timer::DrmVblankTimer;
 use crate::event::{DrmEventBase, DrmEventReservation, DrmEventResponse, DrmEventType};
 
 // Preserves legacy 2^23-frame comparison window to distinguish
@@ -89,22 +90,28 @@ pub(crate) struct DrmVblank {
     wait_queue: WaitQueue,
 }
 
-impl Default for DrmVblank {
-    fn default() -> Self {
-        Self {
-            inner: Mutex::new(DrmVblankInner::default()),
-            wait_queue: WaitQueue::new(),
-        }
-    }
-}
-
 impl DrmVblank {
+    pub(super) fn new(refresh_hz: Option<NonZeroU32>) -> Arc<Self> {
+        Arc::new_cyclic(|vblank| Self {
+            inner: Mutex::new(DrmVblankInner {
+                timer: refresh_hz.map(|refresh_hz| DrmVblankTimer::new(vblank.clone(), refresh_hz)),
+                ..Default::default()
+            }),
+            wait_queue: WaitQueue::new(),
+        })
+    }
+
     pub(crate) fn sequence(&self) -> u64 {
         self.inner.lock().sequence
     }
 
     pub(super) fn enable(&self) -> Result<()> {
         let mut inner = self.inner.lock();
+        let timer = inner
+            .timer
+            .as_mut()
+            .ok_or_else(|| errno!(EOPNOTSUPP, "the CRTC has no vblank timer"))?;
+        timer.start();
         inner.is_enabled = true;
 
         Ok(())
@@ -114,6 +121,9 @@ impl DrmVblank {
     pub(super) fn disable(&self) {
         let (sequence, timestamp, ready_requests) = {
             let mut inner = self.inner.lock();
+            if let Some(timer) = inner.timer.as_mut() {
+                timer.stop();
+            }
             inner.is_enabled = false;
             let ready_requests = mem::take(&mut inner.requests);
             (inner.sequence, inner.timestamp, ready_requests)
@@ -201,6 +211,21 @@ impl DrmVblank {
         }
     }
 
+    pub(super) fn handle_timer(&self) {
+        let (sequence, timestamp, ready_requests) = {
+            let mut inner = self.inner.lock();
+            // Queued work can outlive a restart, so only advance the current timeline.
+            let Some((timestamp, sequence_delta)) =
+                inner.timer.as_mut().and_then(|timer| timer.tick())
+            else {
+                return;
+            };
+            inner.advance(timestamp, sequence_delta)
+        };
+
+        self.finish_vblank(sequence, timestamp, ready_requests);
+    }
+
     /// Wakes waiters and delivers ready requests after the state locks are released.
     fn finish_vblank(
         &self,
@@ -236,6 +261,8 @@ pub(crate) struct DrmVblankWaitResult {
 #[derive(Debug, Default)]
 struct DrmVblankInner {
     is_enabled: bool,
+    /// The software vblank timer configured by the driver.
+    timer: Option<DrmVblankTimer>,
     /// The wrapping vblank sequence.
     sequence: u64,
     /// The monotonic timestamp of `sequence`, or zero while invalid.
@@ -247,5 +274,33 @@ struct DrmVblankInner {
 impl DrmVblankInner {
     fn has_reached_sequence(&self, target_sequence: u64) -> bool {
         self.sequence.wrapping_sub(target_sequence) <= MAX_PASSED_DISTANCE
+    }
+
+    fn advance(
+        &mut self,
+        timestamp: Duration,
+        sequence_delta: u64,
+    ) -> (u64, Duration, Vec<DrmVblankRequest>) {
+        self.sequence = self.sequence.wrapping_add(sequence_delta);
+        self.timestamp = timestamp;
+
+        let pending_count = self.requests.len();
+        let mut ready_requests = Vec::new();
+        for _ in 0..pending_count {
+            let request = self.requests.pop_front().unwrap();
+
+            // Drops requests whose event receivers no longer exist.
+            if !request.reservation.has_receiver() {
+                continue;
+            }
+
+            if self.has_reached_sequence(request.target_sequence) {
+                ready_requests.push(request);
+            } else {
+                self.requests.push_back(request);
+            }
+        }
+
+        (self.sequence, self.timestamp, ready_requests)
     }
 }
