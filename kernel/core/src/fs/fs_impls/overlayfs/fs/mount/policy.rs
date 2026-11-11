@@ -31,6 +31,8 @@ pub(in overlayfs) struct MountPolicy {
     xattr_namespace: XattrNamespace,
     /// The effective redirect mode this mount follows and creates records under.
     redirect_dir_mode: RedirectDirMode,
+    /// Whether this mount follows and creates metadata-only copy-up records.
+    metacopy: bool,
     /// The filesystem options this filesystem records and reports for `/proc`.
     fs_options: FsOptionsRecorder,
 }
@@ -61,6 +63,7 @@ impl MountPolicy {
         uuid: Option<Uuid>,
         upper_capabilities: Option<UpperFilesystemCapabilities>,
         redirect_dir_mode: RedirectDirMode,
+        metacopy: bool,
     ) -> Self {
         let uuid_request = options.requested_uuid_mode();
         let MountOptions {
@@ -79,6 +82,7 @@ impl MountPolicy {
             upper_capabilities,
             xattr_namespace,
             redirect_dir_mode,
+            metacopy,
             fs_options: FsOptionsRecorder {
                 lower_dirs,
                 is_lowerdir_plus_seen,
@@ -142,6 +146,16 @@ impl MountPolicy {
     /// Returns whether this mount creates redirect records for a move.
     pub(in overlayfs) fn can_create_redirects(&self) -> bool {
         self.redirect_dir_mode == RedirectDirMode::On
+    }
+
+    /// Returns whether this mount resolves metadata-only records while looking up names.
+    pub(in overlayfs) fn can_lookup_metacopy(&self) -> bool {
+        self.metacopy
+    }
+
+    /// Returns whether this mount can publish a metadata-only upper entry.
+    pub(in overlayfs) fn can_create_metacopy(&self) -> bool {
+        self.metacopy && self.can_store_private_xattr()
     }
 
     pub(in super::super) fn uuid(&self) -> Option<&Uuid> {
