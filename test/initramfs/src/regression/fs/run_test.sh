@@ -151,8 +151,11 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./overlayfs/lchown_lower_symlink
 ./overlayfs/link_lower_file
 ./overlayfs/mknod_whiteout_rejected
+./overlayfs/nested_metacopy_redirect
+./overlayfs/opaque_redirect
 ./overlayfs/ovl_test
 ./overlayfs/readdir_small_buffer
+./overlayfs/redirect_metacopy
 ./overlayfs/rmdir_lower_only_nonempty
 ./overlayfs/sparse_copyup_consistency
 ./overlayfs/xino_dino_identity
