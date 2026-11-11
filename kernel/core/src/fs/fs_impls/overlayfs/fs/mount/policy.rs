@@ -12,7 +12,7 @@
 use super::{
     capabilities::{UpperFilesystemCapabilities, WhiteoutCapability},
     inuse::Uuid,
-    options::{MountOptions, UuidMode, XinoMode},
+    options::{MountOptions, RedirectDirMode, UuidMode, XinoMode},
 };
 use crate::{
     fs::{fs_impls::overlayfs::inode::IdentityMode, vfs::xattr::XattrNamespace},
@@ -29,6 +29,8 @@ pub(in overlayfs) struct MountPolicy {
     upper_capabilities: Option<UpperFilesystemCapabilities>,
     /// The xattr namespace for the overlay's own records; kept even for read-only mounts.
     xattr_namespace: XattrNamespace,
+    /// The effective redirect mode this mount follows and creates records under.
+    redirect_dir_mode: RedirectDirMode,
     /// The filesystem options this filesystem records and reports for `/proc`.
     fs_options: FsOptionsRecorder,
 }
@@ -58,6 +60,7 @@ impl MountPolicy {
         is_effective_read_only: bool,
         uuid: Option<Uuid>,
         upper_capabilities: Option<UpperFilesystemCapabilities>,
+        redirect_dir_mode: RedirectDirMode,
     ) -> Self {
         let uuid_request = options.requested_uuid_mode();
         let MountOptions {
@@ -75,6 +78,7 @@ impl MountPolicy {
             uuid,
             upper_capabilities,
             xattr_namespace,
+            redirect_dir_mode,
             fs_options: FsOptionsRecorder {
                 lower_dirs,
                 is_lowerdir_plus_seen,
@@ -125,6 +129,19 @@ impl MountPolicy {
 
     pub(in overlayfs) fn xattr_namespace(&self) -> XattrNamespace {
         self.xattr_namespace
+    }
+
+    /// Returns whether this mount follows redirect records while resolving names.
+    pub(in overlayfs) fn can_follow_redirects(&self) -> bool {
+        matches!(
+            self.redirect_dir_mode,
+            RedirectDirMode::On | RedirectDirMode::Follow
+        )
+    }
+
+    /// Returns whether this mount creates redirect records for a move.
+    pub(in overlayfs) fn can_create_redirects(&self) -> bool {
+        self.redirect_dir_mode == RedirectDirMode::On
     }
 
     pub(in super::super) fn uuid(&self) -> Option<&Uuid> {
