@@ -61,7 +61,7 @@ impl Ext4 {
     /// They require an empty orphan chain and never start a journal worker.
     /// Writable mounts reclaim recovered orphans before exposing the root.
     pub(super) fn open_with_journal(
-        device: Arc<dyn BlockDevice>,
+        device: Arc<dyn AnyBlockDevice>,
         flags: FsFlags,
         raw: &RawSuperBlock,
         super_block: SuperBlock,
@@ -204,7 +204,7 @@ impl MountedJournal {
     }
 }
 
-fn persist_superblock(device: &dyn BlockDevice, image: &RawSuperBlock) -> Result<()> {
+fn persist_superblock(device: &dyn AnyBlockDevice, image: &RawSuperBlock) -> Result<()> {
     device.write_val(SUPER_BLOCK_OFFSET, image)?;
     if device.sync()? != BioStatus::Complete {
         return Err(errno!(EIO, "failed to flush ext4 superblock"));

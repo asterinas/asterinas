@@ -44,7 +44,10 @@ pub(in ext4) struct OnDemandExtentReader<'a> {
 }
 
 impl<'a> OnDemandExtentReader<'a> {
-    pub(in ext4) fn new(super_block: &'a SuperBlock, device: Arc<dyn BlockDevice>) -> Result<Self> {
+    pub(in ext4) fn new(
+        super_block: &'a SuperBlock,
+        device: Arc<dyn AnyBlockDevice>,
+    ) -> Result<Self> {
         let backend = Arc::new(MetadataBackend::new(
             device,
             Arc::new(ErrorRecord::default()),

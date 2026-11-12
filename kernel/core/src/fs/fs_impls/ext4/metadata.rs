@@ -118,7 +118,7 @@ impl MetadataReader for Ext4 {
 #[derive(Debug)]
 pub(super) struct MetadataBackend {
     /// Block device handle for I/O.
-    block_device: Arc<dyn BlockDevice>,
+    block_device: Arc<dyn AnyBlockDevice>,
     fs_error_record: Arc<ErrorRecord>,
     size_bytes: usize,
 }
@@ -128,7 +128,7 @@ impl MetadataBackend {
     ///
     /// `fs_error_record` collects writeback errors across caches of the same mount.
     pub(super) fn new(
-        block_device: Arc<dyn BlockDevice>,
+        block_device: Arc<dyn AnyBlockDevice>,
         fs_error_record: Arc<ErrorRecord>,
         nr_blocks: u32,
     ) -> Self {

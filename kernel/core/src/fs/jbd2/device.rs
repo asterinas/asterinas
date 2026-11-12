@@ -10,7 +10,7 @@ use alloc::{boxed::Box, vec};
 use core::mem;
 
 use aster_block::{
-    BlockDevice,
+    AnyBlockDevice,
     bio::{BioCompleteFn, BioDirection, BioSegment, BioStatus},
     id::Bid,
 };
@@ -29,7 +29,7 @@ use crate::{
 /// and frees from reaching the journal or the blocks that map it.
 pub(in crate::fs) trait JournalStorage: Send + Sync {
     /// Returns the device shared by journal blocks and home blocks.
-    fn block_device(&self) -> &dyn BlockDevice;
+    fn block_device(&self) -> &dyn AnyBlockDevice;
 
     /// Returns the number of journal blocks, including the superblock at index zero.
     fn log_blocks(&self) -> u32;
@@ -181,7 +181,7 @@ mod tests {
         struct FailingMapping(Error);
 
         impl JournalStorage for FailingMapping {
-            fn block_device(&self) -> &dyn BlockDevice {
+            fn block_device(&self) -> &dyn AnyBlockDevice {
                 unreachable!("mapping failed before device access")
             }
 

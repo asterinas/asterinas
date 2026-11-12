@@ -74,7 +74,7 @@ pub(super) enum MountFlavor {
 #[derive(Debug)]
 pub(super) struct Ext4 {
     /// Backing block device.
-    block_device: Arc<dyn BlockDevice>,
+    block_device: Arc<dyn AnyBlockDevice>,
     /// Historical `PageCache` writeback errors shared by all caches on this instance.
     fs_error_record: Arc<ErrorRecord>,
     /// Immutable superblock information with separately locked runtime state.
@@ -179,7 +179,7 @@ impl Ext4MountOptions {
 impl Ext4 {
     /// Opens an EXT filesystem with the feature requirements of `mount_flavor`.
     pub(super) fn open(
-        device: Arc<dyn BlockDevice>,
+        device: Arc<dyn AnyBlockDevice>,
         flags: FsFlags,
         mount_flavor: MountFlavor,
         data: Option<&str>,
@@ -237,7 +237,7 @@ impl Ext4 {
     ///
     /// On a journaled mount, reserve the journal blocks before [`Self::init_root`].
     pub(super) fn load(
-        device: Arc<dyn BlockDevice>,
+        device: Arc<dyn AnyBlockDevice>,
         flags: FsFlags,
         mount_flavor: MountFlavor,
         super_block: SuperBlock,
@@ -320,7 +320,7 @@ impl Ext4 {
     }
 
     /// Returns the block device.
-    pub(super) fn block_device(&self) -> &dyn BlockDevice {
+    pub(super) fn block_device(&self) -> &dyn AnyBlockDevice {
         self.block_device.as_ref()
     }
 
@@ -1032,7 +1032,7 @@ mod test {
                 write_raw_inode_to_disk(&f.sb, &f.descs, ROOT_INO, &root, &f.disk);
             }
             let mounted = Ext4::open(
-                f.disk.clone() as Arc<dyn BlockDevice>,
+                f.disk.clone() as Arc<dyn AnyBlockDevice>,
                 FsFlags::empty(),
                 flavor,
                 None,
@@ -1099,7 +1099,7 @@ mod test {
             raw.mnt_count = 7;
             f.disk.write_super_block(&raw);
             let ext4 = Ext4::open(
-                f.disk.clone() as Arc<dyn BlockDevice>,
+                f.disk.clone() as Arc<dyn AnyBlockDevice>,
                 FsFlags::empty(),
                 flavor,
                 None,
@@ -1253,7 +1253,7 @@ mod test {
         );
 
         let remounted = Ext4::open(
-            f.disk.clone() as Arc<dyn BlockDevice>,
+            f.disk.clone() as Arc<dyn AnyBlockDevice>,
             FsFlags::empty(),
             MountFlavor::Ext2,
             None,

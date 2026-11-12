@@ -5,7 +5,7 @@
 use alloc::{vec, vec::Vec};
 
 use aster_block::{
-    BlockDevice, BlockDeviceMeta, SECTOR_SIZE,
+    AnyBlockDevice, BlockDeviceMeta, SECTOR_SIZE,
     bio::{BioCompleteFn, BioEnqueueError, BioSegment, BioStatus, BioType, SubmittedBio},
 };
 use device_id::DeviceId;
@@ -281,7 +281,7 @@ impl TestDisk {
 }
 
 impl JournalStorage for TestDisk {
-    fn block_device(&self) -> &dyn BlockDevice {
+    fn block_device(&self) -> &dyn AnyBlockDevice {
         self
     }
 
@@ -333,7 +333,7 @@ impl BlockAsPageCacheBackend for TestDisk {
     }
 }
 
-impl BlockDevice for TestDisk {
+impl AnyBlockDevice for TestDisk {
     fn enqueue(&self, bio: SubmittedBio) -> Result<(), BioEnqueueError> {
         let bid = Bid::from_offset(bio.sid_range().start.to_offset());
         let status = match bio.type_() {
