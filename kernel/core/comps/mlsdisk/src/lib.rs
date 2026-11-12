@@ -141,7 +141,7 @@ impl BlockSet for RawDisk {
 #[cfg(ktest)]
 mod test {
     use aster_block::{
-        BlockDeviceMeta,
+        BlockDeviceKind, BlockDeviceMeta, WholeDisk,
         bio::{BioEnqueueError, SubmittedBio},
     };
     use ostd::{
@@ -209,7 +209,13 @@ mod test {
         fn id(&self) -> DeviceId {
             todo!()
         }
+
+        fn kind(&self) -> BlockDeviceKind<'_> {
+            BlockDeviceKind::Disk(self)
+        }
     }
+
+    impl WholeDisk for MemoryDisk {}
 
     fn create_rawdisk(nblocks: usize) -> RawDisk {
         let memory_disk = MemoryDisk::new(nblocks);

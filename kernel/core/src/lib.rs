@@ -21,6 +21,9 @@
 #![feature(custom_inner_attributes)]
 
 extern crate alloc;
+// The block registry no longer references any NVMe-specific symbols.
+// Keep the driver linked for component initialization.
+extern crate aster_nvme as _;
 extern crate lru;
 #[macro_use]
 extern crate getset;

@@ -15,6 +15,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use aster_block::{AnyBlockDevice, BlockDeviceKind, WholeDisk};
 use device_id::DeviceId;
 use ostd::mm::{HasSize, VmIo};
 use ostd_pod::{FromZeros, Pod};
@@ -70,12 +71,16 @@ struct DiskInner<D: BlockSet> {
     write_sync_region: RwMutex<()>,
 }
 
-impl<D: BlockSet + 'static> aster_block::AnyBlockDevice for MlsDisk<D> {
+impl<D: BlockSet + 'static> AnyBlockDevice for MlsDisk<D> {
     fn enqueue(
         &self,
         bio: aster_block::bio::SubmittedBio,
     ) -> Result<(), aster_block::bio::BioEnqueueError> {
-        use aster_block::bio::{BioStatus, BioType, SubmittedBio};
+        use aster_block::{
+            SECTOR_SIZE,
+            bio::{BioStatus, BioType},
+            id::Sid,
+        };
 
         if bio.type_() == BioType::Flush {
             let status = match self.sync() {
@@ -86,9 +91,20 @@ impl<D: BlockSet + 'static> aster_block::AnyBlockDevice for MlsDisk<D> {
             return Ok(());
         }
 
-        let start_offset = bio.sid_range().start.to_offset();
+        // A partition may start partway through an MLS block.
+        let byte_offset = |sid: Sid| {
+            let sector = sid.to_raw().checked_add(bio.sid_offset())?;
+            usize::try_from(sector).ok()?.checked_mul(SECTOR_SIZE)
+        };
+        let range = bio.sid_range();
+        let (Some(start_offset), Some(end_offset)) =
+            (byte_offset(range.start), byte_offset(range.end))
+        else {
+            bio.complete(BioStatus::IoError);
+            return Ok(());
+        };
+
         let start_lba = start_offset / BLOCK_SIZE;
-        let end_offset = bio.sid_range().end.to_offset();
         let end_lba = end_offset.div_ceil(BLOCK_SIZE);
         let nblocks = end_lba - start_lba;
         let Ok(buf) = Buf::alloc(nblocks) else {
@@ -166,7 +182,13 @@ impl<D: BlockSet + 'static> aster_block::AnyBlockDevice for MlsDisk<D> {
     fn id(&self) -> DeviceId {
         todo!()
     }
+
+    fn kind(&self) -> BlockDeviceKind<'_> {
+        BlockDeviceKind::Disk(self)
+    }
 }
+
+impl<D: BlockSet + 'static> WholeDisk for MlsDisk<D> {}
 
 impl<D: BlockSet + 'static> MlsDisk<D> {
     /// Read a specified number of blocks at a logical block address on the device.

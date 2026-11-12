@@ -5,7 +5,7 @@
 use alloc::{vec, vec::Vec};
 
 use aster_block::{
-    AnyBlockDevice, BlockDeviceMeta, SECTOR_SIZE,
+    AnyBlockDevice, BlockDeviceKind, BlockDeviceMeta, SECTOR_SIZE, WholeDisk,
     bio::{BioCompleteFn, BioEnqueueError, BioSegment, BioStatus, BioType, SubmittedBio},
 };
 use device_id::DeviceId;
@@ -384,4 +384,10 @@ impl AnyBlockDevice for TestDisk {
     fn id(&self) -> DeviceId {
         DeviceId::null()
     }
+
+    fn kind(&self) -> BlockDeviceKind<'_> {
+        BlockDeviceKind::Disk(self)
+    }
 }
+
+impl WholeDisk for TestDisk {}
