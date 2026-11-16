@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::mem::ManuallyDrop;
+
 use aster_framebuffer::{
     framebuffer::{ColorMapEntry, FRAMEBUFFER, FrameBuffer, MAX_CMAP_SIZE},
     pixel::PixelFormat,
@@ -22,6 +24,8 @@ use crate::{
     util::ioctl::RawIoctl,
     vm::vmar::{FileMmapRequest, MapHandle},
 };
+
+const FB_MAJOR_ID: MajorId = MajorId::new(29);
 
 #[derive(Debug)]
 struct Fb;
@@ -230,7 +234,7 @@ impl Device for Fb {
 
     fn id(&self) -> DeviceId {
         // Same value with Linux: major 29, minor 0
-        DeviceId::new(MajorId::new(29), MinorId::new(0))
+        DeviceId::new(FB_MAJOR_ID, MinorId::new(0))
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -585,5 +589,9 @@ pub(super) fn init_in_first_kthread() {
         return;
     }
 
+    // The reservation is held for the lifetime of the kernel.
+    let _major = ManuallyDrop::new(
+        char::acquire_major(FB_MAJOR_ID, "fb").expect("failed to reserve framebuffer major"),
+    );
     char::register(Arc::new(Fb)).expect("failed to register framebuffer char device");
 }

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::format;
+use core::mem::ManuallyDrop;
 
 use aster_console::AnyConsoleDevice;
+use device_id::{MajorId, MinorId};
 use ostd::mm::Infallible;
 use spin::Once;
 
@@ -78,6 +80,12 @@ pub(super) fn init_in_first_process() -> Result<()> {
         let hvc0 = Tty::new(0, driver);
 
         HVC0.call_once(|| hvc0.clone());
+        // The reservation is held for the lifetime of the kernel.
+        let _region = ManuallyDrop::new(char::acquire_device_id(
+            MajorId::new(HvcDriver::DEVICE_MAJOR_ID as u16),
+            MinorId::new(0),
+            "hvc",
+        )?);
         char::register(hvc0.clone())?;
 
         virtio_console.register_callback(Box::leak(Box::new(

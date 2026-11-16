@@ -2,9 +2,12 @@
 
 mod console;
 
+use core::mem::ManuallyDrop;
+
 use aster_framebuffer::mode::ConsoleMode;
 use console::VtModeType;
 pub(super) use console::{VtConsole, VtMode};
+use device_id::MajorId;
 use ostd::sync::{LocalIrqDisabled, WaitQueue};
 use spin::Once;
 
@@ -12,7 +15,7 @@ use crate::{
     device::{
         registry::char,
         tty::{
-            Tty,
+            Tty, TtyDriver,
             vt::{
                 MAX_CONSOLES, VtIndex,
                 c_types::{CVtState, ReleaseDisplayType},
@@ -474,6 +477,12 @@ impl VtManagerGuard<'_> {
 pub(super) static VT_MANAGER: Once<VtManager> = Once::new();
 
 pub(super) fn init_in_first_process() -> Result<()> {
+    // The reservation is held for the lifetime of the kernel.
+    let _region = ManuallyDrop::new(char::acquire_region(
+        MajorId::new(VtDriver::DEVICE_MAJOR_ID as u16),
+        1..MAX_CONSOLES as u32 + 1,
+        "tty",
+    )?);
     let vtm = VtManager::new()?;
     VT_MANAGER.call_once(|| vtm);
     Ok(())

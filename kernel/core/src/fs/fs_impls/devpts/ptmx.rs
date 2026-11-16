@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use core::time::Duration;
+use core::{mem::ManuallyDrop, time::Duration};
 
 use device_id::{DeviceId, MajorId, MinorId};
 
 use super::{BLOCK_SIZE, DevPts, PTMX_INO};
 use crate::{
-    device::{Device, DeviceType},
+    device::{Device, DeviceType, registry::char},
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
@@ -24,6 +24,21 @@ use crate::{
 const PTMX_MAJOR_NUM: u16 = 5;
 /// Same minor number with Linux.
 const PTMX_MINOR_NUM: u32 = 2;
+
+/// Reserves the device ID of the multiplexing master.
+///
+/// The registration describes the driver, not a particular devpts mount or an
+/// allocated PTY pair.
+pub(super) fn init() {
+    let _region = ManuallyDrop::new(
+        char::acquire_device_id(
+            MajorId::new(PTMX_MAJOR_NUM),
+            MinorId::new(PTMX_MINOR_NUM),
+            "/dev/ptmx",
+        )
+        .unwrap(),
+    );
+}
 
 /// Ptmx is the multiplexing master of devpts.
 ///
