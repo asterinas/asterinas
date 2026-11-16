@@ -378,6 +378,12 @@ Here is the list of supported file systems:
 * Procfs
 * Ramfs
 
+Procfs supports read-only `/proc/devices`,
+which lists reserved major numbers and registration names
+in separate character and block device sections.
+A character major may appear on multiple rows for disjoint minor reservations.
+The entries describe number reservations, not individual device nodes.
+
 ## Sockets
 
 Here is the list of supported socket types:
