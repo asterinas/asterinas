@@ -15,8 +15,8 @@ use aster_block::{
 use device_id::{DeviceId, MinorId};
 use ostd::debug;
 
-use super::{NvmeController, NvmeDeviceError};
-use crate::NVME_BLOCK_MAJOR_ID;
+use super::NvmeDeviceError;
+use crate::{NVME_BLOCK_MAJOR_ID, class::NvmeControllerDevice};
 
 #[derive(Debug)]
 pub(super) struct NamespaceInfo {
@@ -34,7 +34,7 @@ pub(super) const LBA_SIZE: usize = SECTOR_SIZE;
 /// An NVMe namespace exposed as a block device.
 #[derive(Debug)]
 struct NvmeNamespace {
-    controller: Arc<NvmeController>,
+    controller: Arc<NvmeControllerDevice>,
     info: NamespaceInfo,
     queue: BioRequestSingleQueue,
     name: String,
@@ -43,7 +43,7 @@ struct NvmeNamespace {
 
 /// Registers a discovered namespace as a block device.
 pub(super) fn register(
-    controller: Arc<NvmeController>,
+    controller: Arc<NvmeControllerDevice>,
     index: u32,
     info: NamespaceInfo,
 ) -> Result<(), NvmeDeviceError> {

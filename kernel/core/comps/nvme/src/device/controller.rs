@@ -7,7 +7,7 @@
 //! NLB limits), so those CIDs share one [`InFlightRequest`] that completes the whole
 //! `BioRequest` when the last command finishes.
 
-use alloc::{borrow::ToOwned, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{borrow::ToOwned, format, string::String, sync::Arc, vec, vec::Vec};
 use core::{
     ffi::CStr,
     hint::spin_loop,
@@ -32,6 +32,7 @@ use super::{
     stat::NvmeStats,
 };
 use crate::{
+    class::{self, NvmeControllerDevice},
     nvme_cmd,
     nvme_queue::{
         NvmeCompletionQueue, NvmeCompletionQueueAccess, NvmeSubmissionQueue,
@@ -61,13 +62,14 @@ pub(crate) struct NvmeController {
     transport: NvmePciTransportLock,
     dstrd: u16,
     max_io_bytes: NonZeroUsize,
+    controller_ready_timeout: Duration,
     stats: NvmeStats,
 }
 
 static NEXT_CONTROLLER_INDEX: AtomicU32 = AtomicU32::new(0);
 
 /// Registers MSI-X handlers that wake completion wait queues for admin and I/O queues.
-fn setup_msix_handlers(controller: &Arc<NvmeController>, io_msix_vectors: IoMsixVectors) {
+fn setup_msix_handlers(controller: &Arc<NvmeControllerDevice>, io_msix_vectors: IoMsixVectors) {
     let mut transport = controller.transport.lock();
     let msix_manager = transport.msix_manager_mut();
 
@@ -94,15 +96,6 @@ fn setup_msix_handlers(controller: &Arc<NvmeController>, io_msix_vectors: IoMsix
     }
 }
 
-impl core::fmt::Debug for NvmeController {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("NvmeController")
-            .field("dstrd", &self.dstrd)
-            .field("stats", &self.stats)
-            .finish_non_exhaustive()
-    }
-}
-
 impl NvmeController {
     fn new(init_ctx: ControllerInitContext) -> Self {
         Self {
@@ -114,6 +107,7 @@ impl NvmeController {
             transport: NvmePciTransportLock::new(init_ctx.transport),
             dstrd: init_ctx.dstrd,
             max_io_bytes: init_ctx.max_io_bytes,
+            controller_ready_timeout: init_ctx.controller_ready_timeout,
             stats: NvmeStats::new(),
         }
     }
@@ -121,6 +115,32 @@ impl NvmeController {
     #[cfg(ktest)]
     pub(super) fn stats(&self) -> &NvmeStats {
         &self.stats
+    }
+
+    fn disable_controller(&self) -> Result<(), NvmeDeviceError> {
+        let mut transport = self.transport.lock();
+        let regs = transport.regs();
+        let cc = regs.read32(NvmeRegs32::Cc);
+        regs.write32(NvmeRegs32::Cc, cc & !ControllerInitContext::CC_ENABLE);
+        drop(transport);
+
+        let start = Jiffies::elapsed().as_duration();
+        let deadline = start
+            .checked_add(self.controller_ready_timeout)
+            .unwrap_or(Duration::MAX);
+
+        loop {
+            // Release the IRQ-disabling lock between reads so the timeout can advance.
+            let csts = self.transport.lock().regs().read32(NvmeRegs32::Csts);
+            if (csts & ControllerInitContext::CSTS_RDY) == 0 {
+                return Ok(());
+            }
+            if Jiffies::elapsed().as_duration() >= deadline {
+                error!("controller disable timed out: CSTS={:#x}", csts);
+                return Err(NvmeDeviceError::ControllerDisableTimeout);
+            }
+            spin_loop();
+        }
     }
 
     pub(super) fn read(&self, nsid: u32, request: BioRequest) {
@@ -490,14 +510,36 @@ impl ControllerInitContext {
         Ok(init_ctx)
     }
 
-    /// Creates the I/O queues and assigns the controller its index.
-    pub(super) fn finish(mut self) -> Result<(Arc<NvmeController>, u32), NvmeDeviceError> {
+    /// Creates the I/O queues and registers the controller with its assigned index.
+    pub(super) fn register(mut self) -> Result<(Arc<NvmeControllerDevice>, u32), NvmeDeviceError> {
+        let pci_device = self.transport.pci_device().clone();
         let io_msix_vectors = self.create_io_queues()?;
-        let controller = Arc::new(NvmeController::new(self));
-        setup_msix_handlers(&controller, io_msix_vectors);
+        let controller = NvmeController::new(self);
 
         let index = NEXT_CONTROLLER_INDEX.fetch_add(1, Ordering::Relaxed);
-        Ok((controller, index))
+        let controller_device = NvmeControllerDevice::builder(
+            class::NVME_CLASS.get().unwrap(),
+            format!("nvme{}", index),
+            controller,
+        )
+        .parent(pci_device)
+        .build();
+        setup_msix_handlers(&controller_device, io_msix_vectors);
+
+        if let Err(err) = aster_device::add_device(&controller_device) {
+            error!("cannot register NVMe controller: {:?}", err);
+            if let Err(err) = controller_device.disable_controller() {
+                error!(
+                    "cannot disable NVMe controller after registration failure: {:?}",
+                    err
+                );
+                // Keep DMA memory alive if the controller cannot be stopped.
+                core::mem::forget(controller_device);
+            }
+            return Err(NvmeDeviceError::ControllerRegisterFailed);
+        }
+
+        Ok((controller_device, index))
     }
 
     fn reset_controller(&mut self) -> Result<(), NvmeDeviceError> {
