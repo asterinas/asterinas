@@ -22,7 +22,6 @@ use crate::{
     gem::object::DrmGemObject,
 };
 
-const DRM_MAJOR_ID: u16 = 226;
 const PRIMARY_MINOR_BASE: u32 = 0;
 const RENDER_MINOR_BASE: u32 = 128;
 
@@ -130,7 +129,7 @@ impl Device for DrmMinor {
             DrmMinorType::Primary => PRIMARY_MINOR_BASE + index,
             DrmMinorType::Render => RENDER_MINOR_BASE + index,
         };
-        DeviceId::new(MajorId::new(DRM_MAJOR_ID), MinorId::new(minor_id))
+        DeviceId::new(MajorId::new(crate::DRM_MAJOR_ID), MinorId::new(minor_id))
     }
 
     fn type_(&self) -> DeviceType {

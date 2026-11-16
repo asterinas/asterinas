@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::format;
+use core::mem::ManuallyDrop;
 
 use aster_console::AnyConsoleDevice;
+use device_id::{MajorId, MinorId};
 use ostd::mm::Infallible;
 use spin::Once;
 
@@ -82,6 +84,12 @@ pub(super) fn init_in_first_process() -> Result<()> {
         let serial0 = Tty::new(SerialDriver::MINOR_ID_BASE, driver);
 
         SERIAL0.call_once(|| serial0.clone());
+        // The reservation is held for the lifetime of the kernel.
+        let _region = ManuallyDrop::new(char::acquire_device_id(
+            MajorId::new(SerialDriver::DEVICE_MAJOR_ID as u16),
+            MinorId::new(SerialDriver::MINOR_ID_BASE),
+            "ttyS",
+        )?);
         char::register(serial0.clone())?;
 
         serial_console.register_callback(Box::leak(Box::new(
