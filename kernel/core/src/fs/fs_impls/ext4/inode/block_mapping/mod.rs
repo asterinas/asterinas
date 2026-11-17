@@ -23,10 +23,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use aster_block::bio::BioCompleteFn;
 use device_id::{decode_device_numbers, encode_device_numbers};
 
-use self::{
-    block_manager::{BlockPtrTree, ResolvedBlockRange},
-    extent::ExtentTree,
-};
+use self::{block_manager::BlockPtrTree, extent::ExtentTree};
 use super::{
     Iblock, RAW_BLOCK_PTRS_LEN,
     io_range::{Backing, IoRange, IoRangeIter},
@@ -48,6 +45,15 @@ pub(super) struct BlockMapping {
     fs_error_record: Arc<ErrorRecord>,
     local_error_record: Arc<ErrorRecord>,
     fs: Weak<Ext4>,
+}
+
+/// Initialization policy for new mappings; block-pointer mappings are always zeroed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AllocationMode {
+    /// Zero blocks before publishing them as readable mappings.
+    Initialized,
+    /// Keep new extent mappings unwritten until direct data I/O completes.
+    Unwritten,
 }
 
 /// The classic block-pointer or EXT4 extent representation of a mapping.
@@ -134,9 +140,28 @@ impl PreparedTruncate<'_> {
 }
 
 impl MappingTreeType {
+    fn lookup_readable_block(&self, fs: &Ext4, iblock: Iblock) -> Result<Option<Ext4Bid>> {
+        match self {
+            Self::ExtentTree(tree) => tree.lookup_readable_block(fs, iblock),
+            Self::BlockPtrTree(tree) => tree.lookup_block(iblock),
+        }
+    }
+
+    fn allocate_range(
+        &mut self,
+        fs: &Ext4,
+        start: usize,
+        end: usize,
+        mode: AllocationMode,
+    ) -> Result<()> {
+        match self {
+            Self::ExtentTree(tree) => tree.allocate_range(fs, start, end, mode),
+            Self::BlockPtrTree(tree) => tree.allocate_range(fs, start, end),
+        }
+    }
+
     pub(super) fn next_io_range(
         &self,
-        fs: &Ext4,
         range: &mut Range<Iblock>,
         cursor: &mut MappingRangeCursor,
     ) -> Result<Option<IoRange>> {
@@ -167,13 +192,10 @@ impl MappingTreeType {
                 }
             }
             Self::ExtentTree(tree) => {
-                if !matches!(cursor, MappingRangeCursor::Extent(_)) {
-                    *cursor = MappingRangeCursor::Extent(extent::ExtentRangeCursor::default());
-                }
                 let MappingRangeCursor::Extent(cursor) = cursor else {
                     unreachable!()
                 };
-                tree.next_io_range(fs, range, cursor).map(Some)
+                tree.next_io_range(range, cursor).map(Some)
             }
         }
     }
@@ -247,9 +269,6 @@ impl BlockMapping {
     /// External metadata includes extent nodes or indirect blocks, depending
     /// on the mapping format.
     pub(super) fn has_dirty_metadata(&self) -> bool {
-        if self.is_inode_dirty() {
-            return true;
-        }
         let manager = self.manager.read();
         match &*manager {
             MappingTreeType::ExtentTree(tree) => tree.has_dirty_metadata(),
@@ -271,11 +290,14 @@ impl BlockMapping {
 
     /// Returns mapped physical runs and holes over a logical block range.
     pub(super) fn iter_io_ranges(&self, block_range: Range<Iblock>) -> Result<IoRangeIter<'_>> {
-        Ok(IoRangeIter::new(
-            block_range,
-            self.manager.read(),
-            self.fs()?,
-        ))
+        let manager = self.manager.read();
+        let cursor = match &*manager {
+            MappingTreeType::BlockPtrTree(_) => MappingRangeCursor::Indirect,
+            MappingTreeType::ExtentTree(_) => {
+                MappingRangeCursor::Extent(extent::ExtentRangeCursor::new(self.fs()?))
+            }
+        };
+        Ok(IoRangeIter::new(block_range, manager, cursor))
     }
 
     /// Prepares truncation without changing mappings or releasing blocks.
@@ -329,31 +351,26 @@ impl BlockMapping {
         }
     }
 
-    /// Ensures that every logical block in `[start_block, end_block)` is mapped.
-    pub(super) fn allocate_range_blocks(&self, start_block: usize, end_block: usize) -> Result<()> {
+    pub(super) fn mark_direct_written(&self, start: usize, end: usize) -> Result<()> {
         let fs = self.fs()?;
         let mut manager = self.manager.write();
-        if let MappingTreeType::ExtentTree(state) = &mut *manager {
-            return state.allocate_range_blocks(&fs, start_block, end_block);
-        }
-        let MappingTreeType::BlockPtrTree(tree) = &mut *manager else {
-            unreachable!()
-        };
-        let mut current_block = start_block;
-        while current_block < end_block {
-            let iblock = Iblock::try_from(current_block)
-                .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
-            let remaining = u32::try_from(end_block - current_block)
-                .map_err(|_| errno!(EINVAL, "block range length overflow"))?;
-            let range = match tree.resolve_block_range(&fs, iblock, remaining)? {
-                ResolvedBlockRange::Existing(range) | ResolvedBlockRange::NewlyAllocated(range) => {
-                    range
-                }
-            };
-            debug_assert!(!range.is_empty());
-            current_block += range.len();
+        if let MappingTreeType::ExtentTree(tree) = &mut *manager {
+            tree.mark_written(&fs, start, end)?;
         }
         Ok(())
+    }
+
+    /// Allocates holes in `[start, end)` using the requested initialization policy.
+    /// Existing mappings are preserved; block-pointer mappings are always initialized.
+    pub(super) fn allocate_range_blocks(
+        &self,
+        start: usize,
+        end: usize,
+        mode: AllocationMode,
+    ) -> Result<()> {
+        let fs = self.fs()?;
+        let mut manager = self.manager.write();
+        manager.allocate_range(&fs, start, end, mode)
     }
 
     /// Updates the page-count bound enforced by page-cache I/O submission.
@@ -370,10 +387,7 @@ impl BlockMapping {
     fn lookup_block(&self, iblock: Iblock) -> Result<Option<Ext4Bid>> {
         let fs = self.fs()?;
         let manager = self.manager.read();
-        match &*manager {
-            MappingTreeType::ExtentTree(state) => state.lookup_readable_block(&fs, iblock),
-            MappingTreeType::BlockPtrTree(tree) => tree.lookup_block(iblock),
-        }
+        manager.lookup_readable_block(&fs, iblock)
     }
 }
 
@@ -455,12 +469,22 @@ impl BlockAsPageCacheBackend for BlockMapping {
             Iblock::try_from(idx).map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
         let fs = self.fs()?;
 
-        if self.lookup_block(iblock)?.is_none() {
-            self.allocate_range_blocks(idx, idx + bio_segment.nblocks())?;
-        }
-        let bid = self
-            .lookup_block(iblock)?
-            .ok_or_else(|| errno!(EIO, "block allocation produced a hole"))?;
+        let bid = match self.lookup_block(iblock)? {
+            Some(bid) => bid,
+            None => {
+                let mut manager = self.manager.write();
+                // Allocation rechecks the mapping after acquiring the write lock.
+                manager.allocate_range(
+                    &fs,
+                    idx,
+                    idx + bio_segment.nblocks(),
+                    AllocationMode::Initialized,
+                )?;
+                manager
+                    .lookup_readable_block(&fs, iblock)?
+                    .ok_or_else(|| errno!(EIO, "block allocation produced a hole"))?
+            }
+        };
 
         fs.write_blocks_async(bid, bio_segment, Some(complete_fn), io_batch)
     }
@@ -472,7 +496,7 @@ impl BlockAsPageCacheBackend for BlockMapping {
             return Err(errno!(EINVAL, "invalid write size"));
         }
 
-        self.allocate_range_blocks(start_idx, end_idx)?;
+        self.allocate_range_blocks(start_idx, end_idx, AllocationMode::Initialized)?;
         let fs = self.fs()?;
         let mut io_ranges = self.iter_io_ranges(start_idx as Iblock..end_idx as Iblock)?;
         while let Some(io_range) = io_ranges.next()? {
@@ -493,5 +517,75 @@ impl BlockAsPageCacheBackend for BlockMapping {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(ktest)]
+mod tests {
+    use ostd::prelude::ktest;
+
+    use super::*;
+    use crate::fs::ext4::{fs::MountFlavor, test_utils::ExtFixtureBuilder};
+
+    #[ktest]
+    fn single_bio_write_allocates_then_reuses_mapping_and_syncs_metadata() {
+        crate::time::clocks::init_for_ktest();
+        for flavor in [MountFlavor::Ext2, MountFlavor::Ext4] {
+            let fixture = ExtFixtureBuilder::new(1, 256)
+                .with_mount_flavor(flavor)
+                .with_free_blocks(64, 64)
+                .build()
+                .unwrap();
+            let mapping = if flavor == MountFlavor::Ext4 {
+                BlockMapping::new_extent(
+                    RawBlockPtrs::new(0, extent::empty_extent_root()),
+                    Arc::downgrade(&fixture.fs),
+                    13,
+                )
+                .unwrap()
+            } else {
+                BlockMapping::new_indirect(
+                    RawBlockPtrs::new(0, [0; RAW_BLOCK_PTRS_LEN]),
+                    Arc::downgrade(&fixture.fs),
+                    13,
+                )
+            };
+            let free_before = fixture.fs.super_block().read_state().free_blocks_count();
+            assert!(!mapping.has_dirty_metadata());
+            let mut first_bid = None;
+            for value in [0x5a, 0xa5] {
+                let segment = BioSegment::alloc(1, BioDirection::ToDevice);
+                segment.write_bytes(0, &[value; BLOCK_SIZE]).unwrap();
+                let mut batch = IoBatch::new();
+                mapping
+                    .submit_write_bio(
+                        12,
+                        segment,
+                        Box::new(|status| assert_eq!(status, BioStatus::Complete)),
+                        &mut batch,
+                    )
+                    .unwrap();
+                batch.wait_all().unwrap();
+                let bid = mapping.lookup_block(12).unwrap().unwrap();
+                assert_eq!(*first_bid.get_or_insert(bid), bid);
+                let mut bytes = [0; BLOCK_SIZE];
+                fixture
+                    .disk
+                    .segment()
+                    .read_bytes(Bid::new(u64::from(bid)).to_offset(), &mut bytes)
+                    .unwrap();
+                assert_eq!(bytes, [value; BLOCK_SIZE]);
+            }
+            let allocated = if flavor == MountFlavor::Ext2 { 2 } else { 1 };
+            assert_eq!(
+                free_before - fixture.fs.super_block().read_state().free_blocks_count(),
+                allocated
+            );
+            assert!(mapping.has_dirty_metadata());
+            mapping.clear_inode_dirty();
+            assert_eq!(mapping.has_dirty_metadata(), flavor == MountFlavor::Ext2);
+            mapping.sync_metadata().unwrap();
+            assert!(!mapping.has_dirty_metadata());
+        }
     }
 }

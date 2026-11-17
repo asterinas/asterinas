@@ -5,4 +5,4 @@
 mod block_ptr_tree;
 mod indirect_block_manager;
 
-pub(super) use self::block_ptr_tree::{BlockPtrTree, ResolvedBlockRange};
+pub(super) use self::block_ptr_tree::BlockPtrTree;

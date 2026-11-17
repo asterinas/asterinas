@@ -8,7 +8,7 @@ use self::{
     node::{Extent, ExtentNode},
     path::ExtentMappingRange,
 };
-use super::RawBlockPtrs;
+use super::{AllocationMode, RawBlockPtrs};
 use crate::fs::fs_impls::ext4::{
     fs::Ext4, inode::RAW_BLOCK_PTRS_LEN, prelude::*, utils::ranges_overlap,
 };
@@ -57,15 +57,6 @@ pub(in inode) struct ExtentTree {
     node_cache: cache::ExtentNodeCache,
     root_cache: Mutex<Option<Arc<ExtentNode>>>,
     lookup_cache: Mutex<status::LookupCache>,
-}
-
-/// The initialization guarantee for newly allocated data blocks.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AllocationMode {
-    /// Zero blocks before publishing them as readable mappings.
-    Initialized,
-    /// Publish unwritten mappings until direct data I/O completes.
-    Unwritten,
 }
 
 impl ExtentTree {

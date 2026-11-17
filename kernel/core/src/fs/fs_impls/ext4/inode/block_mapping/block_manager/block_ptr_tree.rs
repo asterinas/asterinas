@@ -75,6 +75,31 @@ impl BlockPtrTree {
         self.indirect_blocks_manager.lock().sync()
     }
 
+    /// Allocates and zeroes holes in `[start_block, end_block)`, preserving existing mappings.
+    /// Earlier allocations remain if a later allocation fails.
+    pub(in inode) fn allocate_range(
+        &mut self,
+        fs: &Ext4,
+        start_block: usize,
+        end_block: usize,
+    ) -> Result<()> {
+        let mut current_block = start_block;
+        while current_block < end_block {
+            let iblock = Iblock::try_from(current_block)
+                .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
+            let remaining = u32::try_from(end_block - current_block)
+                .map_err(|_| errno!(EINVAL, "block range length overflow"))?;
+            let range = match self.resolve_block_range(fs, iblock, remaining)? {
+                ResolvedBlockRange::Existing(range) | ResolvedBlockRange::NewlyAllocated(range) => {
+                    range
+                }
+            };
+            debug_assert!(!range.is_empty());
+            current_block += range.len();
+        }
+        Ok(())
+    }
+
     /// Resolves a logical block to a contiguous physical block range.
     pub(in inode) fn lookup_block_range(
         &self,
@@ -151,7 +176,7 @@ impl BlockPtrTree {
     /// also follows this practice (see
     /// <https://elixir.bootlin.com/linux/v7.0/source/fs/ext2/inode.c#L1172>).
     pub(in inode) fn truncate_to_byte_len(&mut self, fs: &Ext4, new_size: usize) {
-        // First logical block to free = ceil(new_size / block_size).
+        // First logical block to free = `ceil(new_size / block_size)`.
         let iblock = match Iblock::try_from(new_size.div_ceil(BLOCK_SIZE)) {
             Ok(ib) => ib,
             Err(_) => {
@@ -1491,8 +1516,10 @@ mod test {
 
         let mut block_ptr_tree = make_block_ptr_tree([0u32; RAW_BLOCK_PTRS_LEN], 0, &f.fs);
         let free_before = ext2.super_block().read_state().free_blocks_count();
-        let allocated_range =
-            expect_allocated(block_ptr_tree.resolve_block_range(ext2, 0, 3).unwrap());
+        block_ptr_tree.allocate_range(ext2, 0, 3).unwrap();
+        let allocated_range = block_ptr_tree.lookup_block_range(0, 3).unwrap();
+        // Reusing an already mapped interval must not allocate it again.
+        block_ptr_tree.allocate_range(ext2, 0, 3).unwrap();
         let free_after = ext2.super_block().read_state().free_blocks_count();
 
         assert_eq!(allocated_range.end - allocated_range.start, 3);
@@ -1521,6 +1548,24 @@ mod test {
             SECTORS_PER_BLOCK * 3
         );
         assert_eq!(free_before - free_after, 3);
+
+        // Extend an existing prefix across the direct/indirect boundary.
+        block_ptr_tree.allocate_range(ext2, 2, 14).unwrap();
+        for iblock in 0..14 {
+            assert!(block_ptr_tree.lookup_block(iblock).unwrap().is_some());
+        }
+        assert_eq!(
+            block_ptr_tree.lookup_block(0).unwrap(),
+            Some(allocated_range.start)
+        );
+        assert_eq!(
+            block_ptr_tree.raw_block_ptrs.sector_count,
+            SECTORS_PER_BLOCK * 15
+        );
+        assert_eq!(
+            free_before - ext2.super_block().read_state().free_blocks_count(),
+            15
+        );
     }
 
     #[ktest]
@@ -1535,6 +1580,7 @@ mod test {
         let free_before = ext2.super_block().read_state().free_blocks_count();
         let allocated_range =
             expect_allocated(block_ptr_tree.resolve_block_range(ext2, 12, 4).unwrap());
+        block_ptr_tree.allocate_range(ext2, 12, 16).unwrap();
         let free_after = ext2.super_block().read_state().free_blocks_count();
 
         assert_ne!(block_ptr_tree.raw_block_ptrs.block_ptrs[12], 0);
