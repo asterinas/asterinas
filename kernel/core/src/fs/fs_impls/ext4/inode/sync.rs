@@ -124,6 +124,7 @@ mod tests {
 
     use crate::fs::ext4::{
         fs::MountFlavor,
+        inode::block_mapping::AllocationMode,
         test_utils::{ExtFixtureBuilder, create_file},
     };
 
@@ -141,7 +142,9 @@ mod tests {
         let ino = file.ino;
         let mapping = file.inner.read().block_manager().unwrap().clone();
         for i in 0..5 {
-            mapping.allocate_range_blocks(i * 3, i * 3 + 1).unwrap();
+            mapping
+                .allocate_range_blocks(i * 3, i * 3 + 1, AllocationMode::Unwritten)
+                .unwrap();
         }
         let root = mapping.raw_block_ptrs().block_ptrs;
         let bid = root[4];
