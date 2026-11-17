@@ -3,7 +3,7 @@
 //! Classification of logical block ranges as mapped runs or sparse holes.
 
 use super::block_mapping::{MappingRangeCursor, MappingTreeType};
-use crate::fs::ext4::{fs::Ext4, prelude::*};
+use crate::fs::ext4::prelude::*;
 
 /// A half-open file-logical block interval and its storage backing.
 /// Physical block numbers are kept separate from the logical endpoints.
@@ -28,13 +28,11 @@ pub(super) enum Backing {
 
 /// Iterator over mapped runs and sparse holes in a logical block range.
 ///
-/// The iterator retains a read guard while the mapping plan is consumed, so
-/// both classic block pointers and extents are traversed against a stable
-/// mapping. Format-specific dispatch remains inside [`MappingTreeType`].
+/// Keeps the mapping stable for its lifetime. Returned intervals distinguish
+/// holes, unwritten allocations, and readable data.
 pub(super) struct IoRangeIter<'a> {
     range: Range<Iblock>,
     manager: RwMutexReadGuard<'a, MappingTreeType>,
-    fs: Arc<Ext4>,
     cursor: MappingRangeCursor,
 }
 
@@ -42,24 +40,24 @@ impl<'a> IoRangeIter<'a> {
     pub(super) fn new(
         range: Range<Iblock>,
         manager: RwMutexReadGuard<'a, MappingTreeType>,
-        fs: Arc<Ext4>,
+        cursor: MappingRangeCursor,
     ) -> Self {
         Self {
             range,
             manager,
-            fs,
-            cursor: MappingRangeCursor::Indirect,
+            cursor,
         }
     }
 
     /// Returns the next logical run for block-I/O planning.
     ///
     /// Allocated intervals have contiguous physical backing. Hole intervals
-    /// may stop early at direct/indirect region boundaries.
+    /// may stop early at direct/indirect region boundaries. After an error,
+    /// the iterator is exhausted.
     pub(super) fn next(&mut self) -> Result<Option<IoRange>> {
         let result = self
             .manager
-            .next_io_range(&self.fs, &mut self.range, &mut self.cursor);
+            .next_io_range(&mut self.range, &mut self.cursor);
         if result.is_err() {
             self.range.start = self.range.end;
         }
@@ -84,18 +82,18 @@ mod test {
         time::clocks,
     };
 
-    fn expect_hole_runs(iter: &mut IoRangeIter<'_>, expected: Range<Iblock>) {
-        let mut cursor = expected.start;
-        while cursor < expected.end {
+    fn expect_hole_runs(iter: &mut IoRangeIter<'_>, expected_hole: Range<Iblock>) {
+        let mut cursor = expected_hole.start;
+        while cursor < expected_hole.end {
             let Some(IoRange {
                 logical: hole,
                 backing: Backing::Hole,
             }) = iter.next().unwrap()
             else {
-                panic!("expected a hole at logical block {cursor}");
+                panic!("expected_hole a hole at logical block {cursor}");
             };
             assert_eq!(hole.start, cursor);
-            assert!(hole.end > cursor && hole.end <= expected.end);
+            assert!(hole.end > cursor && hole.end <= expected_hole.end);
             cursor = hole.end;
         }
     }
@@ -238,7 +236,12 @@ mod test {
                 BlockMapping::new_extent(RawBlockPtrs::new(40, root), Arc::downgrade(&f.fs), 9)
                     .unwrap()
             };
+            let fs_refs = Arc::strong_count(&f.fs);
             let mut iter = mapping.iter_io_ranges(0..9).unwrap();
+            assert_eq!(
+                Arc::strong_count(&f.fs),
+                fs_refs + usize::from(flavor == MountFlavor::Ext4)
+            );
             assert_eq!(
                 iter.next().unwrap(),
                 Some(IoRange {
@@ -256,6 +259,7 @@ mod test {
             );
             assert_eq!(iter.next().unwrap(), None);
             drop(iter);
+            assert_eq!(Arc::strong_count(&f.fs), fs_refs);
 
             // Both ends of a requested subrange must clip the mapped runs.
             let mut iter = mapping.iter_io_ranges(2..8).unwrap();

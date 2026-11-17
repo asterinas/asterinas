@@ -46,6 +46,7 @@ impl ExtentTree {
     /// Ensures the range is allocated and initialized, allocating zeroed blocks
     /// for holes and zeroing existing unwritten ranges. Initialized mappings
     /// are preserved; earlier successful updates remain if a later update fails.
+    #[cfg(ktest)]
     pub(in block_mapping) fn allocate_range_blocks(
         &mut self,
         fs: &Ext4,
