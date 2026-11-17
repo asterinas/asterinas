@@ -118,7 +118,7 @@ impl MetadataReader for Ext4 {
 #[derive(Debug)]
 pub(super) struct MetadataBackend {
     /// Block device handle for I/O.
-    block_device: Arc<dyn AnyBlockDevice>,
+    block_device: Arc<BlockDevice>,
     fs_error_record: Arc<ErrorRecord>,
     size_bytes: usize,
 }
@@ -128,7 +128,7 @@ impl MetadataBackend {
     ///
     /// `fs_error_record` collects writeback errors across caches of the same mount.
     pub(super) fn new(
-        block_device: Arc<dyn AnyBlockDevice>,
+        block_device: Arc<BlockDevice>,
         fs_error_record: Arc<ErrorRecord>,
         nr_blocks: u32,
     ) -> Self {
@@ -175,7 +175,7 @@ impl BlockAsPageCacheBackend for MetadataBackend {
         let bid = Bid::new(start_idx as u64);
         let len = pages.len();
 
-        pages.submit_contiguous_read_pages(self.block_device.as_ref(), bid, len, io_batch)
+        pages.submit_contiguous_read_pages(self.block_device.block_payload(), bid, len, io_batch)
     }
 
     fn submit_write_bio(
@@ -207,7 +207,13 @@ impl BlockAsPageCacheBackend for MetadataBackend {
         let bid = Bid::new(start_idx as u64);
         let len = pages.len();
 
-        pages.submit_contiguous_write_pages(self.block_device.as_ref(), bid, len, self, io_batch)
+        pages.submit_contiguous_write_pages(
+            self.block_device.block_payload(),
+            bid,
+            len,
+            self,
+            io_batch,
+        )
     }
 }
 

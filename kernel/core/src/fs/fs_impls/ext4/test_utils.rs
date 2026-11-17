@@ -8,7 +8,8 @@ use core::{
 };
 
 use aster_block::{
-    AnyBlockDevice, BLOCK_SIZE, BlockDeviceKind, BlockDeviceMeta, SECTOR_SIZE, WholeDisk,
+    AnyBlockDevice, BLOCK_SIZE, BlockDevice, BlockDeviceKind, BlockDeviceMeta, SECTOR_SIZE,
+    WholeDisk,
     bio::{BioEnqueueError, BioStatus, BioType, SubmittedBio},
     id::Bid,
 };
@@ -157,11 +158,19 @@ impl Debug for Ext4MemoryDisk {
     }
 }
 
-impl AnyBlockDevice for Ext4MemoryDisk {
+/// The fixture and the block backend share the same disk so tests can inspect
+/// and modify the image that the filesystem accesses through BIOs.
+#[derive(Debug)]
+struct Ext4BlockDevice {
+    disk: Arc<Ext4MemoryDisk>,
+}
+
+impl AnyBlockDevice for Ext4BlockDevice {
     fn enqueue(&self, bio: SubmittedBio) -> core::result::Result<(), BioEnqueueError> {
+        let disk = &self.disk;
         if bio.type_() == BioType::Flush {
-            self.flush_count.fetch_add(1, Ordering::Relaxed);
-            let status = if self.fail_flush.load(Ordering::Relaxed) {
+            disk.flush_count.fetch_add(1, Ordering::Relaxed);
+            let status = if disk.fail_flush.load(Ordering::Relaxed) {
                 BioStatus::IoError
             } else {
                 BioStatus::Complete
@@ -175,22 +184,22 @@ impl AnyBlockDevice for Ext4MemoryDisk {
             let blocks = ((sid_range.end.to_raw() - sid_range.start.to_raw()) as usize
                 * SECTOR_SIZE)
                 .div_ceil(BLOCK_SIZE);
-            self.max_write_blocks.fetch_max(blocks, Ordering::Relaxed);
+            disk.max_write_blocks.fetch_max(blocks, Ordering::Relaxed);
         }
 
         let first = bio.sid_range().start.to_raw() as usize * SECTOR_SIZE / BLOCK_SIZE;
         let end = (bio.sid_range().end.to_raw() as usize * SECTOR_SIZE).div_ceil(BLOCK_SIZE);
         let (counts, failure) = if bio.type_() == BioType::Read {
-            (&self.block_reads, &self.fail_read_block)
+            (&disk.block_reads, &disk.fail_read_block)
         } else {
-            (&self.block_writes, &self.fail_write_block)
+            (&disk.block_writes, &disk.fail_write_block)
         };
         for bid in first..end {
             *counts.lock().entry(bid).or_default() += 1;
         }
         if (first..end).contains(&failure.load(Ordering::Relaxed)) {
             if bio.type_() == BioType::Read {
-                let callback_fn = self.before_failed_read.lock().take();
+                let callback_fn = disk.before_failed_read.lock().take();
                 if let Some(callback_fn) = callback_fn {
                     callback_fn();
                 }
@@ -207,8 +216,8 @@ impl AnyBlockDevice for Ext4MemoryDisk {
                     .dma_slice()
                     .writer()
                     .unwrap()
-                    .write(self.segment.reader().skip(cur_device_ofs)),
-                BioType::Write => self
+                    .write(disk.segment.reader().skip(cur_device_ofs)),
+                BioType::Write => disk
                     .segment
                     .writer()
                     .skip(cur_device_ofs)
@@ -228,7 +237,7 @@ impl AnyBlockDevice for Ext4MemoryDisk {
     fn metadata(&self) -> BlockDeviceMeta {
         BlockDeviceMeta {
             max_nr_segments_per_bio: usize::MAX,
-            nr_sectors: self.segment.size() / SECTOR_SIZE,
+            nr_sectors: self.disk.segment.size() / SECTOR_SIZE,
         }
     }
 
@@ -245,7 +254,7 @@ impl AnyBlockDevice for Ext4MemoryDisk {
     }
 }
 
-impl WholeDisk for Ext4MemoryDisk {}
+impl WholeDisk for Ext4BlockDevice {}
 
 // ===========================================================================
 // Layer 2: Raw data factories
@@ -542,6 +551,7 @@ pub(super) enum InodeBitmapInit {
 /// An EXT2 or EXT4 mount backed by a controllable in-memory device.
 pub(super) struct ExtFixture {
     pub(super) disk: Arc<Ext4MemoryDisk>,
+    pub(super) device: Arc<BlockDevice>,
     pub(super) fs: Arc<Ext4>,
     pub(super) sb: SuperBlock,
     pub(super) descs: Vec<RawBlockGroup>,
@@ -586,7 +596,6 @@ pub(super) struct ExtFixtureBuilder {
     init_root: bool,
     block_bitmap: Option<BlockBitmapInit>,
     inode_bitmap: Option<InodeBitmapInit>,
-    custom_device: Option<Arc<dyn AnyBlockDevice>>,
     mount_flavor: MountFlavor,
 }
 
@@ -607,7 +616,6 @@ impl ExtFixtureBuilder {
             init_root: true,
             block_bitmap: None,
             inode_bitmap: None,
-            custom_device: None,
             mount_flavor: MountFlavor::Ext2,
         }
     }
@@ -855,13 +863,19 @@ impl ExtFixtureBuilder {
             write_raw_inode_to_disk(&sb, &descs, ROOT_INO, &root_raw, &disk);
         }
 
-        let device: Arc<dyn AnyBlockDevice> = self
-            .custom_device
-            .unwrap_or_else(|| disk.clone() as Arc<dyn AnyBlockDevice>);
-        let fs = Ext4::open(device, FsFlags::empty(), self.mount_flavor, None)?;
+        aster_block::init_for_ktest();
+        let backend = Ext4BlockDevice { disk: disk.clone() };
+        let device = BlockDevice::builder(
+            aster_block::BLOCK_CLASS.get().unwrap(),
+            backend.name().to_string(),
+            Box::new(backend),
+        )
+        .build();
+        let fs = Ext4::open(device.clone(), FsFlags::empty(), self.mount_flavor, None)?;
 
         Ok(ExtFixture {
             disk,
+            device,
             fs,
             sb,
             descs,

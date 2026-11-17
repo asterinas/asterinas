@@ -5,7 +5,7 @@
 //! BIOs are staged in [`BioRequestSingleQueue`] and drained by
 //! [`WholeDisk::handle_requests`] in the kernel registry's per-device kthread.
 
-use alloc::{format, string::String, sync::Arc};
+use alloc::{boxed::Box, format, string::String, sync::Arc};
 
 use aster_block::{
     BlockDeviceKind, BlockDeviceMeta, SECTOR_SIZE, WholeDisk,
@@ -53,15 +53,19 @@ pub(super) fn register(
         let major_id = NVME_BLOCK_MAJOR_ID.get().unwrap().get();
         DeviceId::new(major_id, MinorId::new(index * aster_block::DEVICE_MINORS))
     };
-    let block_device = Arc::new(NvmeNamespace {
-        controller,
+    let namespace = NvmeNamespace {
+        controller: controller.clone(),
         info,
         queue: BioRequestSingleQueue::new(),
         name,
         id,
-    });
+    };
+    let block_device = aster_block::block_device_builder(Box::new(namespace))
+        .parent(controller)
+        .build();
 
-    aster_block::register(block_device).map_err(|_| NvmeDeviceError::BlockDeviceRegisterFailed)?;
+    aster_device::add_device(&block_device)
+        .map_err(|_| NvmeDeviceError::BlockDeviceRegisterFailed)?;
 
     bio_segment_pool_init();
     Ok(())
@@ -139,6 +143,8 @@ mod test {
     }
 
     fn ensure_initialized() {
+        aster_block::init_for_ktest();
+
         if aster_block::collect_all().is_empty() {
             component::init_all(
                 component::InitStage::Bootstrap,

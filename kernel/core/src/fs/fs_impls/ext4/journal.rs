@@ -61,7 +61,7 @@ impl Ext4 {
     /// They require an empty orphan chain and never start a journal worker.
     /// Writable mounts reclaim recovered orphans before exposing the root.
     pub(super) fn open_with_journal(
-        device: Arc<dyn AnyBlockDevice>,
+        device: Arc<BlockDevice>,
         flags: FsFlags,
         raw: &RawSuperBlock,
         super_block: SuperBlock,
@@ -127,7 +127,7 @@ impl Ext4 {
         if writable {
             image.set_recovery_flag();
         }
-        persist_superblock(device.as_ref(), &image)?;
+        persist_superblock(device.block_payload(), &image)?;
         if writable {
             let journal = replayed.start(fs.fs_error_record().clone());
             let mount = fs.journal.call_once(|| MountedJournal {

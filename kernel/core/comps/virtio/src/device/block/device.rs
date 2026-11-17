@@ -74,7 +74,7 @@ impl BlockDevice {
         virtio_device: Arc<VirtioDevice>,
         negotiated_features: u64,
     ) -> Result<(), VirtioDeviceError> {
-        let device = DeviceInner::init(virtio_device, negotiated_features)?;
+        let device = DeviceInner::init(virtio_device.clone(), negotiated_features)?;
 
         let index = NR_BLOCK_DEVICE.fetch_add(1, Ordering::Relaxed);
         let id = DeviceId::new(
@@ -83,7 +83,7 @@ impl BlockDevice {
         );
         let name = Self::formatted_device_name(index);
 
-        let block_device = Arc::new(BlockDevice {
+        let disk = Self {
             device,
             // Each bio request includes an additional 1 request and 1 response descriptor,
             // therefore this upper bound is set to (QUEUE_SIZE - 2).
@@ -92,9 +92,12 @@ impl BlockDevice {
             ),
             id,
             name,
-        });
+        };
+        let block_device = aster_block::block_device_builder(Box::new(disk))
+            .parent(virtio_device)
+            .build();
 
-        aster_block::register(block_device).unwrap();
+        aster_device::add_device(&block_device).map_err(VirtioDeviceError::DeviceModel)?;
 
         bio_segment_pool_init();
         Ok(())

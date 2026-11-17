@@ -310,7 +310,7 @@ mod tests {
                 dir.link(&file, &name).unwrap();
             }
             f.fs.sync().unwrap();
-            (f.disk, free_before)
+            (f.device, free_before)
         };
 
         let fs = Ext4::open(disk, FsFlags::empty(), MountFlavor::Ext4, None).unwrap();
