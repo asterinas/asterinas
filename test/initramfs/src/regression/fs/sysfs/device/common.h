@@ -43,7 +43,8 @@ struct device_spec {
 	 */
 	const char *driver;
 	/*
-	 * Canonical target of a class device's `device` link to its parent.
+	 * Expected parent path for a class device's `device` link.
+	 * Glob patterns must match exactly one parent.
 	 * `NULL` requires the link to be absent. Only checked for class devices.
 	 */
 	const char *device_link;
@@ -173,6 +174,30 @@ static inline int check_device_link(const struct device_spec *spec)
 	return check_link(path, spec->device_link);
 }
 
+/* Only whole disks have a top-level link under `/sys/block`. */
+static inline int check_block_link(const struct device_spec *spec)
+{
+	if (!spec->subsystem ||
+	    strcmp(spec->subsystem, "/sys/class/block") != 0)
+		return 0;
+
+	char path[PATH_MAX], partition[PATH_MAX];
+	struct stat st;
+
+	snprintf(path, sizeof(path), "/sys/block/%s",
+		 strrchr(spec->path, '/') + 1);
+	snprintf(partition, sizeof(partition), "%s/partition", spec->path);
+
+	/* Only partitions expose the `partition` attribute. */
+	if (lstat(partition, &st) == 0)
+		return check_absent(path);
+	if (errno != ENOENT)
+		return device_error(partition, "lstat failed: %s",
+				    strerror(errno));
+
+	return check_link(path, spec->path);
+}
+
 /*
  * Checks the type and permissions of `spec->node->path`,
  * and that its device number matches `<spec->path>/dev`.
@@ -267,6 +292,12 @@ static inline int check_device(const struct device_spec *spec)
 		return -1;
 	struct device_spec matched = *spec;
 	matched.path = device_path;
+	char parent_path[PATH_MAX];
+	if (spec->device_link) {
+		if (resolve_device_path(spec->device_link, parent_path) < 0)
+			return -1;
+		matched.device_link = parent_path;
+	}
 	spec = &matched;
 
 	/* Require an existing directory at its canonical path under `/sys/devices`. */
@@ -291,6 +322,10 @@ static inline int check_device(const struct device_spec *spec)
 
 	/* Check the class device's parent link, or its absence. */
 	if (check_device_link(spec) < 0)
+		return -1;
+
+	/* Check that only whole disks appear under `/sys/block`. */
+	if (check_block_link(spec) < 0)
 		return -1;
 
 	/*
