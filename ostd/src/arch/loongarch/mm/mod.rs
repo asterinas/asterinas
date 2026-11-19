@@ -29,32 +29,49 @@ bitflags::bitflags! {
     pub(crate) struct PteFlags: usize {
         /// Specifies whether the mapped frame is valid.
         const VALID          = 1 << 0;
-        /// Whether the memory area represented by this entry is modified.
-        const DIRTY          = 1 << 1;
-        /// Privilege level corresponding to the page table entry.
+        /// Controls whether writes to the mapped frame are allowed.
+        ///
+        /// This corresponds to the TLB's `D` (Dirty) bit in LoongArch, which acts as
+        /// the write-enable bit and must be set for writable pages.
+        ///
+        /// Reference: <https://loongson.github.io/LoongArch-Documentation/LoongArch-Vol1-EN.html#tlb-entry>.
+        const WRITABLE       = 1 << 1;
+        /// Specifies the privilege level corresponding to the page table entry.
+        ///
         /// When `RPLV` = 0, the page table entry can be accessed by any program
         /// with a privilege level not lower than `PLV`;
         /// When `RPLV` = 1, this page table entry can only be accessed by programs
-        /// with privilege level equal to `PLV`.
+        /// with a privilege level equal to `PLV`.
         const PLVL           = 1 << 2;
         const PLVH           = 1 << 3;
         /// Controls the memory access type of the memory access operation
         /// falling on the address space of the table page entry.
         const MATL           = 1 << 4;
         const MATH           = 1 << 5;
+        /// Specifies whether the page table entry is a huge (global) one or not.
+        ///
         /// If this entry is a basic page table entry, it is `GLOBAL`,
         /// which means that the mapping is present in all address spaces,
         /// so it isn't flushed from the TLB on an address space switch.
+        ///
         /// If this entry is a huge page table entry, it is `HUGE`,
         /// which means that the memory area represented by this entry is
         /// a huge page.
         const GLOBAL_OR_HUGE = 1 << 6;
-        /// Specifies whether the mapped frame or page table is loaded in memory.
+        /// Preserves the accessed status set by software.
+        ///
         /// This flag does not fill in TLB.
-        const PRESENT        = 1 << 7;
-        /// Controls whether writes to the mapped frames are allowed.
+        ///
+        /// TODO: This bit only preserves software settings. We should also set
+        /// this bit upon the first access.
+        const ACCESSED       = 1 << 7;
+        /// Preserves the dirty status set by software.
+        ///
         /// This flag does not fill in TLB.
-        const WRITABLE       = 1 << 8;
+        ///
+        /// TODO: This bit only preserves software settings. We should also set
+        /// this bit upon the first modification.
+        const MODIFIED       = 1 << 8;
         /// Whether this entry is a basic page table entry.
         const IS_BASIC       = 1 << 9;
         /// First bit ignored by MMU.
@@ -67,8 +84,8 @@ bitflags::bitflags! {
         const NOT_READABLE   = 1 << 61;
         /// Controls whether execution code in the mapped frames are not allowed.
         const NOT_EXECUTABLE = 1 << 62;
-        /// Whether the `PageTableEntry` can only be accessed by the privileged level specified in
-        /// the `PLV` field.
+        /// Whether the `PageTableEntry` can only be accessed by the privileged
+        /// level specified in the `PLV` field.
         const RPLV           = 1 << 63;
     }
 }
@@ -124,6 +141,9 @@ pub(crate) unsafe fn activate_page_table(root_paddr: Paddr) {
     assert!(root_paddr.is_multiple_of(PagingConsts::BASE_PAGE_SIZE));
     loongArch64::register::pgdl::set_base(root_paddr);
     loongArch64::register::pgdh::set_base(root_paddr);
+
+    // Address spaces share the same ASID, so translations from the previous one must be flushed.
+    tlb_flush_all_excluding_global();
 }
 
 pub(crate) fn current_page_table_paddr() -> Paddr {
@@ -188,9 +208,8 @@ impl PageTableEntry {
         let flags = parse_flags!(!self.0, PteFlags::NOT_READABLE, PageFlags::R)
             | parse_flags!(self.0, PteFlags::WRITABLE, PageFlags::W)
             | parse_flags!(!self.0, PteFlags::NOT_EXECUTABLE, PageFlags::X)
-            // TODO: How to get the `ACCESSED` bit in LoongArch?
-            | parse_flags!(self.0, PteFlags::PRESENT, PageFlags::ACCESSED)
-            | parse_flags!(self.0, PteFlags::DIRTY, PageFlags::DIRTY)
+            | parse_flags!(self.0, PteFlags::ACCESSED, PageFlags::ACCESSED)
+            | parse_flags!(self.0, PteFlags::MODIFIED, PageFlags::DIRTY)
             | parse_flags!(self.0, PteFlags::RSV2, PageFlags::AVAIL2);
 
         let mut priv_flags = parse_flags!(self.0, PteFlags::RSV1, PrivFlags::AVAIL1);
@@ -225,23 +244,11 @@ impl PageTableEntry {
 
     fn new_page(paddr: Paddr, level: PagingLevel, prop: PageProperty) -> Self {
         let mut flags = PteFlags::VALID.bits()
-            // FIXME: To avoid the Page Modify Exception,
-            // we set the `DIRTY` bit to 1 all the time.
-            | PteFlags::DIRTY.bits()
-            | parse_flags!(
-                !prop.flags.bits(),
-                PageFlags::R,
-                PteFlags::NOT_READABLE
-            )
+            | parse_flags!(!prop.flags.bits(), PageFlags::R, PteFlags::NOT_READABLE)
             | parse_flags!(prop.flags.bits(), PageFlags::W, PteFlags::WRITABLE)
-            | parse_flags!(
-                !prop.flags.bits(),
-                PageFlags::X,
-                PteFlags::NOT_EXECUTABLE
-            )
-            | parse_flags!(prop.flags.bits(), PageFlags::DIRTY, PteFlags::DIRTY)
-            // TODO: How to get the `ACCESSED` bit in LoongArch?
-            | parse_flags!(prop.flags.bits(), PageFlags::ACCESSED, PteFlags::PRESENT)
+            | parse_flags!(!prop.flags.bits(), PageFlags::X, PteFlags::NOT_EXECUTABLE)
+            | parse_flags!(prop.flags.bits(), PageFlags::ACCESSED, PteFlags::ACCESSED)
+            | parse_flags!(prop.flags.bits(), PageFlags::DIRTY, PteFlags::MODIFIED)
             | parse_flags!(prop.flags.bits(), PageFlags::AVAIL2, PteFlags::RSV2);
         flags |= parse_flags!(prop.priv_flags.bits(), PrivFlags::AVAIL1, PteFlags::RSV1);
         if prop.priv_flags.contains(PrivFlags::USER) {
