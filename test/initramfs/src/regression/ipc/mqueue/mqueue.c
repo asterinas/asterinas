@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#define _GNU_SOURCE
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <mqueue.h>
+#include <string.h>
+#include <sys/mount.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "../../common/test.h"
+
+#define MQUEUE_DIR "/dev/mqueue"
+#define QUEUE_NAME "/test_queue"
+
+static void cleanup_mqueuefs(void)
+{
+	CHECK(umount(MQUEUE_DIR));
+}
+
+FN_SETUP(setup_mqueuefs)
+{
+	CHECK_WITH(mkdir(MQUEUE_DIR, 0755), _ret == 0 || errno == EEXIST);
+	CHECK(mount("mqueue", MQUEUE_DIR, "mqueue", 0, NULL));
+	CHECK(atexit(cleanup_mqueuefs));
+}
+END_SETUP()
+
+FN_TEST(mqueuefs_mount_point_is_directory)
+{
+	struct stat st;
+	TEST_SUCC(stat(MQUEUE_DIR, &st));
+	TEST_RES(S_ISDIR(st.st_mode), _ret == 1);
+}
+END_TEST()
+
+FN_TEST(mq_open_creates_a_queue)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_open_reopens_existing_queue)
+{
+	mqd_t mq1 =
+		TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+	struct stat before, after;
+	TEST_SUCC(fstat(mq1, &before));
+	TEST_RES(fcntl(mq1, F_GETFD) & FD_CLOEXEC, _ret == FD_CLOEXEC);
+	TEST_SUCC(mq_close(mq1));
+
+	mqd_t mq2 = TEST_SUCC(mq_open(QUEUE_NAME, O_RDWR));
+	TEST_SUCC(fstat(mq2, &after));
+	TEST_RES(before.st_ino == after.st_ino, _ret == 1);
+	TEST_SUCC(mq_close(mq2));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_open_failed_creation_leaves_no_name)
+{
+	// Restrict only the child so even an unexpected failure leaves the
+	// remaining tests with their original descriptor limit.
+	pid_t pid = CHECK(fork());
+	if (pid == 0) {
+		struct rlimit limit = { 0, 0 };
+		if (setrlimit(RLIMIT_NOFILE, &limit) != 0)
+			_exit(1);
+		mqd_t mq = mq_open(QUEUE_NAME, O_CREAT | O_EXCL | O_RDWR, 0600,
+				   NULL);
+		_exit(mq == -1 && errno == EMFILE ? 0 : 1);
+	}
+	int status;
+	CHECK(waitpid(pid, &status, 0));
+	TEST_RES(WIFEXITED(status) && WEXITSTATUS(status) == 0, _ret == 1);
+	TEST_ERRNO(mq_unlink(QUEUE_NAME), ENOENT);
+}
+END_TEST()
+
+FN_TEST(mq_open_concurrent_creators_share_one_inode)
+{
+	int gate[2];
+	CHECK(pipe(gate));
+	pid_t pid = CHECK(fork());
+	if (pid == 0) {
+		close(gate[1]);
+		char start;
+		if (read(gate[0], &start, 1) != 1)
+			_exit(1);
+		close(gate[0]);
+		mqd_t mq = mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0600, NULL);
+		struct stat st;
+		if (mq == -1 || fstat(mq, &st) || mq_close(mq))
+			_exit(1);
+		struct stat named;
+		if (stat(MQUEUE_DIR QUEUE_NAME, &named) != 0)
+			_exit(1);
+		_exit(named.st_ino != st.st_ino);
+	}
+	CHECK(close(gate[0]));
+	CHECK(write(gate[1], "x", 1));
+	CHECK(close(gate[1]));
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0600, NULL));
+	int status;
+	CHECK(waitpid(pid, &status, 0));
+	TEST_RES(WIFEXITED(status) && WEXITSTATUS(status) == 0, _ret == 1);
+	struct stat st, named;
+	TEST_SUCC(fstat(mq, &st));
+	TEST_SUCC(stat(MQUEUE_DIR QUEUE_NAME, &named));
+	TEST_RES(st.st_ino == named.st_ino, _ret == 1);
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+	mqd_t replacement = TEST_SUCC(
+		mq_open(QUEUE_NAME, O_CREAT | O_EXCL | O_RDWR, 0600, NULL));
+	TEST_SUCC(fstat(replacement, &named));
+	TEST_RES(st.st_ino != named.st_ino, _ret == 1);
+	TEST_SUCC(mq_close(replacement));
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_open_create_survives_concurrent_unlink)
+{
+	// O_CREAT must resolve an existing queue or create its replacement,
+	// even when the name is removed concurrently.
+	pid_t pid = CHECK(fork());
+	if (pid == 0) {
+		for (int i = 0; i < 64; ++i) {
+			if (mq_unlink(QUEUE_NAME) && errno != ENOENT)
+				_exit(1);
+			mqd_t mq = mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0600,
+					   NULL);
+			if (mq == -1 || mq_close(mq))
+				_exit(1);
+		}
+		_exit(0);
+	}
+	int opened = 0;
+	for (int i = 0; i < 64; ++i) {
+		mqd_t mq = mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0600, NULL);
+		if (mq == -1)
+			break;
+		CHECK(mq_close(mq));
+		++opened;
+	}
+	int status;
+	CHECK(waitpid(pid, &status, 0));
+	TEST_RES(WIFEXITED(status) && WEXITSTATUS(status) == 0, _ret == 1);
+	TEST_RES(opened, _ret == 64);
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_open_missing_queue_fails_with_enoent)
+{
+	TEST_ERRNO(mq_open("/no_such_queue", O_RDONLY), ENOENT);
+}
+END_TEST()
+
+FN_TEST(mq_open_excl_fails_with_eexist)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+	TEST_ERRNO(mq_open(QUEUE_NAME, O_CREAT | O_EXCL | O_RDWR, 0644, NULL),
+		   EEXIST);
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_open_empty_name_fails_with_einval)
+{
+	TEST_ERRNO(mq_open("", O_CREAT | O_RDWR, 0644, NULL), EINVAL);
+}
+END_TEST()
+
+FN_TEST(mq_open_name_with_slash_fails_with_einval)
+{
+	TEST_ERRNO(mq_open("/a/b", O_CREAT | O_RDWR, 0644, NULL), EINVAL);
+}
+END_TEST()
+
+FN_TEST(mq_unlink_missing_queue_fails_with_enoent)
+{
+	TEST_ERRNO(mq_unlink("/no_such_queue"), ENOENT);
+}
+END_TEST()
+
+FN_TEST(mq_unlink_removes_queue)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+	TEST_ERRNO(mq_open(QUEUE_NAME, O_RDONLY), ENOENT);
+}
+END_TEST()
+
+FN_TEST(mqueuefs_stat_queue_file)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct stat st;
+	TEST_SUCC(stat(MQUEUE_DIR QUEUE_NAME, &st));
+	TEST_RES(S_ISREG(st.st_mode), _ret == 1);
+	TEST_RES(st.st_uid == getuid(), _ret == 1);
+	TEST_RES(st.st_gid == getgid(), _ret == 1);
+	TEST_RES(st.st_size == 0, _ret == 1);
+
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mqueuefs_stat_missing_queue_fails_with_enoent)
+{
+	struct stat st;
+	TEST_ERRNO(stat(MQUEUE_DIR "/no_such_queue", &st), ENOENT);
+}
+END_TEST()
+
+FN_TEST(mqueuefs_stat_after_unlink_fails_with_enoent)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+	TEST_SUCC(mq_close(mq));
+
+	struct stat st;
+	TEST_SUCC(stat(MQUEUE_DIR QUEUE_NAME, &st));
+
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+	TEST_ERRNO(stat(MQUEUE_DIR QUEUE_NAME, &st), ENOENT);
+}
+END_TEST()
+
+// Returns 1 if `name` is listed in `dir_path`, 0 otherwise.
+static int dir_contains(const char *dir_path, const char *name)
+{
+	DIR *dir = CHECK(opendir(dir_path));
+	struct dirent *ent;
+	int found = 0;
+
+	while ((ent = readdir(dir)) != NULL) {
+		if (strcmp(ent->d_name, name) == 0) {
+			found = 1;
+			break;
+		}
+	}
+	CHECK(closedir(dir));
+	return found;
+}
+
+FN_TEST(mqueuefs_readdir_lists_queue_files)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	// The queue is listed under `/dev/mqueue` without the leading `/`.
+	TEST_RES(dir_contains(MQUEUE_DIR, "test_queue"), _ret == 1);
+
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+
+	// Once unlinked, the queue no longer appears in `readdir`.
+	TEST_RES(!dir_contains(MQUEUE_DIR, "test_queue"), _ret == 1);
+}
+END_TEST()
+
+FN_TEST(mqueuefs_readdir_visits_each_queue_once)
+{
+	// Exercise directory enumeration with many live queues.
+	enum { count = 80 };
+	char name[64];
+	int seen[count] = { 0 };
+	struct mq_attr attr = { .mq_maxmsg = 1, .mq_msgsize = 1 };
+
+	for (int i = 0; i < count; ++i) {
+		snprintf(name, sizeof(name), "/mq_dir_%d", i);
+		mqd_t mq = CHECK(
+			mq_open(name, O_CREAT | O_EXCL | O_RDWR, 0600, &attr));
+		CHECK(mq_close(mq));
+	}
+
+	DIR *dir = CHECK(opendir(MQUEUE_DIR));
+	struct dirent *ent;
+	while ((ent = readdir(dir)) != NULL) {
+		int i;
+		if (sscanf(ent->d_name, "mq_dir_%d", &i) == 1 && i >= 0 &&
+		    i < count)
+			++seen[i];
+	}
+	CHECK(closedir(dir));
+
+	for (int i = 0; i < count; ++i) {
+		snprintf(name, sizeof(name), "/mq_dir_%d", i);
+		CHECK(mq_unlink(name));
+		TEST_RES(seen[i], _ret == 1);
+	}
+}
+END_TEST()
