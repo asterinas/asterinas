@@ -9,7 +9,6 @@ use aster_pci::{
 };
 use aster_util::safe_ptr::SafePtr;
 use ostd::{
-    info,
     io::IoMem,
     irq::IrqCallbackFunction,
     mm::{HasDaddr, PAGE_SIZE, dma::DmaCoherent},
@@ -74,25 +73,10 @@ pub(crate) struct VirtioPciLegacyTransport {
 impl VirtioPciLegacyTransport {
     pub(crate) const QUEUE_ALIGN_SIZE: usize = 4096;
 
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
-        let device_type = match common_device.device_id().device_id {
-            0x1000 => VirtioDeviceType::Network,
-            0x1001 => VirtioDeviceType::Block,
-            0x1002 => VirtioDeviceType::TraditionalMemoryBalloon,
-            0x1003 => VirtioDeviceType::Console,
-            0x1004 => VirtioDeviceType::ScsiHost,
-            0x1005 => VirtioDeviceType::Entropy,
-            0x1009 => VirtioDeviceType::Transport9P,
-            _ => {
-                warn!(
-                    "Unrecognized virtio-pci device ID: {:x?}",
-                    common_device.device_id().device_id
-                );
-                return Err(aster_device::common::Error::ProbeFailed);
-            }
-        };
-        info!("Found device: {:?}", device_type);
-
+    pub(super) fn new(
+        common_device: Arc<PciDevice>,
+        device_type: VirtioDeviceType,
+    ) -> Result<Self, aster_device::common::Error> {
         let config_bar = common_device
             .bar_manager()
             .bar(0)
