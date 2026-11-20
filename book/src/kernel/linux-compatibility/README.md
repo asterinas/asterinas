@@ -375,6 +375,7 @@ Here is the list of supported file systems:
 * Devfs
 * Devpts
 * Ext2
+* Mqueuefs (initial support for POSIX message queues)
 * Procfs
 * Ramfs
 
