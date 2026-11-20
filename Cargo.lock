@@ -1426,6 +1426,7 @@ dependencies = [
  "log",
  "loongArch64",
  "minicov",
+ "mp-table",
  "multiboot2",
  "num-traits",
  "ostd-macros",
