@@ -9,7 +9,6 @@ use aster_pci::{
 };
 use aster_util::{field_ptr, safe_ptr::SafePtr};
 use ostd::{
-    info,
     io::IoMem,
     irq::IrqCallbackFunction,
     mm::{HasDaddr, dma::DmaCoherent},
@@ -251,24 +250,7 @@ impl VirtioTransport for VirtioPciModernTransport {
 }
 
 impl VirtioPciModernTransport {
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
-        let device_id = common_device.device_id().device_id;
-        let device_type_value = if device_id <= 0x1040 {
-            device_id - 0x1000
-        } else {
-            device_id - 0x1040
-        };
-
-        let device_type = match VirtioDeviceType::try_from(device_type_value as u8) {
-            Ok(device) => device,
-            Err(_) => {
-                warn!("Unrecognized virtio-pci device ID: {:x?}", device_id);
-                return Err(aster_device::common::Error::ProbeFailed);
-            }
-        };
-
-        info!("Found device: {:?}", device_type);
-
+    pub(super) fn new(common_device: Arc<PciDevice>, device_type: VirtioDeviceType) -> Self {
         let mut notify = None;
         let mut common_cfg = None;
         let mut device_cfg = None;
@@ -302,13 +284,13 @@ impl VirtioPciModernTransport {
         let msix = common_device.acquire_msix_capability().unwrap().unwrap();
         let msix_manager = VirtioMsixManager::new(msix);
 
-        Ok(Self {
+        Self {
             device_type,
             common_device,
             common_cfg,
             device_cfg,
             notify,
             msix_manager,
-        })
+        }
     }
 }
