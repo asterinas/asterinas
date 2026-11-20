@@ -19,7 +19,7 @@ use mp_table::{ConfigTable, FloatingPointer, find_floating_pointer};
 use spin::Once;
 
 use crate::{
-    boot::memory_region::MemoryRegion,
+    boot::memory_region::{MemoryRegion, MemoryRegionType},
     info,
     mm::{Paddr, paddr_to_vaddr},
     warn,
@@ -78,6 +78,28 @@ pub(in crate::arch) unsafe fn locate(memory_map: &[MemoryRegion]) {
     // SAFETY: The safety is upheld by the caller.
     let result = unsafe { locate_inner(memory_map) };
     MP_TABLE_LOCATION.call_once(|| result);
+}
+
+/// Returns the memory regions of the MP tables, if [`locate`] found them.
+pub(in crate::arch) fn memory_regions() -> impl Iterator<Item = MemoryRegion> {
+    let location = MP_TABLE_LOCATION
+        .get()
+        .and_then(|result| result.as_ref().ok());
+    let floating_pointer = location.map(|location| {
+        MemoryRegion::new(
+            location.floating_pointer,
+            FloatingPointer::SIZE,
+            MemoryRegionType::Reclaimable,
+        )
+    });
+    let config_table = location.map(|location| {
+        MemoryRegion::new(
+            location.config_table.start,
+            location.config_table.len(),
+            MemoryRegionType::Reclaimable,
+        )
+    });
+    floating_pointer.into_iter().chain(config_table)
 }
 
 /// Logs the location of the MP tables, if they were searched for.
