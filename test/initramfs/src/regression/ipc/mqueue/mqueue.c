@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mqueue.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -453,6 +454,165 @@ FN_TEST(mq_receive_checks_queue_message_size)
 	TEST_RES(buf[0] == 'x', _ret == 1);
 	TEST_SUCC(mq_close(mq));
 	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+// Observe delivery through sigpending and restore the caller's signal state.
+struct signal_state {
+	sigset_t mask;
+	struct sigaction action;
+};
+
+static void block_sigusr1(struct signal_state *saved)
+{
+	sigset_t set;
+	sigemptyset(&set);
+	sigaddset(&set, SIGUSR1);
+	CHECK(sigprocmask(SIG_BLOCK, &set, &saved->mask));
+	struct sigaction action = { .sa_handler = SIG_DFL };
+	CHECK(sigaction(SIGUSR1, &action, &saved->action));
+}
+
+static void restore_sigusr1(const struct signal_state *saved)
+{
+	// Discard the test signal before restoring the original mask.
+	struct sigaction ignore = { .sa_handler = SIG_IGN };
+	CHECK(sigaction(SIGUSR1, &ignore, NULL));
+	CHECK(sigaction(SIGUSR1, &saved->action, NULL));
+	CHECK(sigprocmask(SIG_SETMASK, &saved->mask, NULL));
+}
+
+FN_TEST(mq_notify_delivers_signal)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct signal_state saved;
+	block_sigusr1(&saved);
+
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_SIGNAL;
+	sev.sigev_signo = SIGUSR1;
+	sev.sigev_value.sival_int = 42;
+	TEST_SUCC(mq_notify(mq, &sev));
+
+	// The queue transitions from empty to non-empty, firing the notification.
+	char msg = 'x';
+	TEST_SUCC(mq_send(mq, &msg, 1, 0));
+
+	sigset_t pending;
+	TEST_SUCC(sigpending(&pending));
+	TEST_RES(sigismember(&pending, SIGUSR1), _ret == 1);
+
+	restore_sigusr1(&saved);
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_cancel_prevents_delivery)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct signal_state saved;
+	block_sigusr1(&saved);
+
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_SIGNAL;
+	sev.sigev_signo = SIGUSR1;
+	TEST_SUCC(mq_notify(mq, &sev));
+	TEST_SUCC(mq_notify(mq, NULL));
+
+	char msg = 'x';
+	TEST_SUCC(mq_send(mq, &msg, 1, 0));
+
+	sigset_t pending;
+	TEST_SUCC(sigpending(&pending));
+	TEST_RES(!sigismember(&pending, SIGUSR1), _ret == 1);
+
+	restore_sigusr1(&saved);
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_double_register_fails_with_ebusy)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_SIGNAL;
+	sev.sigev_signo = SIGUSR1;
+	TEST_SUCC(mq_notify(mq, &sev));
+	TEST_ERRNO(mq_notify(mq, &sev), EBUSY);
+
+	TEST_SUCC(mq_notify(mq, NULL));
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_sigev_none_succeeds)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_NONE;
+	TEST_SUCC(mq_notify(mq, &sev));
+
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_close_cancels_registration)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+	mqd_t copy = TEST_SUCC(dup(mq));
+	struct sigevent sev = { .sigev_notify = SIGEV_NONE };
+	TEST_SUCC(mq_notify(mq, &sev));
+	TEST_SUCC(mq_close(copy));
+	TEST_SUCC(mq_notify(mq, &sev));
+	TEST_SUCC(mq_close(mq));
+
+	mq = TEST_SUCC(mq_open(QUEUE_NAME, O_RDWR));
+	TEST_SUCC(mq_notify(mq, &sev));
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_thread_unsupported)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_THREAD;
+	TEST_ERRNO(mq_notify(mq, &sev), EINVAL);
+
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_invalid_signal_fails_with_einval)
+{
+	mqd_t mq = TEST_SUCC(mq_open(QUEUE_NAME, O_CREAT | O_RDWR, 0644, NULL));
+
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_SIGNAL;
+	sev.sigev_signo = 999;
+	TEST_ERRNO(mq_notify(mq, &sev), EINVAL);
+
+	TEST_SUCC(mq_close(mq));
+	TEST_SUCC(mq_unlink(QUEUE_NAME));
+}
+END_TEST()
+
+FN_TEST(mq_notify_invalid_fd_fails_with_ebadf)
+{
+	struct sigevent sev = { 0 };
+	sev.sigev_notify = SIGEV_NONE;
+	TEST_ERRNO(mq_notify(-1, &sev), EBADF);
 }
 END_TEST()
 
