@@ -48,6 +48,8 @@ const EBDA_SCAN_SIZE: usize = KIB;
 #[derive(Debug)]
 struct MpTableLocation {
     floating_pointer: Paddr,
+    /// Whether the platform has an IMCR, i.e., boots in PIC mode (MPS 1.4, section 3.6.2.1).
+    imcr_present: bool,
     config_table: Range<Paddr>,
 }
 
@@ -82,9 +84,7 @@ pub(in crate::arch) unsafe fn locate(memory_map: &[MemoryRegion]) {
 
 /// Returns the memory regions of the MP tables, if [`locate`] found them.
 pub(in crate::arch) fn memory_regions() -> impl Iterator<Item = MemoryRegion> {
-    let location = MP_TABLE_LOCATION
-        .get()
-        .and_then(|result| result.as_ref().ok());
+    let location = location();
     let floating_pointer = location.map(|location| {
         MemoryRegion::new(
             location.floating_pointer,
@@ -100,6 +100,26 @@ pub(in crate::arch) fn memory_regions() -> impl Iterator<Item = MemoryRegion> {
         )
     });
     floating_pointer.into_iter().chain(config_table)
+}
+
+/// Returns the MP configuration table, if [`locate`] found it.
+pub(in crate::arch) fn config_table() -> Option<ConfigTable<'static>> {
+    let location = location()?;
+    // SAFETY: The table is in the memory map, and the frame allocator does not reuse it.
+    let bytes = unsafe { read_physical(location.config_table.clone()) };
+    // `locate` has already parsed the table successfully.
+    ConfigTable::parse(bytes).ok()
+}
+
+/// Returns whether the platform has an IMCR, if [`locate`] found the MP tables.
+pub(in crate::arch) fn imcr_present() -> bool {
+    location().is_some_and(|location| location.imcr_present)
+}
+
+fn location() -> Option<&'static MpTableLocation> {
+    MP_TABLE_LOCATION
+        .get()
+        .and_then(|result| result.as_ref().ok())
 }
 
 /// Logs the location of the MP tables, if they were searched for.
@@ -167,6 +187,7 @@ unsafe fn locate_inner(memory_map: &[MemoryRegion]) -> Result<MpTableLocation, L
 
     Ok(MpTableLocation {
         floating_pointer: floating_pointer_address,
+        imcr_present: floating_pointer.imcr_present(),
         config_table,
     })
 }
