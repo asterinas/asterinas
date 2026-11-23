@@ -10,6 +10,7 @@ pub(crate) mod iommu;
 pub mod irq;
 pub mod kernel;
 pub(crate) mod mm;
+pub mod pmu;
 pub mod power;
 pub mod serial;
 pub(crate) mod task;
@@ -197,6 +198,9 @@ pub(crate) fn enable_cpu_features() {
     unsafe { x86_64::registers::control::Cr0::write(cr0) };
 
     let mut cr4 = x86_64::registers::control::Cr4::read();
+    // Clear CR4.PCE so user space cannot bypass perf access checks with RDPMC.
+    // Reference: <https://cdrdv2-public.intel.com/929359/253668-093-sdm-vol-3a.pdf#page=78>
+    cr4.remove(Cr4Flags::PERFORMANCE_MONITOR_COUNTER);
     cr4 |= Cr4Flags::OSFXSR | Cr4Flags::OSXMMEXCPT_ENABLE | Cr4Flags::PAGE_GLOBAL;
     if has_extensions(IsaExtensions::XSAVE) {
         cr4 |= Cr4Flags::OSXSAVE;
