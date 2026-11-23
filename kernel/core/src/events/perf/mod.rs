@@ -8,15 +8,20 @@
 pub(crate) mod config;
 mod context;
 mod enabled_time;
+mod file;
 mod observation;
 pub(crate) mod pmu;
+pub(crate) mod policy;
 mod record;
 mod remote;
 
 use ostd::irq;
 
 use self::context::{Operation, Snapshot};
-pub(crate) use self::context::{EventSpec, ThreadPerf};
+pub(crate) use self::{
+    context::{EventSpec, ThreadPerf},
+    file::{PerfEventFile, ReadFormat},
+};
 use crate::{prelude::*, thread::Thread};
 
 /// Initializes performance counting on the current CPU.

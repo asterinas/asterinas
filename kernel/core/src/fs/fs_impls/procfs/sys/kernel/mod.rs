@@ -30,6 +30,8 @@ use crate::{
 mod cap_last_cap;
 mod overflow_gid;
 mod overflow_uid;
+#[cfg(target_arch = "x86_64")]
+mod perf_event_paranoid;
 mod pid_max;
 mod tainted;
 mod uts;
@@ -68,6 +70,12 @@ impl KernelDirOps {
         ("pid_max", InodeType::File, PidMaxFileOps::new_inode),
         ("tainted", InodeType::File, TaintedFileOps::new_inode),
         ("version", InodeType::File, VersionFileOps::new_inode),
+        #[cfg(target_arch = "x86_64")]
+        (
+            "perf_event_paranoid",
+            InodeType::File,
+            perf_event_paranoid::PerfEventParanoidFileOps::new_inode,
+        ),
     ];
 }
 
