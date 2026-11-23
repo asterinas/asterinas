@@ -359,7 +359,16 @@ pub(crate) trait ContextPthreadAdminApi {
     fn save_and_set_sig_mask(&self, sig_mask: SigMask);
 
     /// Gets the read-write credentials of the current thread.
+    ///
+    /// Use [`Self::update_credentials`] to change real, effective, or saved IDs
+    /// or the permitted and effective capability sets.
     fn credentials_mut(&self) -> Credentials<ReadWriteOp>;
+
+    /// Applies a credential change to the current thread as one update.
+    ///
+    /// Coordinates the change with subsystems that monitor the thread, such as
+    /// performance counting. The callback must not sleep.
+    fn update_credentials<T>(&self, update: impl FnOnce(&Credentials<ReadWriteOp>) -> T) -> T;
 }
 
 impl ContextPthreadAdminApi for Context<'_> {
@@ -384,6 +393,21 @@ impl ContextPthreadAdminApi for Context<'_> {
 
     fn credentials_mut(&self) -> Credentials<ReadWriteOp> {
         self.posix_thread.credentials.dup().restrict()
+    }
+
+    fn update_credentials<T>(&self, update: impl FnOnce(&Credentials<ReadWriteOp>) -> T) -> T {
+        let credentials = self.credentials_mut();
+        let update = || update(&credentials);
+
+        #[cfg(target_arch = "x86_64")]
+        {
+            let read_only = self.posix_thread.credentials();
+            self.thread.perf().update_credentials(&read_only, update)
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            update()
+        }
     }
 }
 

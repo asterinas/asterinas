@@ -52,7 +52,7 @@ pub(super) fn sys_capset(
     let effective_capset = CapSet::from_lo_hi(caps_lo.effective, caps_hi.effective);
     let inheritable_capset = CapSet::from_lo_hi(caps_lo.inheritable, caps_hi.inheritable);
 
-    let credentials = ctx.credentials_mut();
+    let credentials = ctx.posix_thread.credentials();
 
     if !credentials.permitted_capset().contains(permitted_capset) {
         return Err(errno!(
@@ -79,9 +79,9 @@ pub(super) fn sys_capset(
         return Err(errno!(EPERM, "inheritable capabilities are not bounding"));
     }
 
-    credentials.set_permitted_capset(permitted_capset);
-    credentials.set_effective_capset(effective_capset);
-    credentials.set_inheritable_capset(inheritable_capset);
+    ctx.update_credentials(|credentials| {
+        credentials.set_capsets(permitted_capset, effective_capset, inheritable_capset);
+    });
 
     Ok(SyscallReturn::Return(0))
 }

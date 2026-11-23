@@ -268,28 +268,14 @@ impl<R: TRights> Credentials<R> {
         self.0.bounding_capset()
     }
 
-    /// Sets the capabilities that child processes can inherit.
+    /// Applies the capability sets validated by `capset`.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_inheritable_capset(&self, inheritable_capset: CapSet) {
-        self.0.set_inheritable_capset(inheritable_capset);
-    }
-
-    /// Sets the capabilities that a process can potentially be granted.
-    ///
-    /// This method requires the `Write` right.
-    #[require(R > Write)]
-    pub(crate) fn set_permitted_capset(&self, permitted_capset: CapSet) {
-        self.0.set_permitted_capset(permitted_capset);
-    }
-
-    /// Sets the capabilities that a process can actually use.
-    ///
-    /// This method requires the `Write` right.
-    #[require(R > Write)]
-    pub(crate) fn set_effective_capset(&self, effective_capset: CapSet) {
-        self.0.set_effective_capset(effective_capset);
+    pub(crate) fn set_capsets(&self, permitted: CapSet, effective: CapSet, inheritable: CapSet) {
+        self.0.set_permitted_capset(permitted);
+        self.0.set_effective_capset(effective);
+        self.0.set_inheritable_capset(inheritable);
     }
 
     /// Gets the ambient capability set.

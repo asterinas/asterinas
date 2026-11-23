@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use aster_rights::ReadWriteOp;
 #[cfg(target_arch = "x86_64")]
 use ostd::arch::cpu::context::{FsBase, GsBase};
 use ostd::{
@@ -15,7 +14,7 @@ use crate::{
     fs::vfs::path::{Path, PerMountFlags},
     prelude::*,
     process::{
-        ContextUnshareAdminApi, Credentials, Process,
+        ContextUnshareAdminApi, Process,
         credentials::{ExecCred, FileCapabilities},
         pid_table,
         posix_thread::{
@@ -209,7 +208,7 @@ fn do_execve_no_return(
     // This prevents race conditions when checking access permissions while opening
     // `/proc/[pid]/mem` or `/proc/[pid]/maps`.
     let (vmar_guard, old_vmar) = activate_vmar(ctx, new_vmar);
-    apply_exec_cred(process, &ctx.credentials_mut(), exec_cred)?;
+    apply_exec_cred(ctx, exec_cred)?;
     drop(vmar_guard);
     drop(old_vmar);
 
@@ -236,6 +235,9 @@ fn do_execve_no_return(
     *thread_local.sig_stack().borrow_mut() = SigStack::default();
     // Restore the process exit signal to SIGCHLD.
     process.set_exit_signal(SIGCHLD);
+
+    #[cfg(target_arch = "x86_64")]
+    ctx.thread.perf().on_exec();
 
     Ok(())
 }
@@ -344,17 +346,11 @@ fn set_cpu_context(
 }
 
 /// Applies prepared credentials.
-fn apply_exec_cred(
-    process: &Process,
-    credentials: &Credentials<ReadWriteOp>,
-    exec_cred: ExecCred,
-) -> Result<()> {
+fn apply_exec_cred(ctx: &Context, exec_cred: ExecCred) -> Result<()> {
     if exec_cred.will_change_ids() {
-        process.clear_parent_death_signal();
+        ctx.process.clear_parent_death_signal();
     }
-    credentials.apply_exec_cred(exec_cred)?;
-
-    Ok(())
+    ctx.update_credentials(|credentials| credentials.apply_exec_cred(exec_cred))
 }
 
 fn reset_vfork_child(process: &Process) {
