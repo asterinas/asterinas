@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Per-thread hardware performance counting backed by OSTD's CPU-local PMU.
+//! Counts hardware performance events for individual threads.
+//!
+//! A thread's [`PerfContext`] keeps accumulated counts across scheduling intervals.
+//! An enabled event uses an OSTD counter while the target runs on an eligible CPU.
 
 mod activity;
 mod context;
 mod enabled_time;
+mod file;
 mod observation;
+pub(crate) mod policy;
 mod record;
 mod remote;
 
@@ -15,7 +20,10 @@ use ostd::{
 };
 
 use self::context::{Operation, Snapshot};
-pub(crate) use self::context::{EventSpec, PerfContext};
+pub(crate) use self::{
+    context::{EventSpec, PerfContext},
+    file::{PerfEventFile, ReadFormat},
+};
 use crate::{prelude::*, thread::Thread};
 
 /// Initializes performance counting on the current CPU.
@@ -31,6 +39,7 @@ pub(crate) fn init_on_cpu() {
     ostd::timer::register_callback_on_cpu(sync_current);
 }
 
+/// Converts an OSTD PMU error into its kernel error equivalent.
 pub(crate) fn to_error(error: PmuError) -> Error {
     match error {
         PmuError::Unsupported => errno!(EOPNOTSUPP, "no supported hardware PMU"),
