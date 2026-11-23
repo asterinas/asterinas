@@ -25,6 +25,18 @@ pub(super) fn sys_openat(
     mode: u16,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    // Linux masks flags for O_PATH before checking them or reading the pathname.
+    // See build_open_how() and build_open_flags() in Linux fs/open.c.
+    let flags = if StatusFlags::from_bits_truncate(flags).contains(StatusFlags::O_PATH) {
+        const O_PATH_FLAGS: u32 = StatusFlags::O_PATH.bits()
+            | CreationFlags::O_DIRECTORY.bits()
+            | CreationFlags::O_NOFOLLOW.bits()
+            | CreationFlags::O_CLOEXEC.bits();
+        flags & O_PATH_FLAGS
+    } else {
+        flags
+    };
+    let creation_flags = CreationFlags::from_open_flags(flags)?;
     let path = ctx.user_space().read_cstring(path_addr, MAX_FILENAME_LEN)?;
     debug!(
         "dirfd = {}, path = {:?}, flags = {}, mode = {}",
@@ -38,23 +50,26 @@ pub(super) fn sys_openat(
         let fs_ref = ctx.thread_local.borrow_fs();
         let mask_mode = mode & !fs_ref.umask().get();
 
-        let path_resolver = fs_ref.resolver().read();
-        do_open(
-            &path_resolver,
-            &fs_path,
-            flags,
+        // Access mode 3 is valid on Linux but unsupported here. Rejecting it
+        // before reading the pathname would hide pathname errors.
+        let open_args = OpenArgs::new(
+            creation_flags,
+            StatusFlags::from_bits_truncate(flags),
+            AccessMode::from_u32(flags)?,
             InodeMode::from_bits_truncate(mask_mode),
-        )?
+        )?;
+
+        let path_resolver = fs_ref.resolver().read();
+        do_open(&path_resolver, &fs_path, open_args)?
     };
 
     let fd = {
         let file_table = ctx.thread_local.borrow_file_table();
-        let fd_flags =
-            if CreationFlags::from_bits_truncate(flags).contains(CreationFlags::O_CLOEXEC) {
-                FdFlags::CLOEXEC
-            } else {
-                FdFlags::empty()
-            };
+        let fd_flags = if creation_flags.contains(CreationFlags::O_CLOEXEC) {
+            FdFlags::CLOEXEC
+        } else {
+            FdFlags::empty()
+        };
         file_table.lock_and_insert(file_handle.clone(), fd_flags)?
     };
     fs::vfs::notify::on_open(file_handle.common());
@@ -79,11 +94,8 @@ pub(super) fn sys_creat(path_addr: Vaddr, mode: u16, ctx: &Context) -> Result<Sy
 fn do_open(
     path_resolver: &PathResolver,
     fs_path: &FsPath,
-    flags: u32,
-    mode: InodeMode,
+    open_args: OpenArgs,
 ) -> Result<Arc<dyn FileLike>> {
-    let open_args = OpenArgs::from_flags_and_mode(flags, mode)?;
-
     if open_args.is_tmpfile() {
         return do_open_tmpfile(path_resolver, fs_path, &open_args);
     }
@@ -97,9 +109,7 @@ fn do_open(
     let file_handle: Arc<dyn FileLike> = match lookup_res {
         LookupResult::Resolved(path) => Arc::new(path.open(open_args)?),
         LookupResult::AtParent(result) => {
-            if !open_args.creation_flags.contains(CreationFlags::O_CREAT)
-                || open_args.status_flags.contains(StatusFlags::O_PATH)
-            {
+            if !open_args.creation_flags.contains(CreationFlags::O_CREAT) {
                 return Err(errno!(ENOENT, "the file does not exist"));
             }
             if result.target_is_dir() {
