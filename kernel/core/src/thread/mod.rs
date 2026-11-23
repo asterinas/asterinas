@@ -12,6 +12,8 @@ use ostd::{
 };
 
 use self::{kernel_thread::AsKernelThread, stats::CONTEXT_SWITCH_COUNTER};
+#[cfg(target_arch = "x86_64")]
+use crate::events::perf::PerfContext;
 use crate::{
     prelude::*,
     sched::{SchedAttr, SchedPolicy},
@@ -33,6 +35,10 @@ fn pre_schedule_handler(irq_guard: &DisabledLocalIrqGuard) {
     let Some(task) = Task::current() else {
         return;
     };
+    #[cfg(target_arch = "x86_64")]
+    if let Some(thread) = task.as_thread() {
+        thread.perf().on_schedule_out(irq_guard);
+    }
     let Some(thread_local) = task.as_thread_local() else {
         return;
     };
@@ -58,6 +64,10 @@ fn post_schedule_handler(irq_guard: &DisabledLocalIrqGuard) {
         .and_then(|kernel_thread| kernel_thread.vmar())
     {
         vmar.vm_space().activate(irq_guard);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if let Some(thread) = task.as_thread() {
+        thread.perf().on_schedule_in(irq_guard);
     }
 }
 
@@ -91,6 +101,8 @@ pub(crate) struct Thread {
     cpu_affinity: AtomicCpuSet,
     /// Thread scheduling attribute.
     sched_attr: SchedAttr,
+    #[cfg(target_arch = "x86_64")]
+    perf: Arc<PerfContext>,
 }
 
 impl Thread {
@@ -107,6 +119,8 @@ impl Thread {
             is_exited: AtomicBool::new(false),
             cpu_affinity: AtomicCpuSet::new(cpu_affinity),
             sched_attr: SchedAttr::new(sched_policy),
+            #[cfg(target_arch = "x86_64")]
+            perf: Arc::new(PerfContext::new()),
         }
     }
 
@@ -135,7 +149,15 @@ impl Thread {
         self.is_exited.load(Ordering::Acquire)
     }
 
+    /// Returns the context that owns this thread's performance events.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn perf(&self) -> &Arc<PerfContext> {
+        &self.perf
+    }
+
     pub(super) fn exit(&self) {
+        #[cfg(target_arch = "x86_64")]
+        self.perf.on_exit();
         self.is_exited.store(true, Ordering::Release);
     }
 
