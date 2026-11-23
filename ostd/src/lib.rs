@@ -42,6 +42,8 @@ pub mod irq;
 pub mod log;
 pub mod mm;
 pub mod panic;
+#[cfg(target_arch = "x86_64")]
+pub mod pmu;
 pub mod power;
 pub mod prelude;
 pub mod smp;
