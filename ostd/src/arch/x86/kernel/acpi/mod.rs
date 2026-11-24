@@ -13,7 +13,7 @@ pub(in crate::arch) mod remapping;
 use core::{num::NonZeroU8, ptr::NonNull};
 
 use acpi::{
-    AcpiHandler, AcpiTables,
+    AcpiHandler, AcpiTable, AcpiTables,
     address::AddressSpace,
     fadt::{Fadt, IaPcBootArchFlags},
     mcfg::Mcfg,
@@ -106,6 +106,8 @@ pub(crate) fn get_acpi_tables() -> Option<&'static AcpiTables<AcpiMemoryHandler>
 /// while enabling OSTD users to safely retrieve information from the ACPI tables.
 #[derive(Debug)]
 pub struct AcpiInfo {
+    /// The revision of the FADT, if available.
+    pub fadt_revision: Option<u8>,
     /// The RTC CMOS RAM index to the century of data value; the "CENTURY" field in the FADT.
     pub century_register: Option<NonZeroU8>,
     /// IA-PC Boot Architecture Flags; the "IAPC_BOOT_ARCH" field in the FADT.
@@ -132,6 +134,7 @@ pub static ACPI_INFO: Once<AcpiInfo> = Once::new();
 
 pub(in crate::arch) fn init() {
     let mut acpi_info = AcpiInfo {
+        fadt_revision: None,
         century_register: None,
         boot_flags: None,
         reset_port_and_val: None,
@@ -144,6 +147,7 @@ pub(in crate::arch) fn init() {
     };
 
     if let Ok(fadt) = acpi_tables.find_table::<Fadt>() {
+        acpi_info.fadt_revision = Some(fadt.header().revision);
         // A zero means that the century register does not exist.
         acpi_info.century_register = NonZeroU8::new(fadt.century);
         acpi_info.boot_flags = Some(fadt.iapc_boot_arch);
