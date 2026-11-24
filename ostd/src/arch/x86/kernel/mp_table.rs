@@ -15,7 +15,7 @@ macro_rules! __log_prefix {
 
 use core::ops::Range;
 
-use mp_table::{ConfigTable, FloatingPointer, find_floating_pointer};
+use mp_table::{ConfigTable, Entry, FloatingPointer, find_floating_pointer};
 use spin::Once;
 
 use crate::{
@@ -109,6 +109,17 @@ pub(in crate::arch) fn config_table() -> Option<ConfigTable<'static>> {
     let bytes = unsafe { read_physical(location.config_table.clone()) };
     // `locate` has already parsed the table successfully.
     ConfigTable::parse(bytes).ok()
+}
+
+/// Counts the usable processors, if [`locate`] found the MP tables.
+pub(in crate::arch) fn count_processors() -> Option<u32> {
+    let count = config_table()?
+        .entries()
+        // TODO: The broadcast INIT-SIPI also wakes disabled processors, which this count omits.
+        .filter(|entry| matches!(entry, Entry::Processor(processor) if processor.is_enabled))
+        .count();
+    // The base table length is 16-bit, so the count fits.
+    Some(count as u32)
 }
 
 /// Returns whether the platform has an IMCR, if [`locate`] found the MP tables.
