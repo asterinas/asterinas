@@ -33,14 +33,14 @@ pub(super) struct BlockGroup {
     group_idx: usize,
     // Keep allocation bits and their descriptor counts consistent under one guard.
     metadata: RwMutex<BlockGroupMetadata>,
+    // Bitmap and inode-table addresses are fixed after mount.
+    system_zones: [Range<Ext4Bid>; 3],
     /// Backing block device (shared with `Ext4` and other groups).
     block_device: Arc<dyn BlockDevice>,
     /// Cached geometry: first filesystem-wide block number of this group.
     first_block: u32,
     /// Cached geometry: last filesystem-wide block number of this group.
     last_block: u32,
-    /// Cached geometry: inode table blocks per group.
-    nr_inode_table_blocks_per_group: u32,
     /// Cached geometry: inodes per group.
     nr_inodes_per_group: u32,
     /// Cached geometry: inode size in bytes.
@@ -122,6 +122,12 @@ impl BlockGroup {
         let inode_table_cache =
             PageCache::new_with_backend(raw_inodes_size, Arc::downgrade(&backend) as _)?;
 
+        let system_zones = [
+            group_desc.block_bitmap_bid..group_desc.block_bitmap_bid + 1,
+            group_desc.inode_bitmap_bid..group_desc.inode_bitmap_bid + 1,
+            group_desc.inode_table_bid
+                ..group_desc.inode_table_bid + nr_inode_table_blocks_per_group,
+        ];
         Ok(Self {
             group_idx,
             metadata: RwMutex::new(BlockGroupMetadata {
@@ -129,10 +135,10 @@ impl BlockGroup {
                 block_bitmap: Dirty::new(block_bitmap),
                 inode_bitmap: Dirty::new(inode_bitmap),
             }),
+            system_zones,
             block_device,
             first_block: first_block_no,
             last_block: last_block_no,
-            nr_inode_table_blocks_per_group,
             nr_inodes_per_group,
             inode_size,
             _inode_table_backend: backend,
@@ -302,7 +308,7 @@ impl BlockGroup {
 
         let abs_range =
             (self.first_block + range_start)..(self.first_block + range_start + alloc_count);
-        if self.overlaps_system_zone_with(&metadata.desc, abs_range)
+        if self.overlaps_system_zone(abs_range)
             || (metadata.desc.free_blocks_count as u32) < alloc_count
         {
             metadata.block_bitmap.free_consecutive(range);
@@ -330,7 +336,7 @@ impl BlockGroup {
 
         let mut metadata = self.metadata.write();
 
-        if self.overlaps_system_zone_with(&metadata.desc, abs_range) {
+        if self.overlaps_system_zone(abs_range) {
             return Err(errno!(EIO, "freeing blocks in system zone"));
         }
 
@@ -368,7 +374,7 @@ impl BlockGroup {
         if range.is_empty() || range.start < self.first_block || range.end > self.last_block + 1 {
             return false;
         }
-        !self.overlaps_system_zone_with(&self.metadata.read().desc, range)
+        !self.overlaps_system_zone(range)
     }
 
     /// Returns whether every block in an absolute range is allocated and is
@@ -380,7 +386,7 @@ impl BlockGroup {
         }
 
         let metadata = self.metadata.read();
-        if self.overlaps_system_zone_with(&metadata.desc, range.clone()) {
+        if self.overlaps_system_zone(range.clone()) {
             return false;
         }
 
@@ -549,21 +555,12 @@ impl BlockGroup {
     }
 
     /// Returns whether the range overlaps this group's bitmaps or inode table.
-    ///
-    /// Accepts an already-locked descriptor to avoid recursive locking.
-    fn overlaps_system_zone_with(&self, desc: &BlockGroupDesc, range: Range<u32>) -> bool {
-        if range.is_empty() {
-            return false;
-        }
-
-        let block_bitmap = desc.block_bitmap_bid..(desc.block_bitmap_bid + 1);
-        let inode_bitmap = desc.inode_bitmap_bid..(desc.inode_bitmap_bid + 1);
-        let inode_table =
-            desc.inode_table_bid..(desc.inode_table_bid + self.nr_inode_table_blocks_per_group);
-
-        ranges_overlap(&range, &block_bitmap)
-            || ranges_overlap(&range, &inode_bitmap)
-            || ranges_overlap(&range, &inode_table)
+    fn overlaps_system_zone(&self, range: Range<Ext4Bid>) -> bool {
+        !range.is_empty()
+            && self
+                .system_zones
+                .iter()
+                .any(|zone| ranges_overlap(&range, zone))
     }
 }
 
@@ -659,7 +656,17 @@ mod test {
             .build()
             .unwrap();
         let group = fixture.fs.block_group(0);
-        assert!(!group.alloc_blocks(1).unwrap().is_empty());
+        let data = group.alloc_blocks(1).unwrap();
+        assert!(!data.is_empty());
+        // Geometry validation is independent of mutable allocation metadata.
+        {
+            let _metadata = group.metadata.write();
+            assert!(group.is_data_area_range(data));
+            for zone in &group.system_zones {
+                assert!(!group.is_data_area_range(zone.clone()));
+            }
+            assert!(!group.is_data_area_range(group.last_block..group.last_block + 2));
+        }
         assert!(group.alloc_ino(InodeType::Dir).unwrap().is_some());
         let (block_bid, inode_bid, expected_descriptor) = {
             let metadata = group.metadata.read();
