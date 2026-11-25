@@ -57,14 +57,49 @@ impl ToFaultSignal for CpuException {
                 // Reference: <https://elixir.bootlin.com/linux/v7.0/source/arch/loongarch/kernel/traps.c#L877>
                 (SIGILL, SI_KERNEL, None)
             }
-            FloatingPointUnavailable => {
-                // TODO: Support FPU in LoongArch64.
-                (SIGFPE, FPE_FLTINV, Some(era))
+            FloatingPointUnavailable => (SIGFPE, FPE_FLTINV, Some(era)),
+            FloatingPoint { fcsr } => {
+                const FCSR_CAUSE_SHIFT: u32 = 24;
+
+                let enables = FcsrExceptions::from_bits_truncate(*fcsr);
+                let causes = FcsrExceptions::from_bits_truncate(fcsr >> FCSR_CAUSE_SHIFT);
+                let enabled_causes = causes & enables;
+
+                // Reference: <https://elixir.bootlin.com/linux/v7.0/source/arch/loongarch/kernel/traps.c#L448-L471>
+                let code = if enabled_causes.contains(FcsrExceptions::INVALID) {
+                    FPE_FLTINV
+                } else if enabled_causes.contains(FcsrExceptions::DIVIDE_BY_ZERO) {
+                    FPE_FLTDIV
+                } else if enabled_causes.contains(FcsrExceptions::OVERFLOW) {
+                    FPE_FLTOVF
+                } else if enabled_causes.contains(FcsrExceptions::UNDERFLOW) {
+                    FPE_FLTUND
+                } else if enabled_causes.contains(FcsrExceptions::INEXACT) {
+                    FPE_FLTRES
+                } else {
+                    // No enabled cause is recorded.
+                    SI_KERNEL
+                };
+                (SIGFPE, code, Some(era))
             }
 
             Syscall => return None,
         };
 
         Some(FaultSignal::new(num, code, addr))
+    }
+}
+
+bitflags::bitflags! {
+    /// IEEE 754 floating-point exception bits in `FCSR`.
+    ///
+    /// Enables occupy bits `0..=4` and causes occupy bits `24..=28`.
+    #[derive(Clone, Copy, Debug)]
+    struct FcsrExceptions: u32 {
+        const INVALID        = 1 << 4;
+        const DIVIDE_BY_ZERO = 1 << 3;
+        const OVERFLOW       = 1 << 2;
+        const UNDERFLOW      = 1 << 1;
+        const INEXACT        = 1 << 0;
     }
 }
