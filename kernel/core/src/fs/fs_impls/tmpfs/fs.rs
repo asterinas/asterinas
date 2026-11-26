@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use super::MountOptions;
 use crate::{
     fs::{
+        file::mkmod,
         fs_impls::ramfs::{self, RamFs},
         pseudofs::AnonDeviceId,
         vfs::{
@@ -11,6 +13,7 @@ use crate::{
         },
     },
     prelude::*,
+    process::{Gid, Uid},
 };
 
 const TMPFS_MAGIC: u64 = 0x0102_1994;
@@ -26,14 +29,20 @@ pub(crate) type TmpFs = RamFs;
 impl TmpFs {
     /// Creates a tmpfs filesystem instance.
     pub(in crate::fs) fn new_tmpfs() -> Arc<Self> {
-        Self::new_tmpfs_backing("tmpfs", RevalidationPolicy::empty())
+        let options = MountOptions {
+            root_mode: mkmod!(a+rx, u+w),
+            root_uid: Uid::new_root(),
+            root_gid: Gid::new_root(),
+        };
+        Self::new_tmpfs_backing("tmpfs", RevalidationPolicy::empty(), options)
     }
 
-    /// Creates a tmpfs-backed filesystem instance with a custom filesystem name
-    /// and directory-entry revalidation policy.
+    /// Creates a tmpfs-backed filesystem instance with a custom filesystem name,
+    /// directory-entry revalidation policy, and mount options.
     pub(in crate::fs) fn new_tmpfs_backing(
         name: &'static str,
         revalidation_policy: RevalidationPolicy,
+        options: MountOptions,
     ) -> Arc<Self> {
         let anon_device_id = AnonDeviceId::acquire().expect("no device ID is available for tmpfs");
         let sb = {
@@ -52,7 +61,7 @@ impl TmpFs {
             super_block.ffree = max_inodes;
             super_block
         };
-        Self::new_with_sb(name, anon_device_id, sb, revalidation_policy)
+        Self::new_with_sb(name, anon_device_id, sb, revalidation_policy, Some(options))
     }
 }
 
