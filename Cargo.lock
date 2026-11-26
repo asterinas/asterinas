@@ -236,7 +236,6 @@ dependencies = [
 name = "aster-framebuffer"
 version = "0.1.0"
 dependencies = [
- "align_ext",
  "bitflags 2.13.0",
  "component",
  "font8x8",
