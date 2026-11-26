@@ -46,6 +46,8 @@ pub(crate) struct RamFs {
     revalidation_policy: RevalidationPolicy,
     /// The super block
     sb: SuperBlock,
+    /// The mount options of a tmpfs-backed file system, or `None` for ramfs
+    tmpfs_options: Option<MountOptions>,
     /// Root inode
     root: Arc<RamInode>,
     /// An inode allocator
@@ -82,6 +84,7 @@ impl RamFs {
             _anon_device_id: anon_device_id,
             revalidation_policy,
             sb,
+            tmpfs_options,
             root: Arc::new_cyclic(|weak_root| RamInode {
                 inner: Inner::new_dir(weak_root.clone(), weak_root.clone()),
                 metadata: Mutex::new(root_meta),
@@ -132,6 +135,11 @@ impl FileSystem for RamFs {
 
     fn max_name_len(&self) -> usize {
         self.sb.namelen
+    }
+
+    fn options(&self) -> Option<String> {
+        let options = self.tmpfs_options.as_ref()?.to_string();
+        (!options.is_empty()).then_some(options)
     }
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {

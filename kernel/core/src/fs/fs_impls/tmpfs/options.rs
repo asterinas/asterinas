@@ -4,6 +4,8 @@
 //!
 //! The `mode`, `uid`, and `gid` options set the mode and owner of the root directory.
 
+use core::fmt;
+
 use crate::{
     fs::{file::InodeMode, utils},
     prelude::*,
@@ -82,6 +84,28 @@ impl MountOptions {
         }
 
         Ok(options)
+    }
+}
+
+/// Formats the options as `/proc/mounts` shows them:
+/// those that differ from their defaults, separated by commas.
+//
+// Reference: <https://elixir.bootlin.com/linux/v6.8.12/source/mm/shmem.c#L4220-L4227>
+impl fmt::Display for MountOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut separator = "";
+        if self.root_mode != DEFAULT_ROOT_MODE {
+            write!(f, "mode={:03o}", self.root_mode.bits())?;
+            separator = ",";
+        }
+        if self.root_uid != Uid::new_root() {
+            write!(f, "{}uid={}", separator, u32::from(self.root_uid))?;
+            separator = ",";
+        }
+        if self.root_gid != Gid::new_root() {
+            write!(f, "{}gid={}", separator, u32::from(self.root_gid))?;
+        }
+        Ok(())
     }
 }
 
