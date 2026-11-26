@@ -3,7 +3,6 @@
 use super::MountOptions;
 use crate::{
     fs::{
-        file::mkmod,
         fs_impls::ramfs::{self, RamFs},
         pseudofs::AnonDeviceId,
         vfs::{
@@ -13,7 +12,6 @@ use crate::{
         },
     },
     prelude::*,
-    process::{Gid, Uid},
 };
 
 const TMPFS_MAGIC: u64 = 0x0102_1994;
@@ -27,14 +25,13 @@ const TMPFS_MAGIC: u64 = 0x0102_1994;
 pub(crate) type TmpFs = RamFs;
 
 impl TmpFs {
-    /// Creates a tmpfs filesystem instance.
+    /// Creates a tmpfs filesystem instance whose root directory is owned by root.
     pub(in crate::fs) fn new_tmpfs() -> Arc<Self> {
-        let options = MountOptions {
-            root_mode: mkmod!(a+rx, u+w),
-            root_uid: Uid::new_root(),
-            root_gid: Gid::new_root(),
-        };
-        Self::new_tmpfs_backing("tmpfs", RevalidationPolicy::empty(), options)
+        Self::new_tmpfs_backing(
+            "tmpfs",
+            RevalidationPolicy::empty(),
+            MountOptions::default(),
+        )
     }
 
     /// Creates a tmpfs-backed filesystem instance with a custom filesystem name,
@@ -88,8 +85,13 @@ impl FsType for TmpFsType {
         FsProperties::empty()
     }
 
-    fn create(&self, _fs_creation_ctx: &mut FsCreationCtx) -> Result<Arc<dyn FileSystem>> {
-        Ok(TmpFs::new_tmpfs())
+    fn create(&self, fs_creation_ctx: &mut FsCreationCtx) -> Result<Arc<dyn FileSystem>> {
+        let options = MountOptions::parse(fs_creation_ctx.args())?;
+        Ok(TmpFs::new_tmpfs_backing(
+            "tmpfs",
+            RevalidationPolicy::empty(),
+            options,
+        ))
     }
 
     fn sysnode(&self) -> Option<Arc<dyn aster_systree::SysNode>> {
