@@ -4,7 +4,10 @@ use super::message::UeventMessage;
 use crate::{
     events::IoEvents,
     net::socket::{
-        netlink::{NetlinkSocketAddr, common::BoundNetlink, options::NetlinkOptionSet},
+        netlink::{
+            GroupIdSet, NETLINK_DEFAULT_BUF_SIZE, NetlinkSocketAddr, common::BoundNetlink,
+            options::NetlinkOptionSet,
+        },
         util::{RecvFlags, RecvOutput, SendFlags, datagram_common},
     },
     prelude::*,
@@ -45,16 +48,28 @@ impl datagram_common::Bound for BoundNetlinkUevent {
             warn!("unsupported flags: {:?}", flags);
         }
 
-        if *remote != NetlinkSocketAddr::new_unspecified() {
-            return Err(errno!(
-                ECONNREFUSED,
-                "sending uevent messages to user space is not supported"
-            ));
+        if *remote == NetlinkSocketAddr::new_unspecified() {
+            // FIXME: How to deal with sending message to kernel socket?
+            // Here we simply ignore the message and return the message length.
+            return Ok(reader.sum_lens());
         }
 
-        // FIXME: How to deal with sending message to kernel socket?
-        // Here we simply ignore the message and return the message length.
-        Ok(reader.sum_lens())
+        // Select only the lowest set group bit.
+        let dst_groups = GroupIdSet::new(remote.groups().as_u32().isolate_lowest_one());
+        let dst_port = remote.port();
+
+        let length = reader.sum_lens();
+        if length > NETLINK_DEFAULT_BUF_SIZE {
+            return Err(errno!(EMSGSIZE, "the message is too large"));
+        }
+
+        // Include the destination group in the source address.
+        let sender_port = self.handle.port();
+        let src_addr = NetlinkSocketAddr::new(sender_port, dst_groups);
+        let message = UeventMessage::read_from(reader, length, src_addr)?;
+        self.handle.send(dst_port, dst_groups, message)?;
+
+        Ok(length)
     }
 
     fn try_recv(

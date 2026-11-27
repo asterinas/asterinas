@@ -86,7 +86,7 @@ impl NetlinkRouteKernelSocket {
             let response = RtnlMessage::new(segments);
             debug!("netlink route response: {:?}", response);
 
-            NetlinkRouteProtocol::unicast(dst_port, response).unwrap();
+            let _ = NetlinkRouteProtocol::unicast(dst_port, response);
         }
     }
 
@@ -99,7 +99,7 @@ impl NetlinkRouteKernelSocket {
 
         debug!("netlink route error: {:?}", response);
 
-        NetlinkRouteProtocol::unicast(dst_port, response).unwrap();
+        let _ = NetlinkRouteProtocol::unicast(dst_port, response);
     }
 }
 
