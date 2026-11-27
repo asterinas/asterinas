@@ -324,6 +324,20 @@ FN_TEST(connect)
 }
 END_TEST()
 
+FN_TEST(connect_multicast)
+{
+	struct sockaddr_in addr = {
+		.sin_family = AF_INET,
+		.sin_port = S_PORT,
+		.sin_addr = { .s_addr = htonl(INADDR_ALLHOSTS_GROUP) },
+	};
+	int sock = TEST_SUCC(socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
+	TEST_ERRNO(connect(sock, (struct sockaddr *)&addr, sizeof(addr)),
+		   ENETUNREACH);
+	TEST_SUCC(close(sock));
+}
+END_TEST()
+
 FN_TEST(async_connect)
 {
 	struct pollfd pfd = { .fd = sk_bound, .events = POLLOUT };

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use core::{
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -147,11 +147,15 @@ impl InitStream {
         );
 
         let remote_endpoint = map_unspecified_to_localhost(*remote_endpoint);
-        if is_broadcast_endpoint(&remote_endpoint) {
+        let canonical_endpoint = IpEndpoint {
+            addr: IpAddr::from(remote_endpoint.addr).to_canonical().into(),
+            ..remote_endpoint
+        };
+        if canonical_endpoint.addr.is_multicast() || is_broadcast_endpoint(&canonical_endpoint) {
             return Err((
                 errno!(
                     ENETUNREACH,
-                    "TCP sockets cannot connect to broadcast addresses",
+                    "TCP sockets cannot connect to multicast or broadcast addresses",
                 ),
                 self,
             ));
