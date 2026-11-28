@@ -20,10 +20,10 @@ use crate::{
             Error as SocketError, PeerCred, PeerGroups, SocketOption, macros::sock_option_mut,
         },
         private::SocketPrivate,
-        unix::{CUserCred, UnixSocketAddr, cred::SocketCred, ctrl_msg::AuxiliaryData},
+        unix::{UnixSocketAddr, cred::SocketCred, ctrl_msg::AuxiliaryData},
         util::{
-            ControlMessage, MessageHeader, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd,
-            SocketAddr,
+            CUserCred, ControlMessage, MessageHeader, RecvFlags, RecvOutput, SendFlags,
+            SockShutdownCmd, SocketAddr,
             options::{
                 GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
             },
