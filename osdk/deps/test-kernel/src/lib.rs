@@ -4,6 +4,7 @@
 //! `#[ostd::ktest]` attribute. The kernel should be automatically selected to
 //! run when OSDK is used to test a specific crate.
 
+#![feature(panic_can_unwind)]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -59,6 +60,12 @@ fn panic_handler(info: &core::panic::PanicInfo) -> ! {
     use alloc::{boxed::Box, string::ToString};
 
     use ostd::panic::begin_panic;
+
+    if !info.can_unwind() {
+        // Attempting to unwind from here would invoke this panic handler again.
+        early_println!("Cannot unwind after panic: {}", info.message());
+        ostd::prelude::abort();
+    }
 
     let throw_info = ostd::ktest::PanicInfo {
         message: info.message().to_string(),
