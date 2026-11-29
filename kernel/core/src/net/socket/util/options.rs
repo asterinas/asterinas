@@ -157,8 +157,8 @@ impl SocketOptionSet {
                 socket_reuse_port.set(reuse_port);
             }
             socket_pass_cred @ PassCred => {
-                // This option only affects UNIX sockets. However, it also works well with other
-                // sockets for setting and getting.
+                // Only UNIX and Netlink sockets make use of this option.
+                // However, it also works well with other sockets for setting and getting.
                 let pass_cred = self.pass_cred();
                 socket_pass_cred.set(pass_cred);
             }
@@ -247,8 +247,8 @@ impl SocketOptionSet {
                 self.set_reuse_port(*reuse_port);
             }
             socket_pass_cred @ PassCred => {
-                // This option only affects UNIX sockets. However, it also works well with other
-                // sockets for setting and getting.
+                // Only UNIX and Netlink sockets make use of this option.
+                // However, it also works well with other sockets for setting and getting.
                 let pass_cred = socket_pass_cred.get().unwrap();
                 self.set_pass_cred(*pass_cred);
                 socket.set_pass_cred(*pass_cred);

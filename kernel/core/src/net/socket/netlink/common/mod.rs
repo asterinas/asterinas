@@ -21,7 +21,7 @@ use crate::{
         },
         private::SocketPrivate,
         util::{
-            MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
+            CUserCred, ControlMessage, MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
             datagram_common::{Bound, Inner, select_remote_and_bind},
             options::{
                 GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
@@ -63,7 +63,8 @@ impl OptionSet {
 
 impl<P: SupportedNetlinkProtocol> NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>:
+        Bound<Endpoint = NetlinkSocketAddr, RecvMeta = CUserCred, SendOptions = NetlinkOptionSet>,
 {
     pub(crate) fn new(is_nonblocking: bool, socket_type: SockType) -> Arc<Self> {
         debug_assert!(socket_type == SockType::SOCK_RAW || socket_type == SockType::SOCK_DGRAM);
@@ -101,26 +102,22 @@ where
         Ok(sent_bytes)
     }
 
-    // FIXME: This method is marked as `pub(super)` because it's invoked during kernel mode testing.
-    pub(super) fn try_recv(
+    fn try_recv(
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, SocketAddr)> {
-        let result = self
-            .inner
-            .read()
-            .try_recv(writer, flags)
-            .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?;
+    ) -> Result<(RecvOutput, SocketAddr, CUserCred)> {
+        let (output, remote_endpoint, cred) = self.inner.read().try_recv(writer, flags)?;
         self.pollee.invalidate();
 
-        Ok(result)
+        Ok((output, remote_endpoint.into(), cred))
     }
 }
 
 impl<P: SupportedNetlinkProtocol> Socket for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>:
+        Bound<Endpoint = NetlinkSocketAddr, RecvMeta = CUserCred, SendOptions = NetlinkOptionSet>,
 {
     fn bind(&self, socket_addr: SocketAddr) -> Result<()> {
         let endpoint = socket_addr.try_into()?;
@@ -161,25 +158,40 @@ where
         message_header: MessageHeader,
         flags: SendFlags,
     ) -> Result<usize> {
+        if reader.is_empty() {
+            // Based on how Linux behaves, zero-sized messages are not allowed for netlink sockets.
+            return Err(errno!(ENODATA, "there are no data to send"));
+        }
+
         let MessageHeader {
             addr,
             control_messages,
         } = message_header;
 
+        let mut has_credentials = false;
+        for message in control_messages {
+            match message {
+                ControlMessage::Rights(_) => {
+                    // Linux's `__scm_send()` only accepts `SCM_RIGHTS` on UNIX sockets.
+                    return Err(errno!(
+                        EINVAL,
+                        "SCM_RIGHTS is only supported on UNIX sockets"
+                    ));
+                }
+                ControlMessage::Credentials(_) => has_credentials = true,
+            }
+        }
+
+        // TODO: Validate explicit `SCM_CREDENTIALS` and apply sender overrides. Netlink
+        // currently only reports credentials to receivers that enable `SO_PASSCRED`.
+        if has_credentials {
+            warn!("sending SCM_CREDENTIALS on Netlink sockets is not supported");
+        }
+
         let remote = match addr {
             None => None,
             Some(addr) => Some(addr.try_into()?),
         };
-
-        if !control_messages.is_empty() {
-            // TODO: Support sending control message
-            warn!("sending control message is not supported");
-        }
-
-        if reader.is_empty() {
-            // Based on how Linux behaves, zero-sized messages are not allowed for netlink sockets.
-            return Err(errno!(ENODATA, "there are no data to send"));
-        }
 
         if let Some(remote) = &remote {
             P::authorize_destination(remote)?;
@@ -194,13 +206,19 @@ where
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
     ) -> Result<(RecvOutput, MessageHeader)> {
-        let (output, addr) = self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
-            self.try_recv(writer, flags)
-        })?;
+        let (output, addr, cred) =
+            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+                self.try_recv(writer, flags)
+            })?;
+        let pass_cred = self.options.read().socket.pass_cred();
 
-        // TODO: Receive control message
+        let control_messages = if pass_cred {
+            vec![ControlMessage::Credentials(cred)]
+        } else {
+            Vec::new()
+        };
 
-        let message_header = MessageHeader::new(Some(addr), Vec::new());
+        let message_header = MessageHeader::new(Some(addr), control_messages);
 
         Ok((output, message_header))
     }
@@ -255,7 +273,8 @@ where
 
 impl<P: SupportedNetlinkProtocol> SocketPrivate for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>:
+        Bound<Endpoint = NetlinkSocketAddr, RecvMeta = CUserCred, SendOptions = NetlinkOptionSet>,
 {
     fn is_nonblocking(&self) -> bool {
         self.common.is_nonblocking()
@@ -264,7 +283,8 @@ where
 
 impl<P: SupportedNetlinkProtocol> Pollable for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>:
+        Bound<Endpoint = NetlinkSocketAddr, RecvMeta = CUserCred, SendOptions = NetlinkOptionSet>,
 {
     fn poll(&self, mask: IoEvents, poller: Option<&mut PollHandle>) -> IoEvents {
         self.pollee

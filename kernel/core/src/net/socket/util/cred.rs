@@ -21,6 +21,14 @@ impl CUserCred {
         Self { pid, uid, gid }
     }
 
+    /// Creates credentials for a message sent by the kernel.
+    ///
+    /// The kernel has no PID, and kernel-originated Netlink messages carry the root UID and GID.
+    /// Reference: <https://elixir.bootlin.com/linux/v6.15/source/lib/kobject_uevent.c#L299-L301>.
+    pub(in crate::net) const fn new_kernel() -> Self {
+        Self::new(0, Uid::new_root(), Gid::new_root())
+    }
+
     pub(in crate::net) const fn new_invalid() -> Self {
         Self::new(0, Uid::INVALID, Gid::INVALID)
     }

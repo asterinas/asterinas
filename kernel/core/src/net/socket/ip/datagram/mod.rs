@@ -83,7 +83,7 @@ impl DatagramSocket {
             .inner
             .read()
             .try_recv(writer, flags)
-            .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?;
+            .map(|(output, remote_endpoint, ())| (output, remote_endpoint.into()))?;
         self.pollee.invalidate();
 
         Ok(result)
