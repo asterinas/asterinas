@@ -21,6 +21,10 @@ impl CUserCred {
         Self { pid, uid, gid }
     }
 
+    pub(in crate::net::socket) const fn new_kernel() -> Self {
+        Self::new(0, Uid::new_root(), Gid::new_root())
+    }
+
     pub(in crate::net::socket) const fn new_invalid() -> Self {
         Self::new(0, Uid::INVALID, Gid::INVALID)
     }

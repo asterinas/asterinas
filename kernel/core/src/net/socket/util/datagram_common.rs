@@ -31,6 +31,7 @@ pub(crate) trait Unbound {
 
 pub(crate) trait Bound {
     type Endpoint;
+    type RecvMetadata;
     type SendOptions;
 
     fn local_endpoint(&self) -> Self::Endpoint;
@@ -44,7 +45,7 @@ pub(crate) trait Bound {
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, Self::Endpoint)>;
+    ) -> Result<(RecvOutput, Self::Endpoint, Self::RecvMetadata)>;
     fn try_send(
         &self,
         reader: &mut dyn MultiRead,
@@ -139,7 +140,7 @@ where
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, UnboundSocket::Endpoint)> {
+    ) -> Result<(RecvOutput, BoundSocket::Endpoint, BoundSocket::RecvMetadata)> {
         match self {
             Inner::Unbound(_) => Err(errno!(EAGAIN, "the socket is not bound")),
             Inner::Bound(bound_datagram) => bound_datagram.try_recv(writer, flags),
