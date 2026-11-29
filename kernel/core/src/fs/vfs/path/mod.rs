@@ -160,7 +160,7 @@ impl Path {
     }
 
     /// Gets the dentry of the current `Path`.
-    pub(in crate::fs) fn dentry(&self) -> &Arc<Dentry> {
+    pub(crate) fn dentry(&self) -> &Arc<Dentry> {
         &self.dentry
     }
 

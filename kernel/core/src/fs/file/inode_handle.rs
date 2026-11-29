@@ -124,7 +124,7 @@ impl InodeHandle {
 
     /// Returns the `FileOps` for positional I/O, rejecting files
     /// that do not support `pread`/`pwrite`.
-    fn file_ops_for_positional_io(&self) -> Result<&dyn FileOps> {
+    pub(crate) fn file_ops_for_positional_io(&self) -> Result<&dyn FileOps> {
         if let Some(ref open_file) = self.open_file {
             open_file.check_positional_io()?;
             return Ok(open_file.as_ref());
