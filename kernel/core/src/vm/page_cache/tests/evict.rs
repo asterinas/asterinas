@@ -7,6 +7,7 @@
 
 use alloc::vec;
 
+use aster_block::bio::BioStatus;
 use ostd::{mm::VmIo, prelude::ktest};
 
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
@@ -68,7 +69,7 @@ fn invalidation_keeps_redirty() {
     // A mapped store bypasses the outer lock while invalidation waits for I/O.
     base::write_first_page_via_vmo(&vmo, &latest_pattern);
     assert!(page.state().is_dirty());
-    assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
     assert!(invalidate_thread.join().is_ok());
     {
         let locked_page = page.lock_guard();

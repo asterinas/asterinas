@@ -7,12 +7,13 @@
 
 use alloc::vec;
 
+use aster_block::bio::BioStatus;
 use ostd::{mm::VmIo, prelude::ktest};
 
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend, WriteSubmission};
 use crate::{
     prelude::*,
-    vm::page_cache::{CachePageExt, PageCache, VmoMapMode},
+    vm::page_cache::{CachePageExt, PageCache, PageCacheBackend, VmoMapMode},
 };
 
 /// Checks that finishing a write leaves any newer changes to the page dirty.
@@ -41,7 +42,7 @@ fn preserves_redirty() {
     // The flush is in flight; a mapped store bypasses its outer lock.
     base::write_first_page_via_vmo(&vmo, &latest_pattern);
     assert!(page.state().is_dirty());
-    assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
     assert!(flush_thread.join().is_ok());
     {
         let locked_page = page.lock_guard();
@@ -112,12 +113,12 @@ fn serializes_flushes() {
 
     // Complete the first and second writebacks one by one. This exercises the
     // ownership hand-off in async writeback and the wait-for-writeback path.
-    assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
     backend.wait_for_deferred_bios(IoKind::Write, 1);
     assert_eq!(backend.write_count(0), 2);
     assert!(!second_flush_thread.has_finished());
 
-    assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
     assert!(first_flush_thread.join().is_ok());
     assert!(second_flush_thread.join().is_ok());
     assert_eq!(backend.persisted_page_bytes(0), latest_dirty_pattern);
@@ -319,9 +320,9 @@ mod drains_accepted_io {
         assert!(!flush_thread.has_finished());
         assert_eq!(backend.write_count(rejected_idx), 1);
 
-        assert!(backend.complete_next_deferred_bio(IoKind::Write, false));
+        assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::IoError));
         assert_eq!(flush_thread.join().unwrap_err().error(), Errno::EBUSY);
-        assert!(!backend.complete_next_deferred_bio(IoKind::Write, true));
+        assert!(!backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
     }
 }
 
@@ -405,7 +406,7 @@ mod drains_previous_on_error {
         if matches!(failure, FailureStage::Completion) {
             // Fail the second flush's write of page 0 on BIO completion.
             backend.wait_for_deferred_bios(IoKind::Write, 2);
-            assert!(backend.complete_last_deferred_bio(IoKind::Write, false));
+            assert!(backend.complete_last_deferred_bio(IoKind::Write, BioStatus::IoError));
         }
 
         // The first flush waits on its BIO, so only the second flush can wait
@@ -418,13 +419,13 @@ mod drains_previous_on_error {
         assert!(!second_flush.has_finished(), "{old_state:?}, {failure:?}");
         assert_eq!(backend.write_count(0), 1);
 
-        assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
+        assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
         if matches!(old_state, OldPageState::Redirtied) {
             // Completion failure still allows resubmission of page 2, whereas
             // submission failure must leave it dirty for a later flush.
             if matches!(failure, FailureStage::Completion) {
                 backend.wait_for_deferred_bios(IoKind::Write, 1);
-                assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
+                assert!(backend.complete_next_deferred_bio(IoKind::Write, BioStatus::Complete));
             } else {
                 assert!(old_page.state().is_dirty());
             }
@@ -457,6 +458,179 @@ mod drains_previous_on_error {
             assert_eq!(backend.persisted_page_bytes(2), first_pattern);
         }
     }
+}
+
+/// Completed write errors belong to the mapping, not to the cached frames or
+/// to the flush that happened to submit the BIO. Both file and filesystem
+/// observers must retain the completion errno, including non-EIO failures.
+#[ktest]
+fn writeback_errors_survive_success_and_truncate() {
+    for (status, expected_errno) in [
+        (BioStatus::IoError, Errno::EIO),
+        (BioStatus::NoSpace, Errno::ENOSPC),
+        (BioStatus::NotSupported, Errno::EOPNOTSUPP),
+    ] {
+        for (num_pages, contiguous) in [(1, false), (4, false), (4, true)] {
+            let backend = MockPageCacheBackend::new(num_pages);
+            backend.set_write_submission(if contiguous {
+                WriteSubmission::Contiguous
+            } else {
+                WriteSubmission::PerPage
+            });
+            backend.set_max_nr_segments_per_bio(2);
+            backend.set_completion(IoKind::Write, IoCompletion::Deferred);
+            let page_cache = Arc::new(base::new_backend_page_cache(&backend, num_pages));
+            let mut first = page_cache.as_vmo().local_error_record().unwrap().sample();
+            let mut second = page_cache.as_vmo().local_error_record().unwrap().sample();
+            let fs_error_record = PageCacheBackend::fs_error_record(backend.as_ref());
+            let mut filesystem_observer = fs_error_record.sample();
+            page_cache
+                .write_bytes(0, &vec![0x83; num_pages * PAGE_SIZE])
+                .unwrap();
+            let flush = base::spawn_thread(
+                (page_cache.clone(), num_pages),
+                |(page_cache, num_pages)| page_cache.flush_range(0..num_pages * PAGE_SIZE),
+            );
+            let bio_count = if contiguous {
+                num_pages.div_ceil(2)
+            } else {
+                num_pages
+            };
+            backend.wait_for_deferred_bios(IoKind::Write, bio_count);
+            for _ in 0..bio_count {
+                assert!(backend.complete_next_deferred_bio(IoKind::Write, status));
+            }
+            assert_eq!(flush.join().unwrap_err().error(), expected_errno);
+
+            // No observer has consumed this error yet, so a new opener also sees it.
+            let mut opened_after_failure =
+                page_cache.as_vmo().local_error_record().unwrap().sample();
+            // Failed accepted writes stay clean; there is no implicit retry.
+            page_cache.flush_range(0..num_pages * PAGE_SIZE).unwrap();
+            for idx in 0..num_pages {
+                let (page, _) = page_cache
+                    .as_vmo()
+                    .try_commit_page(idx * PAGE_SIZE, VmoMapMode::SharedRead)
+                    .unwrap();
+                assert!(page.state().is_up_to_date());
+            }
+
+            let mut page_cache = Arc::try_unwrap(page_cache).unwrap();
+            page_cache.resize(0, num_pages * PAGE_SIZE).unwrap();
+            for observer in [&mut first, &mut second, &mut opened_after_failure] {
+                let local_error_record = page_cache.as_vmo().local_error_record().unwrap();
+                assert_eq!(
+                    local_error_record
+                        .check_and_update(observer)
+                        .unwrap_err()
+                        .error(),
+                    expected_errno
+                );
+                local_error_record.check_and_update(observer).unwrap();
+            }
+            let local_error_record = page_cache.as_vmo().local_error_record().unwrap();
+            let mut opened_after_observation = local_error_record.sample();
+            local_error_record
+                .check_and_update(&mut opened_after_observation)
+                .unwrap();
+            // Consuming file errors must not consume the filesystem's history.
+            assert_eq!(
+                fs_error_record
+                    .check_and_update(&mut filesystem_observer)
+                    .unwrap_err()
+                    .error(),
+                expected_errno
+            );
+            fs_error_record
+                .check_and_update(&mut filesystem_observer)
+                .unwrap();
+        }
+    }
+}
+
+/// A flush with no BIO of its own still observes an old failed writeback
+/// before returning to its caller's error check.
+#[ktest]
+fn overlapping_flush_observes_writeback_error_before_wakeup() {
+    for (status, expected_errno) in [
+        (BioStatus::IoError, Errno::EIO),
+        (BioStatus::NoSpace, Errno::ENOSPC),
+        (BioStatus::NotSupported, Errno::EOPNOTSUPP),
+    ] {
+        let backend = MockPageCacheBackend::new(1);
+        backend.set_completion(IoKind::Write, IoCompletion::Deferred);
+        let page_cache = Arc::new(base::new_backend_page_cache(&backend, 1));
+        page_cache.write_bytes(0, &vec![0xc4; PAGE_SIZE]).unwrap();
+        let (page, _) = page_cache
+            .as_vmo()
+            .try_commit_page(0, VmoMapMode::SharedRead)
+            .unwrap();
+        let first = base::spawn_thread(page_cache.clone(), |page_cache| {
+            page_cache.flush_range(0..PAGE_SIZE)
+        });
+        backend.wait_for_deferred_bios(IoKind::Write, 1);
+        base::wait_until(
+            || backend.write_wait_count(0) > 0,
+            "timed out waiting for the first flush to wait on page 0 I/O",
+        );
+        let observer = page_cache.as_vmo().local_error_record().unwrap().sample();
+        let second = base::spawn_thread(
+            (page_cache.clone(), observer),
+            |(page_cache, mut observer)| {
+                page_cache.flush_range(0..PAGE_SIZE).unwrap();
+                page_cache
+                    .as_vmo()
+                    .local_error_record()
+                    .unwrap()
+                    .check_and_update(&mut observer)
+            },
+        );
+        // The first flush waits on its BIO, so a page waiter must be the second flush.
+        base::wait_until(
+            || page.wait_queue().wake_all() > 0,
+            "timed out waiting for the overlapping flush to wait on page 0 writeback",
+        );
+        assert!(!second.has_finished());
+
+        assert!(backend.complete_next_deferred_bio(IoKind::Write, status));
+        assert_eq!(first.join().unwrap_err().error(), expected_errno);
+        assert_eq!(second.join().unwrap_err().error(), expected_errno);
+        assert_eq!(backend.write_count(0), 1);
+    }
+}
+
+/// Rejection before BIO acceptance retains dirty contents and reports only
+/// the immediate submission error.
+#[ktest]
+fn rejected_writeback_does_not_record_completed_io_error() {
+    let backend = MockPageCacheBackend::new(1);
+    let page_cache = base::new_backend_page_cache(&backend, 1);
+    page_cache.write_bytes(0, &vec![0xd5; PAGE_SIZE]).unwrap();
+    let mut observer = page_cache.as_vmo().local_error_record().unwrap().sample();
+    backend.set_write_submit_failure(0, true);
+    assert_eq!(
+        page_cache.flush_range(0..PAGE_SIZE).unwrap_err().error(),
+        Errno::EBUSY
+    );
+    page_cache
+        .as_vmo()
+        .local_error_record()
+        .unwrap()
+        .check_and_update(&mut observer)
+        .unwrap();
+    let (page, _) = page_cache
+        .as_vmo()
+        .try_commit_page(0, VmoMapMode::SharedRead)
+        .unwrap();
+    assert!(page.state().is_dirty());
+    backend.set_write_submit_failure(0, false);
+    page_cache.flush_range(0..PAGE_SIZE).unwrap();
+    page_cache
+        .as_vmo()
+        .local_error_record()
+        .unwrap()
+        .check_and_update(&mut observer)
+        .unwrap();
 }
 
 /// Checks that a page whose write was not submitted is dirty, unlocked, and not being written back.
