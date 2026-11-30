@@ -30,6 +30,7 @@ use crate::{
         },
     },
     prelude::*,
+    vm::page_cache::ErrorRecord,
 };
 
 /// Holds one mount's overlay state: what construction settled and what every VFS entry reads.
@@ -84,6 +85,11 @@ impl FileSystem for OverlayFs {
             Some(upper) => upper.fs().sync(),
             None => Ok(()),
         }
+    }
+
+    fn error_record(&self) -> Option<&ErrorRecord> {
+        // Like synchronization, error reporting covers the entire upper filesystem.
+        self.layer_stack.upper_layer().ok()?.fs().error_record()
     }
 
     fn root_inode(&self) -> Arc<dyn Inode> {
