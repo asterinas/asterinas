@@ -30,7 +30,7 @@ use crate::{
     },
     security::lsm::hooks as lsm_hooks,
     time::clocks::RealTimeCoarseClock,
-    vm::page_cache::Vmo,
+    vm::page_cache::{ErrorRecord, Vmo},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -438,6 +438,13 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
     /// Returns the inode's page cache, if it has one.
     fn page_cache(&self) -> Option<Arc<Vmo>> {
         None
+    }
+
+    /// Returns the writeback error record to observe for this inode, if exposed.
+    ///
+    /// Once exposed, the record must remain the same for this inode's lifetime.
+    fn writeback_error_record(&self) -> Option<Arc<ErrorRecord>> {
+        self.page_cache()?.local_error_record()
     }
 
     /// Creates a child inode.
