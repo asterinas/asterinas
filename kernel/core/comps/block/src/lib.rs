@@ -160,17 +160,10 @@ pub fn lookup_by_name(name: &str) -> Option<Arc<BlockDevice>> {
     BLOCK_CLASS.get().unwrap().find_device(name)
 }
 
-/// Scans registered whole disks for their initial partitions.
-pub fn scan_partitions() {
-    let devices = collect_all();
-    for device in devices {
-        if !matches!(device.kind(), BlockDeviceKind::Disk(_)) {
-            continue;
-        }
-
-        if let Err(err) = partition::scan(&device) {
-            ostd::error!("cannot scan partitions of {}: {:?}", device.name(), err);
-        }
+/// Scans a newly registered whole disk and registers its partitions.
+pub fn scan_partitions(disk: &Arc<BlockDevice>) {
+    if let Err(err) = partition::scan(disk) {
+        ostd::error!("cannot scan partitions of {}: {:?}", disk.name(), err);
     }
 }
 
