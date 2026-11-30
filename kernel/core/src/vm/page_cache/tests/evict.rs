@@ -12,7 +12,6 @@ use ostd::{mm::VmIo, prelude::ktest};
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
 use crate::{
     prelude::*,
-    thread::kernel_thread::ThreadOptions,
     vm::page_cache::{CachePageExt, VmoMapMode},
 };
 
@@ -61,24 +60,16 @@ fn invalidation_keeps_redirty() {
     page_cache.write().write_bytes(0, &first_pattern).unwrap();
     let (page, _) = vmo.try_commit_page(0, VmoMapMode::SharedRead).unwrap();
 
-    let result = Arc::new(Mutex::new(None::<Result<()>>));
-    let invalidate_thread = {
-        let page_cache = page_cache.clone();
-        let result = result.clone();
-        ThreadOptions::new(move || {
-            *result.lock() = Some(page_cache.read().invalidate_range(0..PAGE_SIZE));
-        })
-        .spawn()
-    };
+    let invalidate_thread = base::spawn_thread(page_cache.clone(), |page_cache| {
+        page_cache.read().invalidate_range(0..PAGE_SIZE)
+    });
 
     backend.wait_for_deferred_bios(IoKind::Write, 1);
     // A mapped store bypasses the outer lock while invalidation waits for I/O.
     base::write_first_page_via_vmo(&vmo, &latest_pattern);
     assert!(page.state().is_dirty());
     assert!(backend.complete_next_deferred_bio(IoKind::Write, true));
-    invalidate_thread.join();
-
-    assert!(result.lock().take().unwrap().is_ok());
+    assert!(invalidate_thread.join().is_ok());
     {
         let locked_page = page.lock_guard();
         assert!(locked_page.state().is_dirty());
