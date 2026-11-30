@@ -12,7 +12,6 @@ use ostd::prelude::ktest;
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
 use crate::{
     prelude::*,
-    thread::kernel_thread::ThreadOptions,
     vm::page_cache::{VmoCommitError, VmoMapMode},
 };
 
@@ -33,51 +32,31 @@ fn shares_cold_read() {
         Err(VmoCommitError::NeedIo { index: 0 })
     ));
 
-    let first_commit_finished = Arc::new(Mutex::new(false));
-    let second_commit_finished = Arc::new(Mutex::new(false));
-
     // Start one blocking commit to issue the backend read. Other faulting
     // callers for the same page should observe the in-progress initialization.
-    let first_thread = {
-        let vmo = vmo.clone();
-        let first_commit_finished = first_commit_finished.clone();
-        ThreadOptions::new(move || {
-            vmo.commit_on(0, VmoMapMode::SharedRead).unwrap();
-            *first_commit_finished.lock() = true;
-        })
-        .spawn()
-    };
+    let first_thread =
+        base::spawn_thread(vmo.clone(), |vmo| vmo.commit_on(0, VmoMapMode::SharedRead));
 
     backend.wait_for_deferred_bios(IoKind::Read, 1);
-    match vmo.try_commit_page(0, VmoMapMode::SharedRead) {
-        Err(VmoCommitError::NeedIo { index: 0 }) => {}
-        other => panic!("unexpected commit state: {other:?}"),
-    }
+    assert!(matches!(
+        vmo.try_commit_page(0, VmoMapMode::SharedRead),
+        Err(VmoCommitError::NeedIo { index: 0 })
+    ));
 
     // A second blocking commit should join the same initialization instead of
     // submitting a duplicate read BIO for the same page.
-    let second_thread = {
-        let vmo = vmo.clone();
-        let second_commit_finished = second_commit_finished.clone();
-        ThreadOptions::new(move || {
-            vmo.commit_on(0, VmoMapMode::SharedRead).unwrap();
-            *second_commit_finished.lock() = true;
-        })
-        .spawn()
-    };
+    let second_thread =
+        base::spawn_thread(vmo.clone(), |vmo| vmo.commit_on(0, VmoMapMode::SharedRead));
 
     assert_eq!(backend.read_count(0), 1);
-    assert!(!*first_commit_finished.lock());
-    assert!(!*second_commit_finished.lock());
+    assert!(!first_thread.has_finished());
+    assert!(!second_thread.has_finished());
 
     // Release the single deferred read and check that both waiters complete
     // and observe the initialized page contents.
     assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
-    first_thread.join();
-    second_thread.join();
-
-    assert!(*first_commit_finished.lock());
-    assert!(*second_commit_finished.lock());
+    assert!(first_thread.join().is_ok());
+    assert!(second_thread.join().is_ok());
     assert_eq!(backend.read_count(0), 1);
 
     let mut read_buffer = vec![0; PAGE_SIZE];
@@ -95,39 +74,17 @@ fn returns_read_errors() {
 
     let page_cache = base::new_backend_page_cache(&backend, 1);
     let vmo = page_cache.as_vmo().clone();
-    let first_error = Arc::new(Mutex::new(None::<Errno>));
-    let second_error = Arc::new(Mutex::new(None::<Errno>));
 
     // Start one commit that blocks on the backend read. A second commit for
     // the same page then goes through `ensure_init()` and should also return
     // promptly once initialization fails.
-    let first_thread = {
-        let vmo = vmo.clone();
-        let first_error = first_error.clone();
-        ThreadOptions::new(move || {
-            *first_error.lock() = Some(
-                vmo.commit_on(0, VmoMapMode::SharedRead)
-                    .unwrap_err()
-                    .error(),
-            );
-        })
-        .spawn()
-    };
+    let first_thread =
+        base::spawn_thread(vmo.clone(), |vmo| vmo.commit_on(0, VmoMapMode::SharedRead));
 
     backend.wait_for_deferred_bios(IoKind::Read, 1);
 
-    let second_thread = {
-        let vmo = vmo.clone();
-        let second_error = second_error.clone();
-        ThreadOptions::new(move || {
-            *second_error.lock() = Some(
-                vmo.commit_on(0, VmoMapMode::SharedRead)
-                    .unwrap_err()
-                    .error(),
-            );
-        })
-        .spawn()
-    };
+    let second_thread =
+        base::spawn_thread(vmo.clone(), |vmo| vmo.commit_on(0, VmoMapMode::SharedRead));
 
     // Fail the first backend read, then fail the retry as well. This checks
     // that both callers get `EIO` back rather than spinning forever.
@@ -135,10 +92,7 @@ fn returns_read_errors() {
     backend.wait_for_deferred_bios(IoKind::Read, 1);
     assert!(backend.complete_next_deferred_bio(IoKind::Read, false));
 
-    first_thread.join();
-    second_thread.join();
-
-    assert_eq!(&*first_error.lock(), &Some(Errno::EIO));
-    assert_eq!(&*second_error.lock(), &Some(Errno::EIO));
+    assert_eq!(first_thread.join().unwrap_err().error(), Errno::EIO);
+    assert_eq!(second_thread.join().unwrap_err().error(), Errno::EIO);
     assert_eq!(backend.read_count(0), 2);
 }
