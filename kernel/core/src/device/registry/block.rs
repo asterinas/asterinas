@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use aster_block::{BLOCK_SIZE, BlockDevice, BlockDeviceKind, SECTOR_SIZE, bio::BioStatus};
+use aster_block::{
+    BLOCK_SIZE, BlockClass, BlockDevice, BlockDeviceKind, SECTOR_SIZE, bio::BioStatus,
+};
+use aster_device::class::ClassObserver;
 use device_id::DeviceId;
 use ostd::mm::VmIo;
 
@@ -16,28 +19,62 @@ use crate::{
     },
     prelude::*,
     process::signal::{PollHandle, Pollable},
-    thread::kernel_thread::ThreadOptions,
+    thread::{
+        kernel_thread::ThreadOptions,
+        work_queue::{self, WorkPriority},
+    },
     util::{ReadWithLen, ioctl::RawIoctl},
 };
 
 pub(super) fn init_in_first_kthread() {
-    for device in aster_block::collect_all() {
+    let observer = Arc::new(BlockObserver {
+        boot_disks: Mutex::new(Some(Vec::new())),
+    });
+    aster_block::BLOCK_CLASS
+        .get()
+        .unwrap()
+        .register_observer(observer.clone())
+        .unwrap();
+
+    // Scan boot disks synchronously so later initialization can look up their
+    // partitions without waiting for the workqueue.
+    let boot_disks = observer.boot_disks.lock().take().unwrap();
+    for disk in boot_disks {
+        aster_block::scan_partitions(&disk);
+    }
+}
+
+struct BlockObserver {
+    boot_disks: Mutex<Option<Vec<Arc<BlockDevice>>>>,
+}
+
+impl ClassObserver<BlockClass> for BlockObserver {
+    fn on_device_added(&self, device: &Arc<BlockDevice>) {
         if !matches!(device.kind(), BlockDeviceKind::Disk(_)) {
-            continue;
+            return;
         }
 
+        let request_device = device.clone();
         let task_fn = move || {
-            let BlockDeviceKind::Disk(disk) = device.kind() else {
+            let BlockDeviceKind::Disk(disk) = request_device.kind() else {
                 unreachable!("request threads are only created for whole disks");
             };
             while disk.handle_requests().is_some() {}
         };
         ThreadOptions::new(task_fn).spawn();
-    }
 
-    // Partition scanning performs synchronous block I/O, so the request
-    // handling threads above must be available first.
-    aster_block::scan_partitions();
+        if let Some(disks) = self.boot_disks.lock().as_mut() {
+            disks.push(device.clone());
+        } else {
+            let device = device.clone();
+            // `on_device_added()` runs with the block class membership lock held.
+            // Defer the scan because registering each partition takes the same lock.
+            work_queue::submit_work_func(
+                move || aster_block::scan_partitions(&device),
+                WorkPriority::Normal,
+            );
+        }
+    }
 }
 
 mod ioctl_defs {
