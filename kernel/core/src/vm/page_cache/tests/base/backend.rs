@@ -21,7 +21,7 @@ use ostd::mm::VmIo;
 
 use crate::{
     prelude::*,
-    vm::page_cache::{BlockAsPageCacheBackend, PageCacheBackend, PageRun},
+    vm::page_cache::{BlockAsPageCacheBackend, ErrorRecord, PageCacheBackend, PageRun},
 };
 
 /// A mock backend that lets tests observe and manually drive page-cache I/O.
@@ -32,6 +32,8 @@ use crate::{
 pub(in tests) struct MockPageCacheBackend {
     state: Arc<SpinLock<MockBackendState>>,
     num_pages: usize,
+    local_error_record: Arc<ErrorRecord>,
+    fs_error_record: Arc<ErrorRecord>,
 }
 
 impl MockPageCacheBackend {
@@ -40,6 +42,8 @@ impl MockPageCacheBackend {
         Arc::new(Self {
             state: Arc::new(SpinLock::new(MockBackendState::new(num_pages))),
             num_pages,
+            local_error_record: Arc::new(ErrorRecord::default()),
+            fs_error_record: Arc::new(ErrorRecord::default()),
         })
     }
 
@@ -68,6 +72,11 @@ impl MockPageCacheBackend {
         self.state.lock().contiguous_writes = matches!(submission, WriteSubmission::Contiguous);
     }
 
+    /// Sets the device limit for tests that exercise multi-page BIOs.
+    pub(in tests) fn set_max_nr_segments_per_bio(&self, count: usize) {
+        self.state.lock().max_nr_segments_per_bio = count;
+    }
+
     /// Waits until the backend has queued `expected_count` deferred BIOs.
     ///
     /// Tests use this to freeze the backend at the "BIO submitted but not yet
@@ -82,24 +91,24 @@ impl MockPageCacheBackend {
     }
 
     /// Completes the next deferred BIO of `kind`.
-    pub(in tests) fn complete_next_deferred_bio(&self, kind: IoKind, success: bool) -> bool {
+    pub(in tests) fn complete_next_deferred_bio(&self, kind: IoKind, status: BioStatus) -> bool {
         let deferred_bio = self.state.lock().deferred_bios_mut(kind).pop_front();
         let Some(deferred_bio) = deferred_bio else {
             return false;
         };
 
-        self.complete_bio(kind, deferred_bio.page_idx, deferred_bio.bio, success);
+        self.complete_bio(kind, deferred_bio.page_idx, deferred_bio.bio, status);
         true
     }
 
     /// Completes the newest BIO first to control overlapping flush order.
-    pub(in tests) fn complete_last_deferred_bio(&self, kind: IoKind, success: bool) -> bool {
+    pub(in tests) fn complete_last_deferred_bio(&self, kind: IoKind, status: BioStatus) -> bool {
         let deferred_bio = self.state.lock().deferred_bios_mut(kind).pop_back();
         let Some(deferred_bio) = deferred_bio else {
             return false;
         };
 
-        self.complete_bio(kind, deferred_bio.page_idx, deferred_bio.bio, success);
+        self.complete_bio(kind, deferred_bio.page_idx, deferred_bio.bio, status);
         true
     }
 
@@ -147,6 +156,14 @@ pub(in tests) enum WriteSubmission {
 }
 
 impl BlockAsPageCacheBackend for MockPageCacheBackend {
+    fn local_error_record(&self) -> Option<&Arc<ErrorRecord>> {
+        Some(&self.local_error_record)
+    }
+
+    fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        &self.fs_error_record
+    }
+
     fn submit_read_bio(
         &self,
         page_idx: usize,
@@ -177,7 +194,7 @@ impl BlockAsPageCacheBackend for MockPageCacheBackend {
         if self.state.lock().contiguous_writes {
             let start_bid = aster_block::id::Bid::new(pages.start_idx() as u64);
             let len = pages.len();
-            return pages.submit_contiguous_write_pages(self, start_bid, len, io_batch);
+            return pages.submit_contiguous_write_pages(self, start_bid, len, self, io_batch);
         }
 
         for (idx, locked_page) in pages.into_indexed() {
@@ -209,13 +226,13 @@ impl BlockDevice for MockPageCacheBackend {
         };
 
         debug_assert_eq!(completion, IoCompletion::Immediate);
-        self.complete_bio(kind, page_idx, bio, true);
+        self.complete_bio(kind, page_idx, bio, BioStatus::Complete);
         Ok(())
     }
 
     fn metadata(&self) -> BlockDeviceMeta {
         BlockDeviceMeta {
-            max_nr_segments_per_bio: 1,
+            max_nr_segments_per_bio: self.state.lock().max_nr_segments_per_bio,
             nr_sectors: self.num_pages * (PAGE_SIZE / SECTOR_SIZE),
         }
     }
@@ -265,11 +282,11 @@ impl MockPageCacheBackend {
         Ok(())
     }
 
-    fn complete_bio(&self, kind: IoKind, page_idx: usize, bio: SubmittedBio, success: bool) {
-        let status = {
+    fn complete_bio(&self, kind: IoKind, page_idx: usize, bio: SubmittedBio, status: BioStatus) {
+        if status == BioStatus::Complete {
             let mut state = self.state.lock();
-            if success {
-                let segment = &bio.segments()[0];
+            for (offset, segment) in bio.segments().iter().enumerate() {
+                let page_idx = page_idx + offset;
                 match kind {
                     IoKind::Read => segment
                         .dma_slice()
@@ -284,11 +301,8 @@ impl MockPageCacheBackend {
                         state.persisted_pages[page_idx] = persisted_page;
                     }
                 }
-                BioStatus::Complete
-            } else {
-                BioStatus::IoError
             }
-        };
+        }
 
         bio.complete(status);
     }
@@ -301,6 +315,7 @@ struct MockBackendState {
     write_counts: Vec<usize>,
     write_wait_counts: Vec<usize>,
     contiguous_writes: bool,
+    max_nr_segments_per_bio: usize,
     read_submit_failures: BTreeSet<usize>,
     write_submit_failures: BTreeSet<usize>,
     read_completion: IoCompletion,
@@ -317,6 +332,7 @@ impl MockBackendState {
             write_counts: vec![0; num_pages],
             write_wait_counts: vec![0; num_pages],
             contiguous_writes: false,
+            max_nr_segments_per_bio: 1,
             read_submit_failures: BTreeSet::new(),
             write_submit_failures: BTreeSet::new(),
             read_completion: IoCompletion::Immediate,

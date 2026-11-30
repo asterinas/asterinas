@@ -6,6 +6,7 @@
 
 use alloc::vec;
 
+use aster_block::bio::BioStatus;
 use ostd::{mm::VmIo, prelude::ktest};
 
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
@@ -44,7 +45,7 @@ fn truncate_after_commit() {
 
     // Let the blocked commit finish, then verify the truncated page is no
     // longer accessible through subsequent VMO operations.
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::Complete));
     assert!(commit_thread.join().is_ok());
     assert!(resize_thread.join().is_ok());
     assert_eq!(

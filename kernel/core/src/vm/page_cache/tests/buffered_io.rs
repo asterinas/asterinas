@@ -6,6 +6,7 @@
 
 use alloc::vec;
 
+use aster_block::bio::BioStatus;
 use ostd::{mm::VmIo, prelude::ktest};
 
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
@@ -61,7 +62,7 @@ fn read_before_overwrite() {
 
     // Finish the backend read. The serialized reader observes the persisted old
     // bytes, and the later writer's overwrite becomes visible afterwards.
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::Complete));
     assert_eq!(read_thread.join(), old_pattern);
     assert!(write_thread.join().is_ok());
     assert_eq!(backend.read_count(0), 1);
@@ -95,7 +96,7 @@ fn shares_cold_read() {
 
     backend.wait_for_deferred_bios(IoKind::Read, 1);
     assert_eq!(backend.read_count(0), 1);
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::Complete));
 
     assert_eq!(first_reader.join(), persisted_pattern);
     assert_eq!(second_reader.join(), persisted_pattern);

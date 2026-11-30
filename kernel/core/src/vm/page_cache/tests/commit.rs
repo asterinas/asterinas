@@ -7,6 +7,7 @@
 
 use alloc::vec;
 
+use aster_block::bio::BioStatus;
 use ostd::prelude::ktest;
 
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
@@ -54,7 +55,7 @@ fn shares_cold_read() {
 
     // Release the single deferred read and check that both waiters complete
     // and observe the initialized page contents.
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::Complete));
     assert!(first_thread.join().is_ok());
     assert!(second_thread.join().is_ok());
     assert_eq!(backend.read_count(0), 1);
@@ -88,9 +89,9 @@ fn returns_read_errors() {
 
     // Fail the first backend read, then fail the retry as well. This checks
     // that both callers get `EIO` back rather than spinning forever.
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, false));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::IoError));
     backend.wait_for_deferred_bios(IoKind::Read, 1);
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, false));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::IoError));
 
     assert_eq!(first_thread.join().unwrap_err().error(), Errno::EIO);
     assert_eq!(second_thread.join().unwrap_err().error(), Errno::EIO);
