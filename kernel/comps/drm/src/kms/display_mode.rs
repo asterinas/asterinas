@@ -103,6 +103,23 @@ impl DrmDisplayMode {
     pub fn vdisplay(&self) -> u32 {
         self.vertical.active
     }
+
+    /// Compares display modes, names and origin flags do not affect modesetting.
+    /// Pixel clocks are compared as integer picosecond periods.
+    pub(crate) fn is_equivalent(&self, other: &Self) -> bool {
+        let clocks_equal = if self.pixel_clock_khz != 0 && other.pixel_clock_khz != 0 {
+            1_000_000_000 / self.pixel_clock_khz == 1_000_000_000 / other.pixel_clock_khz
+        } else {
+            self.pixel_clock_khz == other.pixel_clock_khz
+        };
+
+        clocks_equal
+            && self.horizontal == other.horizontal
+            && self.vertical == other.vertical
+            && self.hskew == other.hskew
+            && self.vscan == other.vscan
+            && self.flags == other.flags
+    }
 }
 
 impl TryFrom<&DrmPropertyBlob> for DrmDisplayMode {

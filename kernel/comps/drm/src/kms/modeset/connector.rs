@@ -22,4 +22,8 @@ impl DrmConnectorState {
     pub(crate) fn encoder(&self) -> &Weak<DrmEncoder> {
         &self.encoder
     }
+
+    pub(crate) fn set_encoder(&mut self, encoder: Weak<DrmEncoder>) {
+        self.encoder = encoder
+    }
 }
