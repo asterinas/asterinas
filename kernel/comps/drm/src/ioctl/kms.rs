@@ -15,7 +15,12 @@ use crate::{
     ioctl::ioctl_defs,
     kms::{
         display_mode::{DrmDisplayMode, DrmModeInfo},
-        modeset::{connector::DrmConnectorState, crtc::DrmCrtcState, plane::DrmPlaneState},
+        modeset::{
+            atomic::{DrmAtomicRequest, DrmAtomicState},
+            connector::DrmConnectorState,
+            crtc::DrmCrtcState,
+            plane::DrmPlaneState,
+        },
         objects::{
             DrmKmsObjectType, KmsObjectId, KmsObjectIndex,
             connector::DrmConnector,
@@ -64,13 +69,10 @@ impl DrmFile {
                 DrmClientCaps::UNIVERSAL_PLANES,
                 parse_boolean_capability(args.value)?,
             ),
-            DrmSetCapability::Atomic => {
-                // TODO: Support atomic modesetting.
-                return Err(errno!(
-                    EOPNOTSUPP,
-                    "the DRM device lacks atomic modesetting"
-                ));
-            }
+            DrmSetCapability::Atomic => self.set_client_caps(
+                DrmClientCaps::ATOMIC | DrmClientCaps::UNIVERSAL_PLANES,
+                parse_boolean_capability(args.value)?,
+            ),
             DrmSetCapability::AspectRatio => self.set_client_caps(
                 DrmClientCaps::ASPECT_RATIO,
                 parse_boolean_capability(args.value)?,
@@ -1042,6 +1044,126 @@ impl DrmFile {
         Ok(0)
     }
 
+    pub(super) fn drm_mode_atomic(&self, cmd: ioctl_defs::ModeAtomic) -> Result<i32> {
+        if !self.has_client_caps(DrmClientCaps::ATOMIC) {
+            return Err(errno!(
+                EINVAL,
+                "the atomic DRM client capability is not enabled"
+            ));
+        }
+
+        bitflags::bitflags! {
+            /// Flags accepted by `DRM_IOCTL_MODE_ATOMIC`.
+            ///
+            /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm_mode.h#L1098-L1150>.
+            #[derive(Clone, Copy, Debug)]
+            pub(crate) struct DrmModeAtomicFlags: u32 {
+                const PAGE_FLIP_EVENT = 0x0001;
+                const PAGE_FLIP_ASYNC = 0x0002;
+                const TEST_ONLY      = 0x0100;
+                const NONBLOCK       = 0x0200;
+                const ALLOW_MODESET  = 0x0400;
+            }
+        }
+
+        let args: DrmModeAtomic = cmd.read()?;
+
+        let kms_ops = self.device().as_kms_ops().unwrap();
+        let atomic_ops = kms_ops.as_atomic_ops().unwrap();
+        let kms = kms_ops.kms();
+
+        let flags = DrmModeAtomicFlags::from_bits(args.flags)
+            .ok_or_else(|| errno!(EINVAL, "the atomic request has unknown flags"))?;
+
+        if flags.contains(DrmModeAtomicFlags::TEST_ONLY | DrmModeAtomicFlags::PAGE_FLIP_EVENT) {
+            return Err(errno!(
+                EINVAL,
+                "a test-only atomic commit cannot request a page flip event"
+            ));
+        }
+        if args.reserved != 0 {
+            return Err(errno!(EINVAL, "the atomic reserved field must be zero"));
+        }
+        if flags.contains(DrmModeAtomicFlags::NONBLOCK) {
+            // TODO: Run the commit tail asynchronously for nonblocking commits.
+            return Err(errno!(
+                EOPNOTSUPP,
+                "nonblocking atomic commits are not supported"
+            ));
+        }
+        if flags
+            .intersects(DrmModeAtomicFlags::PAGE_FLIP_EVENT | DrmModeAtomicFlags::PAGE_FLIP_ASYNC)
+        {
+            // TODO: Reserve page flip events before committing
+            // and deliver them when the flip completes.
+            return Err(errno!(
+                EOPNOTSUPP,
+                "atomic page flip events are not supported"
+            ));
+        }
+
+        let mut atomic_requests = Vec::new();
+        cmd.with_data_ptr(|args_ptr| {
+            let object_ids = copy_array_from_user::<u32>(
+                args_ptr.vm(),
+                args.objs_ptr as usize,
+                args.count_objs as usize,
+            )?;
+            let object_prop_counts = copy_array_from_user::<u32>(
+                args_ptr.vm(),
+                args.count_props_ptr as usize,
+                args.count_objs as usize,
+            )?;
+
+            let mut prop_index = 0u32;
+            for (object_id, prop_count) in object_ids.iter().zip(object_prop_counts) {
+                let prop_id_ptr = (args.props_ptr as usize)
+                    .checked_add((prop_index as usize) * size_of::<u32>())
+                    .ok_or(Errno::EOVERFLOW)?;
+                let prop_ids =
+                    copy_array_from_user::<u32>(args_ptr.vm(), prop_id_ptr, prop_count as usize)?;
+
+                let prop_value_ptr = (args.prop_values_ptr as usize)
+                    .checked_add((prop_index as usize) * size_of::<u64>())
+                    .ok_or(Errno::EOVERFLOW)?;
+                let prop_values = copy_array_from_user::<u64>(
+                    args_ptr.vm(),
+                    prop_value_ptr,
+                    prop_count as usize,
+                )?;
+
+                let object_props = prop_ids.into_iter().zip(prop_values).collect::<Vec<_>>();
+                atomic_requests.push(DrmAtomicRequest::new(*object_id, object_props));
+
+                prop_index = prop_index.checked_add(prop_count).ok_or(Errno::EOVERFLOW)?;
+            }
+
+            Ok(())
+        })?;
+
+        // Holds the modeset lock from state construction through the commit tail
+        // so concurrent updates cannot change the state being validated or applied.
+        let mut modeset_state = kms.modeset_state().lock();
+        let object_store = kms.object_store();
+        let mut atomic_state =
+            DrmAtomicState::build_from_requests(&modeset_state, object_store, &atomic_requests)?;
+
+        atomic_ops.atomic_check(&modeset_state, object_store, &mut atomic_state)?;
+
+        if atomic_state.needs_modeset() && !flags.contains(DrmModeAtomicFlags::ALLOW_MODESET) {
+            return Err(errno!(EINVAL, "the update requires ALLOW_MODESET"));
+        }
+
+        if flags.contains(DrmModeAtomicFlags::TEST_ONLY) {
+            return Ok(0);
+        }
+
+        atomic_ops.atomic_commit(&mut modeset_state, object_store, &atomic_state)?;
+        atomic_ops.atomic_commit_tail(&modeset_state, object_store);
+
+        Ok(0)
+    }
+
     pub(super) fn drm_mode_create_prop_blob(
         &self,
         cmd: ioctl_defs::ModeCreatePropBlob,
@@ -1412,6 +1534,22 @@ pub(super) struct DrmModeObjectGetProps {
     count_props: u32,
     obj_id: KmsObjectId,
     obj_type: u32,
+}
+
+/// `struct drm_mode_atomic` in Linux.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm_mode.h#L1152-L1161>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct DrmModeAtomic {
+    flags: u32,
+    count_objs: u32,
+    objs_ptr: u64,
+    count_props_ptr: u64,
+    props_ptr: u64,
+    prop_values_ptr: u64,
+    reserved: u64,
+    user_data: u64,
 }
 
 /// `struct drm_mode_create_blob` in Linux.
