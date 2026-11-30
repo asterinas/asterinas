@@ -182,6 +182,16 @@ impl VmMapping {
         self.file.as_ref().map(|file| file.path().inode())
     }
 
+    /// Returns the original file description that backs the mapping, if any.
+    pub(crate) fn file(&self) -> Option<&Arc<dyn FileLike>> {
+        self.file.as_ref()
+    }
+
+    /// Returns whether this mapping is shared.
+    pub(crate) fn is_shared(&self) -> bool {
+        self.map_mode.is_shared()
+    }
+
     /// Returns a reference to the VMO if this mapping is VMO-backed.
     pub(super) fn vmo(&self) -> Option<&MappedVmo> {
         match &self.mapped_mem {
