@@ -231,7 +231,10 @@ impl KmsStaticObjects {
             .find_map(|(standard, id)| (*id == prop_id).then_some(*standard))
     }
 
-    fn lookup_standard_property(&self, standard: DrmStandardProperty) -> Option<&Arc<DrmProperty>> {
+    pub(crate) fn lookup_standard_property(
+        &self,
+        standard: DrmStandardProperty,
+    ) -> Option<&Arc<DrmProperty>> {
         self.standard_property_ids
             .get(&standard)
             .and_then(|id| self.properties.get(id))

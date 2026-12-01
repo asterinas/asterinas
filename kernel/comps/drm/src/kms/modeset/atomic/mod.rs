@@ -17,7 +17,7 @@ use crate::{
             KmsModesetState, connector::DrmConnectorState, crtc::DrmCrtcState, plane::DrmPlaneState,
         },
         objects::{
-            KmsObjectIndex, KmsObjectStore,
+            KmsObjectId, KmsObjectIndex, KmsObjectStore, KmsStaticObjects,
             crtc::DrmCrtc,
             plane::DrmPlaneType,
             property::{DrmStandardProperty, KmsObjectPropValue, blob::DrmPropertyBlob},
@@ -25,6 +25,9 @@ use crate::{
     },
     utils::{DrmCrtcRect, DrmRect, DrmSize, DrmU16F16},
 };
+
+mod refresh_dirty_fb;
+pub mod set_crtc;
 
 /// Driver callbacks for atomic KMS updates.
 pub trait DrmAtomicOps: DrmDevice + DrmKmsOps {
@@ -846,6 +849,24 @@ impl DrmAtomicRequest {
             object_id,
             object_props,
         }
+    }
+
+    fn from_standard_properties(
+        static_objects: &KmsStaticObjects,
+        object_id: KmsObjectId,
+        properties: &[(DrmStandardProperty, KmsObjectPropValue)],
+    ) -> Result<Self> {
+        let mut object_props = Vec::with_capacity(properties.len());
+        for &(standard, value) in properties {
+            let id = static_objects
+                .lookup_standard_property(standard)
+                .ok_or(Errno::ENOENT)?
+                .id();
+
+            object_props.push((id, value));
+        }
+
+        Ok(Self::new(object_id, object_props))
     }
 }
 
