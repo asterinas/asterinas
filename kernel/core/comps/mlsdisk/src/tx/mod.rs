@@ -16,7 +16,7 @@ use core::{
 
 pub(crate) use self::current::CurrentTx;
 use crate::{
-    os::{CurrentThread, HashMap, Mutex, RwLock, Tid},
+    os::{CurrentThread, HashMap, Mutex, RwLock, RwMutex, Tid},
     prelude::*,
 };
 
@@ -25,8 +25,8 @@ use crate::{
 pub(crate) struct TxProvider {
     id: u64,
     initializer_map: RwLock<HashMap<TypeId, Box<dyn Any + Send + Sync>>>,
-    precommit_handlers: RwLock<Vec<Box<dyn Fn(CurrentTx<'_>) -> Result<()> + Send + Sync>>>,
-    commit_handlers: RwLock<Vec<Box<dyn Fn(CurrentTx<'_>) + Send + Sync>>>,
+    precommit_handlers: RwMutex<Vec<Box<dyn Fn(CurrentTx<'_>) -> Result<()> + Send + Sync>>>,
+    commit_handlers: RwMutex<Vec<Box<dyn Fn(CurrentTx<'_>) + Send + Sync>>>,
     abort_handlers: RwLock<Vec<Box<dyn Fn(CurrentTx<'_>) + Send + Sync>>>,
     weak_self: Weak<Self>,
     tx_table: Mutex<HashMap<Tid, Tx>>,
@@ -39,8 +39,8 @@ impl TxProvider {
         Arc::new_cyclic(|weak_self| Self {
             id: NEXT_ID.fetch_add(1, Ordering::Release),
             initializer_map: RwLock::new(HashMap::new()),
-            precommit_handlers: RwLock::new(Vec::new()),
-            commit_handlers: RwLock::new(Vec::new()),
+            precommit_handlers: RwMutex::new(Vec::new()),
+            commit_handlers: RwMutex::new(Vec::new()),
             abort_handlers: RwLock::new(Vec::new()),
             weak_self: weak_self.clone(),
             tx_table: Mutex::new(HashMap::new()),

@@ -341,11 +341,16 @@ impl<D: BlockSet> RawLogStore<D> {
 
 impl<D> Debug for RawLogStore<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.state.lock();
+        // Logging may format this value in atomic mode, so never wait for the lock.
+        let state = self.state.try_lock();
+        let persistent_log_table = state.as_ref().map(|state| &state.persistent.log_table);
+        let next_free_log_id = state.as_ref().map(|state| state.next_free_log_id);
+        let write_set = state.as_ref().map(|state| &state.write_set);
+
         f.debug_struct("RawLogStore")
-            .field("persistent_log_table", &state.persistent.log_table)
-            .field("next_free_log_id", &state.next_free_log_id)
-            .field("write_set", &state.write_set)
+            .field("persistent_log_table", &persistent_log_table)
+            .field("next_free_log_id", &next_free_log_id)
+            .field("write_set", &write_set)
             .field("chunk_alloc", &self.chunk_alloc)
             .finish()
     }

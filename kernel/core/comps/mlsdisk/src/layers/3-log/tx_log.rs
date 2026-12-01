@@ -714,10 +714,14 @@ impl<D: BlockSet + 'static> TxLogStore<D> {
 
 impl<D: BlockSet + 'static> Debug for TxLogStore<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.state.lock();
+        // Logging may format this value in atomic mode, so never wait for the lock.
+        let state = self.state.try_lock();
+        let persistent_log_table = state.as_ref().map(|state| &state.persistent.log_table);
+        let persistent_bucket_table = state.as_ref().map(|state| &state.persistent.bucket_table);
+
         f.debug_struct("TxLogStore")
-            .field("persistent_log_table", &state.persistent.log_table)
-            .field("persistent_bucket_table", &state.persistent.bucket_table)
+            .field("persistent_log_table", &persistent_log_table)
+            .field("persistent_bucket_table", &persistent_bucket_table)
             .field("raw_log_store", &self.raw_log_store)
             .field("root_key", &self.root_key)
             .finish()

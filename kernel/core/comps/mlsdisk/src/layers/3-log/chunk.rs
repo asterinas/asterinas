@@ -218,10 +218,14 @@ impl ChunkAlloc {
 
 impl Debug for ChunkAlloc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.state.lock();
+        // Logging may format this value in atomic mode, so never wait for the lock.
+        let state = self.state.try_lock();
+        let free_count = state.as_ref().map(|state| state.free_count);
+        let next_free = state.as_ref().map(|state| state.next_free);
+
         f.debug_struct("ChunkAlloc")
-            .field("bitmap_free_count", &state.free_count)
-            .field("bitmap_next_free", &state.next_free)
+            .field("bitmap_free_count", &free_count)
+            .field("bitmap_next_free", &next_free)
             .finish()
     }
 }
