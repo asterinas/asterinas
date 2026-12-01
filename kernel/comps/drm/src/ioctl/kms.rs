@@ -15,17 +15,10 @@ use crate::{
     ioctl::ioctl_defs,
     kms::{
         display_mode::{DrmDisplayMode, DrmModeInfo},
-        modeset::{
-            atomic::{DrmAtomicRequest, DrmAtomicState},
-            connector::DrmConnectorState,
-            crtc::DrmCrtcState,
-            plane::DrmPlaneState,
-        },
+        modeset::atomic::{DrmAtomicRequest, DrmAtomicState, set_crtc::KmsSetCrtcConfig},
         objects::{
             DrmKmsObjectType, KmsObjectId, KmsObjectIndex,
-            connector::DrmConnector,
             crtc::vblank::{DrmVblankRequest, DrmVblankResponse, MAX_PASSED_DISTANCE},
-            encoder::DrmEncoder,
             framebuffer::{DrmFramebuffer, DrmFramebufferFlags},
             plane::DrmPlaneType,
             property::{
@@ -35,7 +28,7 @@ use crate::{
         },
         pixel_format::DrmPixelFormat,
     },
-    utils::{DrmCrtcRect, DrmRect, DrmSize, DrmSourceRect, DrmU16F16},
+    utils::DrmSize,
 };
 
 impl DrmFile {
@@ -378,188 +371,58 @@ impl DrmFile {
         let crtc = static_objects
             .lookup_crtc_by_id(args.crtc_id)
             .ok_or(Errno::ENOENT)?;
-        let primary_plane = crtc.primary_plane().upgrade().ok_or(Errno::ENOENT)?;
 
-        // Hold this lock for the rest of the ioctl to serialize state-dependent
-        // validation, driver configuration, and state updates with other modesets.
+        // Hold the modeset lock through `kms_ops.set_crtc()`.
         let mut modeset_state = kms.modeset_state().lock();
-        let framebuffer = if display_mode.is_none() {
-            None
-        } else if args.fb_id == u32::MAX {
-            // SETCRTC uses -1 to request the primary plane's currently bound framebuffer.
-            let Some(framebuffer) = modeset_state
-                .plane_state(primary_plane.index())
-                .framebuffer()
-                .cloned()
-            else {
-                return Err(errno!(
-                    EINVAL,
-                    "the CRTC has no current framebuffer to reuse"
-                ));
-            };
-            Some(framebuffer)
-        } else {
-            Some(
+        let set_crtc_config = if display_mode.is_some() {
+            let framebuffer = if args.fb_id == u32::MAX {
+                // SETCRTC uses -1 to request the primary plane's currently bound framebuffer.
+                let primary_plane = crtc.primary_plane().upgrade().ok_or(Errno::ENOENT)?;
+                modeset_state
+                    .plane_state(primary_plane.index())
+                    .framebuffer()
+                    .cloned()
+                    .ok_or_else(|| errno!(EINVAL, "the CRTC has no current framebuffer to reuse"))?
+            } else {
                 dynamic_objects
                     .lock()
                     .lookup_framebuffer(args.fb_id)
-                    .ok_or(Errno::ENOENT)?,
-            )
-        };
+                    .ok_or(Errno::ENOENT)?
+            };
 
-        let source_rect = if let Some(mode) = display_mode {
-            DrmSourceRect::new(
-                DrmU16F16::try_from_pixels(args.x)?,
-                DrmU16F16::try_from_pixels(args.y)?,
-                DrmU16F16::try_from_pixels(mode.hdisplay())?,
-                DrmU16F16::try_from_pixels(mode.vdisplay())?,
-            )
-        } else {
-            DrmSourceRect::default()
-        };
-        let mut matched_connector_encoders: Vec<(&Arc<DrmConnector>, &Arc<DrmEncoder>)> =
-            Vec::with_capacity(connector_ids.len());
-
-        if display_mode.is_some() {
-            // Validate the scanout format and bounds before changing the driver configuration.
-            let framebuffer = framebuffer
-                .as_ref()
-                .expect("an enabled CRTC has a framebuffer");
-            if !primary_plane
-                .pixel_formats()
-                .contains(&framebuffer.pixel_format())
-            {
-                return Err(errno!(
-                    EINVAL,
-                    "the DRM framebuffer format is unsupported by the primary plane"
-                ));
-            }
-
-            let framebuffer_size = framebuffer.size();
-            if !source_rect.is_within_pixel_rect(DrmRect::new(
-                0,
-                0,
-                framebuffer_size.width(),
-                framebuffer_size.height(),
-            )) {
-                return Err(errno!(
-                    EINVAL,
-                    "the CRTC scanout rectangle exceeds the DRM framebuffer"
-                ));
-            }
-
-            // Build the replacement routing without changing the current associations.
-            let crtc_index = crtc.index().get();
-            for connector_id in &connector_ids {
+            let mut connectors = Vec::with_capacity(connector_ids.len());
+            for connector_id in connector_ids {
                 let connector = static_objects
-                    .lookup_connector_by_id(*connector_id)
+                    .lookup_connector_by_id(connector_id)
                     .ok_or(Errno::ENOENT)?;
-
-                if matched_connector_encoders
+                if connectors
                     .iter()
-                    .any(|(previously_matched_connector, _)| {
-                        Arc::ptr_eq(previously_matched_connector, connector)
-                    })
+                    .any(|listed| Arc::ptr_eq(listed, connector))
                 {
                     return Err(errno!(EINVAL, "a DRM connector is specified twice"));
                 }
-
-                // Encoders may move from another CRTC, but each must be unique and
-                // support cloning with every other encoder selected for this request.
-                let Some(matched_encoder) =
-                    connector
-                        .possible_encoders()
-                        .iter_ones()
-                        .find_map(|encoder_index| {
-                            let candidate_encoder = static_objects
-                                .lookup_encoder_by_index(KmsObjectIndex::new(encoder_index))?;
-                            if !candidate_encoder.possible_crtcs()[crtc_index] {
-                                return None;
-                            }
-                            let compatible = matched_connector_encoders.iter().all(
-                                |(_, previously_matched_encoder)| {
-                                    !Arc::ptr_eq(candidate_encoder, previously_matched_encoder)
-                                        && candidate_encoder.possible_clones()
-                                            [previously_matched_encoder.index().get()]
-                                        && previously_matched_encoder.possible_clones()
-                                            [candidate_encoder.index().get()]
-                                },
-                            );
-                            compatible.then_some(candidate_encoder)
-                        })
-                else {
-                    return Err(errno!(
-                        EINVAL,
-                        "the connector has no encoder compatible with the requested routing"
-                    ));
-                };
-
-                matched_connector_encoders.push((connector, matched_encoder));
-            }
-        }
-
-        // Apply the driver configuration before publishing the matching core state.
-        kms_ops.set_crtc(crtc.index(), framebuffer.as_deref(), source_rect)?;
-
-        // Remove the previous routing before attaching the replacement connectors.
-        let crtc_ref = Arc::downgrade(crtc);
-        for connector in static_objects.connectors() {
-            if modeset_state
-                .connector_state(connector.index())
-                .crtc()
-                .ptr_eq(&crtc_ref)
-            {
-                modeset_state.set_connector_state(connector.index(), DrmConnectorState::default());
-            }
-        }
-
-        if let Some(display_mode) = display_mode {
-            if modeset_state
-                .crtc_state(crtc.index())
-                .display_mode()
-                .is_none()
-            {
-                crtc.enable_vblank()?;
+                connectors.push(connector.clone());
             }
 
-            let blob_id = object_store.alloc_object_id()?;
             let mode_blob = Arc::new(DrmPropertyBlob::new_dynamic(
-                blob_id,
+                object_store.alloc_object_id()?,
                 args.mode.as_bytes().into(),
                 dynamic_objects,
             ));
             dynamic_objects.lock().add_property_blob(&mode_blob);
 
-            modeset_state.set_crtc_state(
-                crtc.index(),
-                DrmCrtcState::new(mode_blob, display_mode, true),
-            );
-            modeset_state.set_plane_state(
-                primary_plane.index(),
-                DrmPlaneState::new(
-                    source_rect,
-                    DrmCrtcRect::new(0, 0, display_mode.hdisplay(), display_mode.vdisplay()),
-                    framebuffer,
-                    crtc_ref,
-                ),
-            );
-            for (connector, encoder) in matched_connector_encoders {
-                modeset_state.set_connector_state(
-                    connector.index(),
-                    DrmConnectorState::new(Arc::downgrade(crtc), Arc::downgrade(encoder)),
-                );
-            }
+            Some(KmsSetCrtcConfig::new(
+                mode_blob,
+                framebuffer,
+                args.x,
+                args.y,
+                connectors,
+            ))
         } else {
-            if modeset_state
-                .crtc_state(crtc.index())
-                .display_mode()
-                .is_some()
-            {
-                crtc.disable_vblank();
-            }
-            modeset_state.set_crtc_state(crtc.index(), DrmCrtcState::default());
-            modeset_state.set_plane_state(primary_plane.index(), DrmPlaneState::default());
-        }
+            None
+        };
+
+        kms_ops.set_crtc(&mut modeset_state, object_store, crtc, set_crtc_config)?;
 
         Ok(0)
     }
@@ -848,7 +711,6 @@ impl DrmFile {
         let kms_ops = self.device().as_kms_ops().unwrap();
         let kms = kms_ops.kms();
         let object_store = kms.object_store();
-        let static_objects = object_store.static_objects();
         let dynamic_objects = object_store.dynamic_objects();
 
         if (args.num_clips == 0) != (args.clips_ptr == 0) {
@@ -885,19 +747,8 @@ impl DrmFile {
             .lookup_framebuffer(args.fb_id)
             .ok_or(Errno::ENOENT)?;
 
-        let modeset_state = kms.modeset_state().lock();
-        let source_rects = static_objects
-            .planes()
-            .filter_map(|plane| {
-                let plane_state = modeset_state.plane_state(plane.index());
-                plane_state
-                    .framebuffer()
-                    .is_some_and(|current| Arc::ptr_eq(current, &framebuffer))
-                    .then_some(plane_state.source_rect())
-            })
-            .collect::<Vec<_>>();
-
-        kms_ops.refresh_dirty_fb(&framebuffer, &source_rects)?;
+        let mut modeset_state = kms.modeset_state().lock();
+        kms_ops.refresh_dirty_fb(&mut modeset_state, object_store, &framebuffer)?;
 
         Ok(0)
     }
