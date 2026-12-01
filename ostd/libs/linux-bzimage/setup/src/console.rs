@@ -4,19 +4,21 @@
 
 use core::fmt::{self, Write};
 
-use uart_16550::SerialPort;
+use uart_16550::{Config, Uart16550Tty, backend::PioBackend};
 
 use crate::sync::Mutex;
 
 struct Stdout {
-    serial_port: SerialPort,
+    /// The serial port, or `None` if it is missing or broken.
+    serial_port: Option<Uart16550Tty<PioBackend>>,
 }
 
 impl Stdout {
     fn new() -> Self {
         // FIXME: Is it safe to assume that the serial port always exists?
-        let mut serial_port = unsafe { SerialPort::new(0x3F8) };
-        serial_port.init();
+        // This performs the hardware initialization and a loopback test.
+        // Some machines have no COM1: drop the output there instead of panicking.
+        let serial_port = unsafe { Uart16550Tty::new_port(0x3F8, Config::DEFAULT) }.ok();
 
         Self { serial_port }
     }
@@ -24,8 +26,10 @@ impl Stdout {
 
 impl Write for Stdout {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.serial_port.write_str(s).unwrap();
-        Ok(())
+        match &mut self.serial_port {
+            Some(serial_port) => serial_port.write_str(s),
+            None => Ok(()),
+        }
     }
 }
 
