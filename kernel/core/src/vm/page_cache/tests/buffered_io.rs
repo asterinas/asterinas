@@ -6,10 +6,11 @@
 
 use alloc::vec;
 
+use aster_block::bio::BioStatus;
 use ostd::{mm::VmIo, prelude::ktest};
 
 use super::base::{self, IoCompletion, IoKind, MockPageCacheBackend};
-use crate::{prelude::*, thread::kernel_thread::ThreadOptions};
+use crate::prelude::*;
 
 /// Serializes a cold read and a later overwrite with the caller-provided
 /// buffered-I/O lock required by the page-cache synchronization model.
@@ -23,23 +24,16 @@ fn read_before_overwrite() {
     backend.set_persisted_page_bytes(0, &old_pattern);
 
     let page_cache = Arc::new(Mutex::new(base::new_backend_page_cache(&backend, 1)));
-    let observed_read_result = Arc::new(Mutex::new(None::<Vec<u8>>));
     let writer_started = Arc::new(Mutex::new(false));
-    let writer_finished = Arc::new(Mutex::new(false));
 
     // Start a cold-page read and hold backend completion so the read keeps the
     // caller-provided buffered-I/O lock while the writer attempts to enter.
-    let read_thread = {
-        let page_cache = page_cache.clone();
-        let observed_read_result = observed_read_result.clone();
-        ThreadOptions::new(move || {
-            let page_cache = page_cache.lock();
-            let mut read_buffer = vec![0; PAGE_SIZE];
-            page_cache.read_bytes(0, &mut read_buffer).unwrap();
-            *observed_read_result.lock() = Some(read_buffer);
-        })
-        .spawn()
-    };
+    let read_thread = base::spawn_thread(page_cache.clone(), |page_cache| {
+        let page_cache = page_cache.lock();
+        let mut read_buffer = vec![0; PAGE_SIZE];
+        page_cache.read_bytes(0, &mut read_buffer).unwrap();
+        read_buffer
+    });
 
     backend.wait_for_deferred_bios(IoKind::Read, 1);
     assert_eq!(backend.read_count(0), 1);
@@ -48,34 +42,29 @@ fn read_before_overwrite() {
     // relies on this higher-level lock for buffered read/write ordering, so the
     // writer must not enter `write_bytes()` until the read-side critical section
     // has completed.
-    let write_thread = {
-        let page_cache = page_cache.clone();
-        let writer_started = writer_started.clone();
-        let writer_finished = writer_finished.clone();
-        let new_pattern = new_pattern.clone();
-        ThreadOptions::new(move || {
+    let write_thread = base::spawn_thread(
+        (
+            page_cache.clone(),
+            writer_started.clone(),
+            new_pattern.clone(),
+        ),
+        |(page_cache, writer_started, new_pattern)| {
             *writer_started.lock() = true;
-            let page_cache = page_cache.lock();
-            page_cache.write_bytes(0, &new_pattern).unwrap();
-            *writer_finished.lock() = true;
-        })
-        .spawn()
-    };
+            page_cache.lock().write_bytes(0, &new_pattern)
+        },
+    );
 
     base::wait_until(
         || *writer_started.lock(),
         "timed out waiting for the buffered writer to start",
     );
-    assert!(!*writer_finished.lock());
+    assert!(!write_thread.has_finished());
 
     // Finish the backend read. The serialized reader observes the persisted old
     // bytes, and the later writer's overwrite becomes visible afterwards.
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
-    read_thread.join();
-    write_thread.join();
-
-    assert_eq!(&*observed_read_result.lock(), &Some(old_pattern));
-    assert!(*writer_finished.lock());
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::Complete));
+    assert_eq!(read_thread.join(), old_pattern);
+    assert!(write_thread.join().is_ok());
     assert_eq!(backend.read_count(0), 1);
 
     let mut read_buffer = vec![0; PAGE_SIZE];
@@ -91,39 +80,25 @@ fn shares_cold_read() {
     let persisted_pattern = vec![0x5a; PAGE_SIZE];
     backend.set_persisted_page_bytes(0, &persisted_pattern);
     let page_cache = base::new_locked_backend_page_cache(&backend, 1);
-    let first_read_result = Arc::new(Mutex::new(None::<Vec<u8>>));
-    let second_read_result = Arc::new(Mutex::new(None::<Vec<u8>>));
 
     // Start two cold-page readers while read completion is delayed. They
     // should share one backend read and both see the initialized page.
-    let first_reader = {
-        let page_cache = page_cache.clone();
-        let first_read_result = first_read_result.clone();
-        ThreadOptions::new(move || {
-            let mut read_buffer = vec![0; PAGE_SIZE];
-            page_cache.read().read_bytes(0, &mut read_buffer).unwrap();
-            *first_read_result.lock() = Some(read_buffer);
-        })
-        .spawn()
-    };
-    let second_reader = {
-        let page_cache = page_cache.clone();
-        let second_read_result = second_read_result.clone();
-        ThreadOptions::new(move || {
-            let mut read_buffer = vec![0; PAGE_SIZE];
-            page_cache.read().read_bytes(0, &mut read_buffer).unwrap();
-            *second_read_result.lock() = Some(read_buffer);
-        })
-        .spawn()
-    };
+    let first_reader = base::spawn_thread(page_cache.clone(), |page_cache| {
+        let mut read_buffer = vec![0; PAGE_SIZE];
+        page_cache.read().read_bytes(0, &mut read_buffer).unwrap();
+        read_buffer
+    });
+    let second_reader = base::spawn_thread(page_cache.clone(), |page_cache| {
+        let mut read_buffer = vec![0; PAGE_SIZE];
+        page_cache.read().read_bytes(0, &mut read_buffer).unwrap();
+        read_buffer
+    });
 
     backend.wait_for_deferred_bios(IoKind::Read, 1);
     assert_eq!(backend.read_count(0), 1);
-    assert!(backend.complete_next_deferred_bio(IoKind::Read, true));
+    assert!(backend.complete_next_deferred_bio(IoKind::Read, BioStatus::Complete));
 
-    first_reader.join();
-    second_reader.join();
-
-    assert_eq!(&*first_read_result.lock(), &Some(persisted_pattern.clone()));
-    assert_eq!(&*second_read_result.lock(), &Some(persisted_pattern));
+    assert_eq!(first_reader.join(), persisted_pattern);
+    assert_eq!(second_reader.join(), persisted_pattern);
+    assert_eq!(backend.read_count(0), 1);
 }

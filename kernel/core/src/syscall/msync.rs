@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::ops::Range;
+
 use align_ext::AlignExt;
 
 use super::SyscallReturn;
 use crate::{
-    fs::file::SyncMode, prelude::*, thread::kernel_thread::ThreadOptions, vm::vmar::VMAR_CAP_ADDR,
+    fs::file::SyncMode,
+    prelude::*,
+    vm::vmar::{VMAR_CAP_ADDR, Vmar},
 };
 
 pub(super) fn sys_msync(
@@ -37,8 +41,13 @@ pub(super) fn sys_msync(
     let addr_range = addr..(addr + len).align_up(PAGE_SIZE);
 
     let user_space = ctx.user_space();
-    let vmar = user_space.vmar();
-    let query_guard = vmar.query(addr_range.clone());
+    sync_mappings(user_space.vmar(), addr_range, flags)?;
+
+    Ok(SyscallReturn::Return(0))
+}
+
+fn sync_mappings(vmar: &Vmar, addr_range: Range<Vaddr>, flags: MsyncFlags) -> Result<()> {
+    let query_guard = vmar.query(addr_range);
 
     // Check if the range is fully mapped.
     if !query_guard.is_fully_mapped() {
@@ -48,26 +57,28 @@ pub(super) fn sys_msync(
         ));
     }
 
-    // Do nothing if not file-backed, as <https://pubs.opengroup.org/onlinepubs/9699919799/> says.
-    let inodes = query_guard
-        .iter()
-        .filter_map(|m| m.inode().cloned())
-        .collect::<Vec<_>>();
-    let task_fn = move || {
-        for inode in inodes {
-            // TODO: Sync a necessary range instead of syncing the whole inode.
-            let _ = inode.sync(SyncMode::Full);
-        }
-    };
-
-    // If neither MS_SYNC nor MS_ASYNC is specified, Linux defaults to MS_ASYNC behavior.
-    if flags.contains(MsyncFlags::MS_SYNC) {
-        task_fn();
-    } else {
-        ThreadOptions::new(task_fn).spawn();
+    // Linux's MS_ASYNC (also the default) neither starts I/O nor consumes errors.
+    // Reference: <https://github.com/torvalds/linux/blob/v6.12/mm/msync.c#L17-L30>.
+    if !flags.contains(MsyncFlags::MS_SYNC) {
+        return Ok(());
     }
 
-    Ok(SyscallReturn::Return(0))
+    // Use the original open description so msync and fsync share error consumption.
+    // Private mappings do not write back to their files.
+    let files = query_guard
+        .iter()
+        .filter(|mapping| mapping.is_shared())
+        .filter_map(|mapping| mapping.file().cloned())
+        .collect::<Vec<_>>();
+    // Keep the files alive without blocking concurrent mapping changes during I/O.
+    drop(query_guard);
+
+    for file in files {
+        // TODO: Sync only the mapped range instead of the whole file.
+        file.sync(SyncMode::Data)?;
+    }
+
+    Ok(())
 }
 
 bitflags! {

@@ -88,7 +88,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::page_cache::Vmo,
+    vm::page_cache::{ErrorRecord, Vmo},
 };
 
 pub(super) struct OverlayInode {
@@ -384,6 +384,11 @@ impl Inode for OverlayInode {
 
     fn page_cache(&self) -> Option<Arc<Vmo>> {
         self.page_cache_impl()
+    }
+
+    fn writeback_error_record(&self) -> Option<Arc<ErrorRecord>> {
+        // Copy-up changes the backing cache, so a lower observer cannot track upper errors.
+        self.upper.get()?.real_inode().writeback_error_record()
     }
 
     fn set_mode(&self, self_dentry: &Dentry, mode: InodeMode) -> Result<()> {

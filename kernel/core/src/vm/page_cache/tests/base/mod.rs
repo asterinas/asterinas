@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Shared cache construction, mapped-write simulation, and bounded waits.
+//! Shared cache construction, test threads, mapped-write simulation, and bounded waits.
 
 use ostd::mm::io::util::HasVmReaderWriter;
 
 use crate::{
     prelude::*,
-    thread::Thread,
+    thread::{Thread, kernel_thread::ThreadOptions},
     vm::page_cache::{PageCache, PageCacheBackend, Vmo, VmoMapMode},
 };
 
@@ -16,6 +16,53 @@ pub(super) use backend::{IoCompletion, IoKind, MockPageCacheBackend, WriteSubmis
 
 /// Maximum number of cooperative yields before a test wait times out.
 const MAX_WAIT_YIELDS: usize = 1_000_000;
+
+/// A test thread whose return value can be retrieved after it exits.
+#[must_use]
+pub(super) struct TestThread<T> {
+    thread: Arc<Thread>,
+    result: Arc<Mutex<Option<T>>>,
+}
+
+impl<T> TestThread<T> {
+    /// Returns whether the thread has exited, including after a panic.
+    pub(super) fn has_finished(&self) -> bool {
+        self.thread.is_exited()
+    }
+
+    /// Waits for the thread to exit and returns its result, failing on timeout or panic.
+    #[track_caller]
+    pub(super) fn join(self) -> T {
+        wait_until(
+            || self.has_finished(),
+            "timed out waiting for a test thread",
+        );
+        self.result
+            .lock()
+            .take()
+            .expect("test thread exited without returning a result")
+    }
+}
+
+/// Spawns a test operation with owned input and a return value.
+pub(super) fn spawn_thread<D, T>(
+    data: D,
+    task_fn: impl FnOnce(D) -> T + Send + 'static,
+) -> TestThread<T>
+where
+    D: Send + 'static,
+    T: Send + 'static,
+{
+    let result = Arc::new(Mutex::new(None));
+    let thread_result = result.clone();
+    let thread = ThreadOptions::new(move || {
+        let result = task_fn(data);
+        *thread_result.lock() = Some(result);
+    })
+    .spawn();
+
+    TestThread { thread, result }
+}
 
 /// Creates a page cache with `num_pages` backend pages for test scenarios.
 pub(super) fn new_backend_page_cache(
