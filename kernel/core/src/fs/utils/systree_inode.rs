@@ -61,6 +61,10 @@ pub(in crate::fs) trait SysTreeInodeTy: Send + Sync + 'static {
     where
         Self: Sized + 'static;
 
+    fn check_systree_access(&self) -> Result<()> {
+        Ok(())
+    }
+
     fn new_root(root_node: Arc<dyn SysBranchNode>, sb: &SuperBlock) -> Arc<Self>
     where
         Self: Sized + 'static,
@@ -332,6 +336,7 @@ impl<KInode: SysTreeInodeTy + Send + Sync + 'static> FileOps for KInode {
     }
 
     default fn readdir_at(&self, offset: usize, visitor: &mut dyn DirentVisitor) -> Result<usize> {
+        self.check_systree_access()?;
         // Why interpreting the `offset` argument as an inode number?
         //
         // It may take multiple `getdents` system calls
@@ -397,6 +402,10 @@ impl<KInode: SysTreeInodeTy + Send + Sync + 'static> FileOps for KInode {
 }
 
 impl<KInode: SysTreeInodeTy + Send + Sync + 'static> Inode for KInode {
+    fn check_access(&self) -> Result<()> {
+        self.check_systree_access()
+    }
+
     default fn type_(&self) -> InodeType {
         self.metadata().type_
     }

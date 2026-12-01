@@ -129,6 +129,31 @@ pub trait SysBranchNode: SysNode {
 /// This trait abstracts the common interface of "normal" nodes.
 /// In particular, every "normal" node may have associated attributes.
 pub trait SysNode: SysObj {
+    /// Checks whether the current caller may access this node.
+    ///
+    /// Consumers that enforce node-specific access restrictions must call this
+    /// before exposing the node or its attributes to the caller.
+    fn check_access(&self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Returns a node that serves an opened attribute independently of cached nodes.
+    ///
+    /// The returned node may retain the data needed by the open handle.
+    /// Returning `None` keeps using this node for attribute I/O.
+    fn open_attr(&self, _name: &str) -> Option<Result<Arc<dyn SysNode>>> {
+        None
+    }
+
+    /// Returns the byte length of an attribute, if it is known.
+    ///
+    /// The length describes the data served by this node, including any snapshot
+    /// retained for an open attribute.
+    /// Returning `None` leaves the length unspecified.
+    fn attr_size(&self, _name: &str) -> Option<usize> {
+        None
+    }
+
     /// Returns the attribute set of a `SysNode`.
     ///
     /// The set is a snapshot: it is immutable, and a node whose attributes come
