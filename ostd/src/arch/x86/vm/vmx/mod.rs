@@ -23,7 +23,6 @@ use crate::{
     mm::{Frame, FrameAllocOptions, paddr_to_vaddr},
     prelude::*,
     sync::{LocalIrqDisabled, Mutex, SpinLock},
-    task::atomic_mode,
 };
 
 const FEATURE_CONTROL_LOCKED: u64 = 1;
@@ -99,8 +98,6 @@ impl VmxGuard {
     /// Panics if this method or [`Drop::drop`] is called in
     /// [atomic mode](crate::task::atomic_mode).
     pub(super) fn acquire_vmx() -> Result<VmxGuard> {
-        atomic_mode::might_sleep();
-
         let mut state = VMX_GUARD_STATE.lock();
         state.acquire_vmx()?;
 
@@ -110,8 +107,6 @@ impl VmxGuard {
 
 impl Drop for VmxGuard {
     fn drop(&mut self) {
-        atomic_mode::might_sleep();
-
         let mut state = VMX_GUARD_STATE.lock();
         state.drop_vmx();
     }

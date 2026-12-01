@@ -40,11 +40,8 @@ pub(super) fn current_task() -> Option<NonNull<Task>> {
 pub(super) fn switch_to_task(next_task: Arc<Task>) {
     super::atomic_mode::might_sleep();
 
-    // SAFETY: RCU read-side critical sections disables preemption. By the time
-    // we reach this point, we have already checked that preemption is enabled.
-    unsafe {
-        crate::sync::finish_grace_period();
-    }
+    // SAFETY: `might_sleep` rules out atomic mode, which RCU readers require.
+    unsafe { crate::sync::finish_grace_period() };
 
     let irq_guard = crate::irq::disable_local();
 
