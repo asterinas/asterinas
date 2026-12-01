@@ -64,6 +64,8 @@ and archives all approvaed RFCs.
 Asterinas has been the subject of the following publications,
 listed from newest to oldest:
 
+* [_KVerus: Scalable and Resilient Formal Verification Proof Generation for Rust Code_](https://dl.acm.org/doi/10.1145/3832783.3834503),
+  **ASE 2026** (Industry Track).
 * [_RusyFuzz: Unhandled Exception Guided Fuzzing for Rust OS Kernel_](https://conf.researchr.org/details/icse-2026/icse-2026-research-track/96/RusyFuzz-Unhandled-Exception-Guided-Fuzzing-for-Rust-OS-Kernel),
   **ICSE 2026**.
 * [_MlsDisk: Trusted Block Storage for TEEs Based on Layered Secure Logging_](https://www.usenix.org/conference/fast26/presentation/xu),
