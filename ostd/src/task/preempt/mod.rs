@@ -22,6 +22,10 @@ pub use self::guard::{DisabledPreemptGuard, disable_preempt};
 pub fn halt_cpu() {
     crate::task::atomic_mode::might_sleep();
 
+    // Report a quiescent state to prevent idle CPUs from blocking RCU callbacks indefinitely.
+    // SAFETY: `might_sleep` rules out atomic mode, which RCU readers require.
+    unsafe { crate::sync::finish_grace_period() };
+
     let irq_guard = crate::irq::disable_local();
 
     if cpu_local::need_preempt() {
