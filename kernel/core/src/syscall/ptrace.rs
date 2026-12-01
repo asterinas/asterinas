@@ -8,12 +8,17 @@ use crate::{arch::ptrace as arch_ptrace, util::UserIoVec};
 use crate::{
     prelude::*,
     process::{
+        pid_table,
         posix_thread::{
             AsPosixThread,
             alien_access::AlienAccessMode,
             ptrace::{PtraceContRequest, PtraceOptions},
         },
-        signal::{constants::SIGKILL, sig_num::SigNum, signals::user::UserSignal},
+        signal::{
+            constants::{SIGKILL, SIGSTOP},
+            sig_num::SigNum,
+            signals::{kernel::KernelSignal, user::UserSignal},
+        },
     },
     thread::{Thread, Tid},
 };
@@ -35,10 +40,25 @@ pub(super) fn sys_ptrace(
     match request {
         PtraceRequest::PTRACE_TRACEME => {
             let current_thread = current_thread!();
-            let parent_guard = ctx.process.parent().lock();
-            let parent_main_thread = parent_guard.process().upgrade().unwrap().main_thread();
+            let parent = ctx.process.parent().lock().process().upgrade().unwrap();
+            let parent_main_thread = parent.main_thread();
 
             do_ptrace_attach(&parent_main_thread, current_thread)?;
+        }
+        PtraceRequest::PTRACE_ATTACH => {
+            let current_thread = current_thread!();
+
+            // Keep the TID stable until it is registered in the tracer's map.
+            // A non-leader exec changes both under the PID table lock.
+            let pid_table = pid_table::pid_table_mut();
+            let tracee = pid_table
+                .get_thread(tid)
+                .ok_or_else(|| errno!(ESRCH, "no thread with the specified TID"))?;
+            do_ptrace_attach(&current_thread, tracee.clone())?;
+            drop(pid_table);
+
+            let tracee = tracee.as_posix_thread().unwrap();
+            tracee.enqueue_signal(Box::new(KernelSignal::new(SIGSTOP)));
         }
         PtraceRequest::PTRACE_PEEKTEXT | PtraceRequest::PTRACE_PEEKDATA => {
             let tracee = ctx.posix_thread.get_tracee(tid)?;
@@ -248,6 +268,8 @@ enum PtraceRequest {
     /// Sets all general-purpose registers used by the thread.
     #[cfg(target_arch = "x86_64")]
     PTRACE_SETREGS = 13,
+    /// Attaches to a thread and sends it a `SIGSTOP`.
+    PTRACE_ATTACH = 16,
     /// Continues and stops at the next entry to or return from syscall.
     PTRACE_SYSCALL = 24,
     /// Sets ptrace options.
@@ -267,8 +289,6 @@ enum PtraceRequest {
     // PTRACE_GETFPREGS = 14,
     // /// Sets all floating-point registers used by the thread.
     // PTRACE_SETFPREGS = 15,
-    // /// Attaches to a thread that is already running.
-    // PTRACE_ATTACH = 16,
     // /// Detaches from an attached thread.
     // PTRACE_DETACH = 17,
     // /// Gets all extended floating-point registers used by the thread.
