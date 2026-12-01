@@ -21,7 +21,7 @@ use aes_gcm::{
 };
 use ctr::cipher::{NewCipher, StreamCipher};
 pub(crate) use hashbrown::{HashMap, HashSet};
-pub(crate) use ostd::sync::{Mutex, MutexGuard, RwLock, SpinLock};
+pub(crate) use ostd::sync::{Mutex, MutexGuard, RwLock, RwMutex, SpinLock};
 use ostd::{
     arch::read_random,
     sync::{self, PreemptDisabled, WaitQueue},

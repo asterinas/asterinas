@@ -349,9 +349,13 @@ impl<V: RecordValue> Default for ValueEx<V> {
 
 impl<K: RecordKey<K>, V: RecordValue> Debug for MemTableManager<K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Logging may format this value in atomic mode, so never wait for either lock.
+        let mutable_size = self.mutable.try_lock().map(|table| table.size());
+        let immutable_size = self.immutable.try_read().map(|table| table.size());
+
         f.debug_struct("MemTableManager")
-            .field("mutable_memtable_size", &self.mutable.lock().size())
-            .field("immutable_memtable_size", &self.immutable_memtable().size())
+            .field("mutable_memtable_size", &mutable_size)
+            .field("immutable_memtable_size", &immutable_size)
             .finish()
     }
 }
