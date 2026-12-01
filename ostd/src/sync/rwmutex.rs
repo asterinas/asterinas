@@ -125,8 +125,15 @@ impl<T: ?Sized> RwMutex<T> {
     /// upreaders present. The implementation of [`WaitQueue`] guarantees the
     /// order in which other concurrent readers or writers waiting simultaneously
     /// will acquire the mutex.
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if it is executed in [atomic mode][`crate::task::atomic_mode`].
     #[track_caller]
     pub fn read(&self) -> RwMutexReadGuard<'_, T> {
+        // TODO: Call `atomic_mode::might_sleep_or_in_bootstrap()` at the start
+        // after fixing problematic usages.
+
         self.queue.wait_until(|| self.try_read())
     }
 
@@ -136,8 +143,15 @@ impl<T: ?Sized> RwMutex<T> {
     /// or readers present. The implementation of [`WaitQueue`] guarantees the
     /// order in which other concurrent readers or writers waiting simultaneously
     /// will acquire the mutex.
+    ///
+    /// # Panics
+    ///
+    /// This method will panic if it is executed in [atomic mode][`crate::task::atomic_mode`].
     #[track_caller]
     pub fn write(&self) -> RwMutexWriteGuard<'_, T> {
+        // TODO: Call `atomic_mode::might_sleep_or_in_bootstrap()` at the start
+        // after fixing problematic usages.
+
         self.queue.wait_until(|| self.try_write())
     }
 

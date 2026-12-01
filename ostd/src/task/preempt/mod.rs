@@ -17,8 +17,7 @@ pub use self::guard::{DisabledPreemptGuard, disable_preempt};
 ///
 /// # Panics
 ///
-/// This function will panic if it is called in the atomic mode
-/// ([`crate::task::atomic_mode`]).
+/// This function will panic if it is executed in [atomic mode][`crate::task::atomic_mode`].
 #[track_caller]
 pub fn halt_cpu() {
     crate::task::atomic_mode::might_sleep();
