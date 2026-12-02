@@ -10,7 +10,7 @@ use core::{
 use aster_block::{
     BLOCK_SIZE, BlockDevice, BlockDeviceMeta, SECTOR_SIZE,
     bio::{BioEnqueueError, BioStatus, BioType, SubmittedBio},
-    id::Bid,
+    id::{Bid, Sid},
 };
 use device_id::{DeviceId, MajorId, MinorId};
 use ostd::mm::{FrameAllocOptions, HasSize, Segment, VmIo, io::util::HasVmReaderWriter};
@@ -65,6 +65,7 @@ pub(super) struct Ext2MemoryDisk {
     segment: Segment<()>,
     flush_count: AtomicUsize,
     fail_flush: AtomicBool,
+    pub(super) failed_read_sector: Option<Sid>,
 }
 
 impl Ext2MemoryDisk {
@@ -78,6 +79,7 @@ impl Ext2MemoryDisk {
             segment,
             flush_count: AtomicUsize::new(0),
             fail_flush: AtomicBool::new(false),
+            failed_read_sector: None,
         }
     }
 
@@ -116,6 +118,15 @@ impl BlockDevice for Ext2MemoryDisk {
                 BioStatus::Complete
             };
             bio.complete(status);
+            return Ok(());
+        }
+
+        if bio.type_() == BioType::Read
+            && self
+                .failed_read_sector
+                .is_some_and(|sid| bio.sid_range().contains(&sid))
+        {
+            bio.complete(BioStatus::IoError);
             return Ok(());
         }
 
