@@ -13,6 +13,7 @@ rec {
   inherit testSuite;
   gvisor = callPackage ./gvisor { };
   kselftest = callPackage ./kselftest.nix { };
+  kvmtest = callPackage ./kvmtest.nix { };
   ltp = callPackage ./ltp.nix { };
 
   conformanceSrc = lib.fileset.toSource {
@@ -43,6 +44,7 @@ rec {
       ${lib.optionalString (testSuite == "ltp") "export LTP_PREBUILT_DIR=${ltp}"}
       ${lib.optionalString (testSuite == "gvisor") "export GVISOR_PREBUILT_DIR=${gvisor}"}
       ${lib.optionalString (testSuite == "kselftest") "export KSELFTEST_PREBUILT_DIR=${kselftest}"}
+      ${lib.optionalString (testSuite == "kvmtest") "export KVMTEST_PREBUILT_DIR=${kvmtest}"}
       ${lib.optionalString (testSuite == "pjdfstest") "export PJDFSTEST_PREBUILT_DIR=${pjdfstest}"}
       ${lib.optionalString (testSuite == "xfstests") "export XFSTESTS_PREBUILT_DIR=${xfstests}"}
       ${lib.optionalString (testSuite == "erofstest") "export EROFSTEST_PREBUILT_DIR=${erofstest}"}
