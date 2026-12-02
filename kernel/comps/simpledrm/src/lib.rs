@@ -40,7 +40,7 @@ use aster_drm::{
         },
         pixel_format::DrmPixelFormat,
     },
-    utils::{DrmRect, DrmSize},
+    utils::{DrmPixelRect, DrmSize, DrmSourceRect},
 };
 use aster_framebuffer::{
     framebuffer::{self, FrameBuffer},
@@ -124,7 +124,14 @@ impl SimpleDrmDevice {
         })
     }
 
-    fn flush_framebuffer(&self, framebuffer: &DrmFramebuffer, source_rect: DrmRect) -> Result<()> {
+    fn flush_framebuffer(
+        &self,
+        framebuffer: &DrmFramebuffer,
+        source_rect: DrmSourceRect,
+    ) -> Result<()> {
+        // Legacy SETCRTC specifies the source rectangle in integer pixels,
+        // and DIRTYFB reuses the same rectangle from the plane state.
+        let source_rect = source_rect.as_pixel_rect();
         if framebuffer.pixel_format() != self.pixel_format {
             return Err(errno!(
                 EINVAL,
@@ -134,7 +141,7 @@ impl SimpleDrmDevice {
 
         let framebuffer_size = framebuffer.size();
         let framebuffer_rect =
-            DrmRect::new(0, 0, framebuffer_size.width(), framebuffer_size.height());
+            DrmPixelRect::new(0, 0, framebuffer_size.width(), framebuffer_size.height());
         if !framebuffer_rect.contains_rect(&source_rect) {
             return Err(errno!(
                 EINVAL,
@@ -247,7 +254,7 @@ impl DrmKmsOps for SimpleDrmDevice {
         &self,
         _crtc_index: KmsObjectIndex,
         framebuffer: Option<&DrmFramebuffer>,
-        source_rect: DrmRect,
+        source_rect: DrmSourceRect,
     ) -> Result<()> {
         // simpledrm has a single CRTC backed by the boot framebuffer, so the CRTC index is unused.
         // With no framebuffer, there is nothing to copy to the firmware framebuffer.
@@ -262,7 +269,7 @@ impl DrmKmsOps for SimpleDrmDevice {
     fn refresh_dirty_fb(
         &self,
         framebuffer: &DrmFramebuffer,
-        source_rects: &[DrmRect],
+        source_rects: &[DrmSourceRect],
     ) -> Result<()> {
         for source_rect in source_rects {
             self.flush_framebuffer(framebuffer, *source_rect)?;
