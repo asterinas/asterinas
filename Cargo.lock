@@ -427,6 +427,7 @@ name = "aster-uart"
 version = "0.1.0"
 dependencies = [
  "aster-console",
+ "aster-core",
  "aster-util",
  "component",
  "fdt",

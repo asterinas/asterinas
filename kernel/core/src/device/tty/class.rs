@@ -9,6 +9,7 @@ use aster_device::{
     common::{AnyDevice, Attr, DevNode, DevNum, SysStr},
     uevent::UeventVars,
 };
+use component::{ComponentInitError, init_component};
 use device_id::DeviceId;
 use spin::Once;
 
@@ -16,16 +17,16 @@ use crate::{
     device::{Device, DeviceType, add_class_char_device},
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
-        file::{InodeMode, PerOpenFileOps, mkmod},
+        file::{PerOpenFileOps, mkmod},
     },
     prelude::*,
 };
 
 /// The `tty` class, which groups terminal devices such as `/dev/ttyS0` and `/dev/console`.
-pub(super) struct TtyClass;
+pub struct TtyClass;
 
 /// A device in the `tty` class.
-pub(super) type TtyClassDevice = ClassDevice<TtyClass>;
+pub type TtyClassDevice = ClassDevice<TtyClass>;
 
 impl Class for TtyClass {
     const NAME: &'static str = "tty";
@@ -34,7 +35,7 @@ impl Class for TtyClass {
     fn devnode(&self, dev: &ClassDevice<Self>) -> Option<DevNode> {
         Some(DevNode {
             path: None,
-            mode: Some(dev.payload().devnode_mode().bits()),
+            mode: Some(dev.payload().devnode_mode()),
         })
     }
 
@@ -52,7 +53,7 @@ impl Class for TtyClass {
 }
 
 /// What a TTY device provides to the `tty` class.
-pub(super) trait AnyTtyDevice: Send + Sync + Any {
+pub trait AnyTtyDevice: Send + Sync + Any {
     /// The name of the device's node under `/dev`.
     ///
     /// `None` for a device without a node of its own (a PTY slave, whose node
@@ -63,8 +64,8 @@ pub(super) trait AnyTtyDevice: Send + Sync + Any {
     fn device_id(&self) -> DeviceId;
 
     /// The permission bits of the `/dev` node.
-    fn devnode_mode(&self) -> InodeMode {
-        mkmod!(u+rw)
+    fn devnode_mode(&self) -> u16 {
+        mkmod!(u+rw).bits()
     }
 
     /// The attributes shown in the device's sysfs directory.
@@ -95,22 +96,17 @@ impl Device for TtyClassDevice {
     }
 }
 
+/// The registered `tty` class.
 static TTY_CLASS: Once<Arc<ClassHandle<TtyClass>>> = Once::new();
 
-/// Registers the `tty` class, creating `/sys/class/tty`.
-///
-/// Must run before any device joins the class.
-pub(super) fn register() -> Result<()> {
-    let class = class::register(TtyClass)?;
-    TTY_CLASS.call_once(|| class);
+#[init_component]
+fn init() -> Result<(), ComponentInitError> {
+    TTY_CLASS.call_once(|| class::register(TtyClass).unwrap());
     Ok(())
 }
 
 /// Adds `payload` to the `tty` class and the char registry.
-///
-/// `parent` is the sysfs parent. `None` puts the device directly under
-/// `/sys/devices/virtual/tty/`. Fails with `EINVAL` if the payload has no node.
-pub(super) fn add_tty_device(
+pub fn add_tty_device(
     payload: Arc<dyn AnyTtyDevice>,
     parent: Option<Arc<dyn AnyDevice>>,
 ) -> Result<()> {
@@ -124,4 +120,10 @@ pub(super) fn add_tty_device(
         builder = builder.parent(parent);
     }
     add_class_char_device(&builder.build())
+}
+
+/// Returns the TTY registered under `name`.
+pub(crate) fn find_device(name: &str) -> Option<Arc<dyn AnyTtyDevice>> {
+    let device = TTY_CLASS.get().unwrap().find_device(name)?;
+    Some(device.payload().clone())
 }
