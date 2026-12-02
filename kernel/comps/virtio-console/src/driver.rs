@@ -2,12 +2,13 @@
 
 use alloc::sync::Arc;
 
-use super::device::ConsoleDevice;
-use crate::{
+use aster_virtio::{
     bus::VirtioDevice,
-    device::{VirtioDeviceError, VirtioDeviceType},
+    device::{VirtioDeviceError, VirtioDeviceType, console::device::ConsoleDevice},
     driver::VirtioDriver,
 };
+
+use super::hvc;
 
 pub(crate) struct VirtioConsoleDriver;
 
@@ -29,6 +30,12 @@ impl VirtioDriver for VirtioConsoleDriver {
         device: Arc<VirtioDevice>,
         negotiated_features: u64,
     ) -> Result<(), VirtioDeviceError> {
-        ConsoleDevice::init(device, negotiated_features)
+        let console = ConsoleDevice::init(device, negotiated_features)?;
+
+        if let Err(error) = hvc::register(console) {
+            ostd::warn!("failed to register the hvc0 TTY: {:?}", error);
+        }
+
+        Ok(())
     }
 }
