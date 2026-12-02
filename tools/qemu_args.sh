@@ -27,6 +27,9 @@
 #    ignored when QEMU_DISPLAY is set;
 #  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
 #    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
+#  - EROFS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
+#    erofs-utils test images (erofs_materials.img, erofs_test.img and
+#    erofs_scratch.img) to the VM.
 
 OVMF=${OVMF:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
@@ -40,10 +43,23 @@ NETDEV=${NETDEV:-"user"}
 QEMU_DISPLAY=${QEMU_DISPLAY:-"vnc=0.0.0.0:${VNC_PORT:-42}"}
 CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
+EROFS_NEEDS_BLOCK_DEVICES=${EROFS_NEEDS_BLOCK_DEVICES:-false}
 
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "true" ] && \
    [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "false" ]; then
     echo "Invalid XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES}" 1>&2
+    exit 1
+fi
+if [ "$EROFS_NEEDS_BLOCK_DEVICES" != "true" ] && \
+   [ "$EROFS_NEEDS_BLOCK_DEVICES" != "false" ]; then
+    echo "invalid EROFS_NEEDS_BLOCK_DEVICES=${EROFS_NEEDS_BLOCK_DEVICES}" 1>&2
+    exit 1
+fi
+# The rootfs disk uses a different position in the device order when
+# INITRAMFS=off. Refuse this configuration so it cannot be formatted as an
+# EROFS test disk.
+if [ "$INITRAMFS" = "off" ] && [ "$EROFS_NEEDS_BLOCK_DEVICES" = "true" ]; then
+    echo "EROFS conformance tests require INITRAMFS=on" >&2
     exit 1
 fi
 
@@ -248,6 +264,15 @@ if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
 "
 fi
 
+# EROFS inputs are prepared on the host; the guest copies images to scratch disks.
+if [ "$EROFS_NEEDS_BLOCK_DEVICES" = "true" ]; then
+    COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
+    -drive if=none,format=raw,id=x3,file=./test/initramfs/build/erofs_materials.img,readonly=on \
+    -drive if=none,format=raw,id=x4,file=./test/initramfs/build/erofs_test.img \
+    -drive if=none,format=raw,id=x5,file=./test/initramfs/build/erofs_scratch.img \
+"
+fi
+
 if [ "$1" = "iommu" ]; then
     if [ "$OVMF" = "off" ]; then
         echo "Warning: OVMF is off, enabling it for IOMMU support." 1>&2
@@ -317,6 +342,22 @@ if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
         QEMU_ARGS="$QEMU_ARGS \
         -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=x3,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x4,serial=vxfsscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+    "
+    fi
+fi
+
+if [ "$EROFS_NEEDS_BLOCK_DEVICES" = "true" ]; then
+    if [ "$1" = "microvm" ]; then
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-device,drive=x3,serial=verofsmaterials \
+        -device virtio-blk-device,drive=x4,serial=verofsscratch \
+        -device virtio-blk-device,drive=x5,serial=verofsscratch2 \
+    "
+    else
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=x3,serial=verofsmaterials,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x4,serial=verofsscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xd,drive=x5,serial=verofsscratch2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
     "
     fi
 fi
