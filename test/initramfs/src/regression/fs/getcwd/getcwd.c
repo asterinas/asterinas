@@ -17,6 +17,7 @@
 #define CHILD_MOUNT "/tmp/getcwd_parent/child"
 #define CWD_PATH "/tmp/getcwd_parent/child/cwd"
 #define UNREACHABLE_PREFIX "(unreachable)"
+#define REMOVED_CWD "/tmp/getcwd_removed_cwd"
 
 static void ensure_dir(const char *path)
 {
@@ -50,5 +51,19 @@ FN_TEST(getcwd_after_detaching_parent_with_child)
 
 	TEST_SUCC(chdir("/"));
 	TEST_SUCC(rmdir(PARENT_MOUNT));
+}
+END_TEST()
+
+FN_TEST(getcwd_after_cwd_removed)
+{
+	char cwd[PATH_MAX];
+
+	TEST_SUCC(mkdir(REMOVED_CWD, 0755));
+	TEST_SUCC(chdir(REMOVED_CWD));
+	TEST_SUCC(rmdir(REMOVED_CWD));
+
+	TEST_ERRNO(getcwd(cwd, sizeof(cwd)), ENOENT);
+
+	TEST_SUCC(chdir("/"));
 }
 END_TEST()
