@@ -81,12 +81,26 @@ impl Device for BlockDevice {
     }
 
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
-        Ok(Box::new(OpenBlockFile(self.this())))
+        let device = self.this();
+        if let Some(file) = crate::device::loopdev::try_open(&device)? {
+            return Ok(file);
+        }
+        Ok(Box::new(OpenBlockFile::new(device)))
     }
 }
 
 /// Represents an opened block device file ready for I/O operations.
-struct OpenBlockFile(Arc<BlockDevice>);
+pub(in crate::device) struct OpenBlockFile(Arc<BlockDevice>);
+
+impl OpenBlockFile {
+    pub(in crate::device) fn new(device: Arc<BlockDevice>) -> Self {
+        Self(device)
+    }
+
+    pub(in crate::device) fn device(&self) -> &Arc<BlockDevice> {
+        &self.0
+    }
+}
 
 impl FileOps for OpenBlockFile {
     fn read_at(

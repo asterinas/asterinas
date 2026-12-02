@@ -6,10 +6,10 @@
 
 use aster_device::{
     class::{self, Class, ClassDevice, ClassHandle},
-    common::{AnyDevice, Attr, DevNode},
+    common::{AnyDevice, Attr, DevNode, DevNum, SysStr},
     uevent::UeventVars,
 };
-use device_id::{DeviceId, MajorId};
+use device_id::{DeviceId, MajorId, MinorId};
 use spin::Once;
 
 use super::{
@@ -27,6 +27,27 @@ pub(crate) mod tdxguest;
 
 static MISC_CLASS: Once<Arc<ClassHandle<MiscClass>>> = Once::new();
 static MISC_MAJOR: Once<MajorIdOwner> = Once::new();
+
+/// Registers a miscellaneous character device.
+pub(super) fn register(
+    name: impl Into<SysStr>,
+    minor: MinorId,
+    device: impl AnyMiscDevice,
+) -> Result<()> {
+    let class = MISC_CLASS.get().ok_or(errno!(ENODEV))?;
+    let major = MISC_MAJOR.get().ok_or(errno!(ENODEV))?.get();
+    let id = DeviceId::new(major, minor);
+    let device = ClassDevice::builder(class, name, Box::new(device))
+        .devnum(DevNum::char(id))
+        .build();
+
+    aster_device::add_device(&device)?;
+    if let Err(err) = char::register(device.clone()) {
+        let _ = aster_device::remove_device(&device);
+        return Err(err);
+    }
+    Ok(())
+}
 
 pub(super) fn init_in_first_kthread() {
     MISC_MAJOR.call_once(|| char::acquire_major(MajorId::new(10)).unwrap());
@@ -64,7 +85,7 @@ impl Class for MiscClass {
     }
 }
 
-trait AnyMiscDevice: Send + Sync + 'static {
+pub(super) trait AnyMiscDevice: Send + Sync + 'static {
     /// Opens the device node and returns the file operations for the resulting handle.
     ///
     /// Successfully registering a misc class device **always** creates a character device node under `/dev`.
