@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -179,6 +180,29 @@ FN_TEST(tmpfile_invisible_in_readdir)
 	TEST_RES(found, found == 0);
 
 	TEST_SUCC(closedir(dir));
+	TEST_SUCC(close(fd));
+}
+END_TEST()
+
+FN_TEST(tmpfile_fd_readlink)
+{
+	int fd;
+	struct stat st;
+	char expected[64];
+	char proc_path[64];
+	char link[PATH_MAX];
+	ssize_t len;
+
+	fd = TEST_SUCC(open(TEST_DIR, O_TMPFILE | O_RDWR, 0666));
+	TEST_SUCC(fstat(fd, &st));
+	snprintf(expected, sizeof(expected), TEST_DIR "/#%lu (deleted)",
+		 (unsigned long)st.st_ino);
+
+	snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", fd);
+	len = TEST_SUCC(readlink(proc_path, link, sizeof(link) - 1));
+	link[len] = '\0';
+	TEST_RES(strcmp(link, expected), _ret == 0);
+
 	TEST_SUCC(close(fd));
 }
 END_TEST()
