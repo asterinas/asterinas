@@ -243,10 +243,6 @@ impl PathResolver {
             return AbsPathResult::Unreachable(path.name());
         }
 
-        // TODO: Anonymous (`O_TMPFILE`) dentries, whose name is just "/", are
-        // rendered as ordinary components (e.g. `/tmp//`), while Linux renders
-        // them as `<dir>/#<ino> (deleted)`.
-
         let mut components = VecDeque::new();
         components.push_front(leaf_name);
 
