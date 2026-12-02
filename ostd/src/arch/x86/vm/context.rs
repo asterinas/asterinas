@@ -4,7 +4,7 @@ use x86::msr::{IA32_FMASK, IA32_LSTAR, IA32_STAR, wrmsr};
 use x86_64::{VirtAddr, registers::control::Cr2};
 
 use super::{
-    GuestInterrupt, GuestTimerInstant, VcpuMsrs, VcpuRegs, VcpuSregs,
+    GuestTimerInstant, VcpuMsrs, VcpuRegs, VcpuSregs,
     guest_mode::SyscallMsrsRestorer,
     vmx::{VmxGuard, vmcs::Vmcs},
     x86::write_cr2_raw,
@@ -35,7 +35,11 @@ impl GuestContext {
                 regs,
                 sregs,
                 msrs,
-                pending_interrupt: None,
+                clear_interrupt_block: false,
+                is_interruptible: false,
+                interruption_info: None,
+                request_interrupt_window: false,
+                request_immediate_exit: false,
                 timer_deadline: None,
             },
             vmcs: Vmcs::new(&vmx_guard)?,
@@ -73,6 +77,11 @@ impl GuestContext {
         &mut self.arch.msrs
     }
 
+    /// Returns the mutable architectural state.
+    pub fn arch_mut(&mut self) -> &mut VcpuArchState {
+        &mut self.arch
+    }
+
     /// Returns the mutable architectural state and the associated VMCS.
     pub(super) fn arch_and_vmcs(&mut self) -> (&mut VcpuArchState, &Vmcs) {
         (&mut self.arch, &self.vmcs)
@@ -98,8 +107,18 @@ pub struct VcpuArchState {
     pub sregs: VcpuSregs,
     /// The model-specific registers.
     pub msrs: VcpuMsrs,
-    /// An external interrupt awaiting injection by OSTD.
-    pub pending_interrupt: Option<GuestInterrupt>,
+
+    /// Clears interrupt blocking by STI or MOV SS before next VM entry.
+    pub clear_interrupt_block: bool,
+    /// The vCPU is interruptible.
+    pub is_interruptible: bool,
+
+    /// An exception or interrupt which is decided to be injected on next VM entry.
+    pub interruption_info: Option<(u32, u32)>,
+    /// Requests a VM exit when the guest's interrupt window is open.
+    pub request_interrupt_window: bool,
+    /// Requests a VM exit immediately after VM entry.
+    pub request_immediate_exit: bool,
     /// The guest TSC deadline for returning from guest execution.
     pub timer_deadline: Option<GuestTimerInstant>,
 }
