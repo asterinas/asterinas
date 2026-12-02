@@ -71,7 +71,7 @@ impl ArchGuestMode {
         drop(current_vmcs);
         drop(irq_guard);
 
-        match VmxExitReason::try_from(exit.exit_reason) {
+        match VmxExitReason::try_from(exit.exit_reason & 0xffff) {
             Ok(VmxExitReason::EXTERNAL_INTERRUPT | VmxExitReason::INTERRUPT_WINDOW) => Ok(None),
             _ => Ok(Some(exit)),
         }

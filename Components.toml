@@ -9,6 +9,7 @@ drm = { name = "aster-drm" }
 framebuffer = { name = "aster-framebuffer" }
 i8042 = { name = "aster-i8042" }
 input = { name = "aster-input" }
+kvm = { name = "aster-kvm" }
 logger = { name = "aster-logger" }
 mlsdisk = { name = "aster-mlsdisk" }
 network = { name = "aster-network" }

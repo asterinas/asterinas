@@ -173,13 +173,13 @@ pub enum VmxExitReason {
 
 /// Reads the current VMCS's exit information.
 pub(super) fn exit_info(vmcs: &CurrentVmcs<'_>) -> Result<GuestExitInfo> {
-    let raw_reason = vmcs.read(ro::EXIT_REASON)?;
+    let raw_reason = vmcs.read(ro::EXIT_REASON)? as u32;
     // A late VM-entry failure reaches the VM-exit handler instead of setting
     // CF/ZF at VMLAUNCH/VMRESUME (Intel SDM, Vol. 3C, Section 26.7).
     if raw_reason & (1 << 31) != 0 {
         return Err(Error::InvalidArgs);
     }
-    let reason = (raw_reason & 0xffff) as u32;
+    let reason = raw_reason & 0xffff;
 
     let is_ept = reason == VmxExitReason::EPT_VIOLATION as u32
         || reason == VmxExitReason::EPT_MISCONFIG as u32;
@@ -210,7 +210,7 @@ pub(super) fn exit_info(vmcs: &CurrentVmcs<'_>) -> Result<GuestExitInfo> {
     };
 
     Ok(GuestExitInfo {
-        exit_reason: reason,
+        exit_reason: raw_reason,
         instruction_len: vmcs.read(ro::VMEXIT_INSTRUCTION_LEN)? as u32,
         exit_qualification: vmcs.read(ro::EXIT_QUALIFICATION)? as u64,
         guest_phys_addr,
