@@ -9,10 +9,8 @@ pub(crate) mod thread_info;
 pub mod utils;
 pub mod vfs;
 
-pub use fs_impls::devtmpfs;
-pub(crate) use fs_impls::{
-    cgroupfs, configfs, devpts, exfat, ext2, procfs, pseudofs, ramfs, sysfs, tmpfs,
-};
+pub(crate) use fs_impls::{cgroupfs, configfs, devpts, exfat, ext2, procfs, ramfs, tmpfs};
+pub use fs_impls::{devtmpfs, pseudofs, sysfs};
 
 use crate::{
     fs::{

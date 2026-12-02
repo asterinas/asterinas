@@ -13,11 +13,12 @@ mod socket_addr;
 mod socket_timeout;
 
 pub(crate) use linger_option::LingerOption;
-pub(crate) use message_flags::{RecvFlags, SendFlags};
+pub use message_flags::{RecvFlags, SendFlags};
 pub(super) use message_header::CControlHeader;
-pub(crate) use message_header::{ControlMessage, MessageHeader};
+pub(crate) use message_header::ControlMessage;
+pub use message_header::MessageHeader;
 pub(super) use port_privilege::check_port_privilege;
-pub(crate) use recv_output::RecvOutput;
-pub(crate) use shutdown_cmd::SockShutdownCmd;
-pub(crate) use socket_addr::SocketAddr;
+pub use recv_output::RecvOutput;
+pub use shutdown_cmd::SockShutdownCmd;
+pub use socket_addr::SocketAddr;
 pub(crate) use socket_timeout::SocketTimeout;

@@ -7,7 +7,7 @@ use crate::{net::socket::unix::UnixControlMessage, prelude::*, util::net::CSocke
 
 /// Message header used for sendmsg/recvmsg.
 #[derive(Debug)]
-pub(crate) struct MessageHeader {
+pub struct MessageHeader {
     pub(in crate::net) addr: Option<SocketAddr>,
     pub(in crate::net) control_messages: Vec<ControlMessage>,
 }

@@ -550,7 +550,7 @@ impl Debug for InodeHandle {
 
 /// Describes the position to seek from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SeekFrom {
+pub enum SeekFrom {
     Start(usize),
     End(isize),
     Current(isize),

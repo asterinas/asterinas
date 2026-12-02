@@ -4,7 +4,7 @@ use super::RecvFlags;
 
 /// Output of a successful socket receive operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RecvOutput {
+pub struct RecvOutput {
     len: usize,
     flags: RecvFlags,
 }

@@ -130,7 +130,7 @@ use crate::{
 /// and pairs a `Dentry` with the `Mount` it was reached through,
 /// since mounts let a single `Dentry`
 /// appear at several locations in the namespace.
-pub(crate) struct Dentry {
+pub struct Dentry {
     inode: Arc<dyn Inode>,
     type_: InodeType,
     name_and_parent: NameAndParent,

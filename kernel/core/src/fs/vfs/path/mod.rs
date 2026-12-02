@@ -4,7 +4,7 @@
 
 use core::time::Duration;
 
-pub(crate) use dentry::Dentry;
+pub use dentry::Dentry;
 use inherit_methods_macro::inherit_methods;
 use mount::MountTreeCloneMode;
 pub(crate) use mount::{MNT_UNIQUE_ID_MIN, Mount, PerMountFlags};

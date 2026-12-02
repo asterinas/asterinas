@@ -75,7 +75,7 @@ pub(super) fn init_in_first_kthread() {
 
 /// A thread is a wrapper on top of a task.
 #[derive(Debug)]
-pub(crate) struct Thread {
+pub struct Thread {
     // Immutable part:
     //
     /// Low-level task.
@@ -114,7 +114,7 @@ impl Thread {
     ///
     /// This function returns `None` if the current task is not associated with
     /// a thread, or if called within the bootstrap context.
-    pub(crate) fn current() -> Option<Arc<Self>> {
+    pub fn current() -> Option<Arc<Self>> {
         Task::current()?.as_thread().cloned()
     }
 
