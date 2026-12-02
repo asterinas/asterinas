@@ -15,6 +15,8 @@ drm_ops = DRM_IOCTL_VERSION | DRM_IOCTL_GET_UNIQUE | DRM_IOCTL_GET_MAGIC |
           DRM_IOCTL_MODE_GETPLANERESOURCES | DRM_IOCTL_MODE_GETPLANE |
           DRM_IOCTL_MODE_OBJ_GETPROPERTIES | DRM_IOCTL_MODE_SETCRTC |
           DRM_IOCTL_MODE_DIRTYFB;
+loop_ops = LOOP_SET_FD | LOOP_CLR_FD | LOOP_SET_STATUS | LOOP_GET_STATUS |
+           LOOP_CTL_ADD | LOOP_CTL_REMOVE | LOOP_CTL_GET_FREE;
 socket_ops = SIOCGIFNAME | SIOCGIFCONF | SIOCGIFFLAGS |
              SIOCGIFMETRIC | SIOCGIFMTU | SIOCGIFHWADDR |
              SIOCGIFINDEX | SIOCGIFTXQLEN | SIOCGIFADDR |
@@ -47,6 +49,9 @@ ioctl(
 
 // Control block devices
 ioctl(fd, op = BLKGETSIZE64 | BLKSSZGET, ..);
+
+// Control loop devices
+ioctl(fd, op = <loop_ops>, ..);
 
 // Control Trust Domain Extensions (TDX) guest devices
 ioctl(fd, op = TDX_CMD_GET_REPORT0, ..);
