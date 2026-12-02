@@ -265,6 +265,15 @@ impl Dentry {
         matches!(self.name_and_parent, NameAndParent::Pseudo(_))
     }
 
+    pub(in crate::fs) fn is_unlinked(&self) -> bool {
+        self.flags().contains(DentryFlags::UNLINKED)
+    }
+
+    fn mark_unlinked(&self) {
+        self.flags
+            .fetch_or(DentryFlags::UNLINKED.bits(), Ordering::Relaxed);
+    }
+
     /// Gets the type of the `Dentry`.
     pub(in crate::fs) fn type_(&self) -> InodeType {
         self.type_
@@ -776,6 +785,7 @@ impl DirDentry<'_> {
         if cached_child.is_some() {
             children.upgrade().delete(name);
         }
+        child_dentry.mark_unlinked();
         Ok(child_dentry)
     }
 
@@ -845,6 +855,9 @@ impl DirDentry<'_> {
 
             match mode {
                 RenameMode::Replace | RenameMode::NoReplace => {
+                    if let Some(replaced_dentry) = &new_dentry {
+                        replaced_dentry.mark_unlinked();
+                    }
                     children.delete(old_name);
                     old_dentry
                         .name_and_parent
@@ -913,6 +926,9 @@ impl DirDentry<'_> {
 
             match mode {
                 RenameMode::Replace | RenameMode::NoReplace => {
+                    if let Some(replaced_dentry) = &new_dentry {
+                        replaced_dentry.mark_unlinked();
+                    }
                     old_children.delete(old_name);
                     old_dentry
                         .name_and_parent
@@ -1057,6 +1073,7 @@ bitflags! {
     #[derive(Clone, Copy, Debug)]
     struct DentryFlags: u32 {
         const MOUNTED = 1 << 0;
+        const UNLINKED = 1 << 1;
     }
 }
 
