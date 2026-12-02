@@ -382,6 +382,22 @@ impl PageCache {
     }
 }
 
+impl PageCache {
+    /// Submits missing pages in a byte range without waiting for their completion.
+    ///
+    /// The backend may still block while preparing or submitting reads. Callers
+    /// must exclude invalidation when they need the prefetched pages retained.
+    pub(crate) fn prefetch(&self, range: Range<usize>) -> Result<()> {
+        if range.start >= range.end {
+            return Ok(());
+        }
+        if range.end > self.size() {
+            return Err(errno!(EINVAL, "prefetch range exceeds page cache size"));
+        }
+        self.0.readahead(vmo::get_page_idx_range(&range), None)
+    }
+}
+
 impl VmIo for PageCache {
     fn read(&self, offset: usize, writer: &mut VmWriter) -> ostd::Result<()> {
         self.read_buffered(offset, writer, None)
