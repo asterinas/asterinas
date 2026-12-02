@@ -219,10 +219,6 @@ impl ProgramToLoad {
 }
 
 fn check_executable_inode(inode: &dyn Inode) -> Result<()> {
-    if inode.type_().is_directory() {
-        return Err(errno!(EISDIR, "the inode is a directory"));
-    }
-
     if inode.type_() == InodeType::SymLink {
         return Err(errno!(ELOOP, "the inode is a symbolic link"));
     }

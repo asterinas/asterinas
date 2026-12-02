@@ -20,6 +20,7 @@ fi
 
 ./execve/execve
 ./execve/execve_comm
+./execve/execve_dir
 ./execve/execve_err
 ./execve/execve_memfd
 ./execve/execve_mt_parent
