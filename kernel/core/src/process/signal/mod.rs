@@ -12,9 +12,9 @@ pub(crate) mod sig_num;
 pub(crate) mod sig_queues;
 mod sig_stack;
 pub(crate) mod signals;
-
 use align_ext::AlignExt;
-use c_types::{siginfo_t, ucontext_t};
+pub use c_types::siginfo_t;
+use c_types::ucontext_t;
 use constants::SIGSEGV;
 use ostd::{
     arch::cpu::context::{FpuContext, UserContext},
@@ -22,13 +22,14 @@ use ostd::{
     user::UserContextApi,
 };
 pub(crate) use pause::{Pause, PauseReason, with_sigmask_changed};
-pub(crate) use pending::{DequeuedSignal, HandlePendingSignal};
+pub use pending::{DequeuedSignal, HandlePendingSignal};
 pub(crate) use poll::{PollAdaptor, Pollee, Poller};
 pub use poll::{PollHandle, Pollable};
 use sig_action::{SigAction, SigActionFlags, SigDefaultAction};
-use sig_mask::SigMask;
-use sig_num::SigNum;
+pub use sig_mask::{SigMask, SigSet};
+pub use sig_num::SigNum;
 pub(crate) use sig_stack::{SigStack, SigStackFlags, SigStackStatus};
+pub use signals::Signal;
 
 use super::posix_thread::ThreadLocal;
 use crate::{

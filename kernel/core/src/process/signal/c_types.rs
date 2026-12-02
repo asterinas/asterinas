@@ -30,7 +30,7 @@ pub(crate) struct sigaction_t {
 #[padding_struct]
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod)]
-pub(crate) struct siginfo_t {
+pub struct siginfo_t {
     pub si_signo: i32,
     pub si_errno: i32,
     pub si_code: i32,

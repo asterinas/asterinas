@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Local data for a POSIX thread.
-pub(crate) struct ThreadLocal {
+pub struct ThreadLocal {
     // TID pointers.
     // https://man7.org/linux/man-pages/man2/set_tid_address.2.html
     set_child_tid: Cell<Vaddr>,
@@ -143,7 +143,7 @@ impl ThreadLocal {
     }
 
     /// Returns a reference to the file table.
-    pub(crate) fn borrow_file_table(&self) -> FileTableRef<'_> {
+    pub fn borrow_file_table(&self) -> FileTableRef<'_> {
         Ref::map(self.file_table.borrow(), |file_table| {
             file_table.as_ref().unwrap()
         })
@@ -327,13 +327,13 @@ impl SuppUserContext {
 }
 
 /// An immutable, shared reference to the file table in [`ThreadLocal`].
-pub(crate) type FileTableRef<'a> = Ref<'a, RwArc<FileTable>>;
+pub type FileTableRef<'a> = Ref<'a, RwArc<FileTable>>;
 
 /// A mutable, exclusive reference to the file table in [`ThreadLocal`].
 pub(crate) type FileTableRefMut<'a> = RefMut<'a, RwArc<FileTable>>;
 
 /// A trait to provide the `as_thread_local` method for tasks.
-pub(crate) trait AsThreadLocal {
+pub trait AsThreadLocal {
     /// Returns the associated [`ThreadLocal`].
     fn as_thread_local(&self) -> Option<&ThreadLocal>;
 }

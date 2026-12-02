@@ -46,7 +46,7 @@ mod options;
 mod reclaim;
 
 pub use handle::VmoHandle;
-pub(crate) use options::VmoOptions;
+pub use options::VmoOptions;
 pub(super) use reclaim::ReclaimResult;
 
 /// Page-indexed memory object used by the page cache and mapping code.
@@ -187,7 +187,7 @@ bitflags! {
 
 /// The error type used for commit operations of [`Vmo`].
 #[derive(Debug)]
-pub(crate) enum VmoCommitError {
+pub enum VmoCommitError {
     /// A general error occurred during the commit operation.
     Err(Error),
     /// Committing `index` may block on backend I/O or the page lock.
@@ -224,7 +224,7 @@ impl CommitMode {
 
 /// A mode specified when committing a new [`Vmo`] page to the map in a page table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VmoMapMode {
+pub enum VmoMapMode {
     /// The page is private. It can be a snapshot.
     Private,
     /// The page is shared. It needs to be read.
@@ -299,7 +299,7 @@ impl Vmo {
     ///
     /// For anonymous VMOs the page is zero-filled on first access.
     /// For VMOs with a backend this may perform synchronous I/O.
-    pub(crate) fn commit_on(self: &Arc<Self>, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
+    pub fn commit_on(self: &Arc<Self>, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
         let page = self.commit_on_internal(page_idx, CommitMode::Read)?;
         map_mode.ensure(&page);
         Ok(())
@@ -400,7 +400,7 @@ impl Vmo {
     /// permitted even if only read access is required in `map_mode`. In this
     /// case, the requested mode (`map_mode`) is [`VmoMapMode::SharedRead`] but
     /// the granted mode (the return value) is [`VmoMapMode::SharedWrite`].
-    pub(crate) fn try_commit_page(
+    pub fn try_commit_page(
         self: &Arc<Self>,
         offset: usize,
         map_mode: VmoMapMode,
@@ -495,7 +495,7 @@ impl Vmo {
     /// Returns the current page-aligned size of the VMO in bytes.
     ///
     /// Higher layers may keep a smaller logical EOF alongside this capacity.
-    pub(crate) fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         self.size.load(Ordering::Acquire)
     }
 
@@ -639,7 +639,7 @@ impl Vmo {
     const PAGE_BATCH_CAPACITY: usize = 32;
 
     /// Reads data, using the supplied readahead for VMOs with a backend.
-    pub(crate) fn read(
+    pub fn read(
         self: &Arc<Self>,
         offset: usize,
         writer: &mut VmWriter,
@@ -666,7 +666,7 @@ impl Vmo {
     }
 
     /// Writes data from `reader` into the VMO at `offset`.
-    pub(crate) fn write(self: &Arc<Self>, offset: usize, reader: &mut VmReader) -> Result<()> {
+    pub fn write(self: &Arc<Self>, offset: usize, reader: &mut VmReader) -> Result<()> {
         let write_len = reader.remain().min(self.size().saturating_sub(offset));
         if write_len == 0 {
             return Ok(());

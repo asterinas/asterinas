@@ -7,7 +7,7 @@ use crate::prelude::*;
 #[expect(non_camel_case_types)]
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
-pub(crate) enum SockShutdownCmd {
+pub enum SockShutdownCmd {
     /// Shutdown receptions
     SHUT_RD = 0,
     /// Shutdown transmissions

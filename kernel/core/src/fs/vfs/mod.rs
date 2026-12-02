@@ -11,8 +11,12 @@ pub mod path;
 pub(crate) mod range_lock;
 
 // Re-export commonly used abstractions from `fs_apis`
-pub use fs_apis::inode;
 pub(crate) use fs_apis::{file_system, inode_ext, registry, xattr};
+pub use fs_apis::{
+    file_system::{FileSystem, FsEventSubscriberStats, FsFlags, SuperBlock},
+    inode,
+    xattr::{XattrName, XattrNamespace, XattrSetFlags},
+};
 
 pub(super) fn init() {
     fs_apis::init();

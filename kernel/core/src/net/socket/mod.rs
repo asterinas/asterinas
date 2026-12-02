@@ -34,7 +34,7 @@ mod private {
     ///
     /// These are implementation details of sockets, so shouldn't be accessed outside the network
     /// module. Therefore, the whole trait is sealed.
-    pub(crate) trait SocketPrivate: Pollable {
+    pub trait SocketPrivate: Pollable {
         /// Returns whether the socket is in non-blocking mode.
         fn is_nonblocking(&self) -> bool;
 
@@ -79,7 +79,7 @@ mod private {
 }
 
 /// Operations defined on a socket.
-pub(crate) trait Socket: private::SocketPrivate + Send + Sync {
+pub trait Socket: private::SocketPrivate + Send + Sync {
     /// Assigns the specified address to the socket.
     fn bind(&self, _socket_addr: SocketAddr) -> Result<()> {
         Err(errno!(EOPNOTSUPP, "bind() is not supported"))

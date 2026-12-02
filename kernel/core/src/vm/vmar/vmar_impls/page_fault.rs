@@ -6,7 +6,7 @@ use super::{Interval, RssDelta, Vmar};
 use crate::{prelude::*, vm::perms::VmPerms};
 
 impl Vmar {
-    pub(crate) fn handle_page_fault(&self, page_fault_info: &PageFaultInfo) -> Result<()> {
+    pub fn handle_page_fault(&self, page_fault_info: &PageFaultInfo) -> Result<()> {
         let inner = self.inner.read();
 
         let address = page_fault_info.address;
@@ -32,7 +32,7 @@ impl Vmar {
 ///
 /// [`CpuException`]: ostd::arch::cpu::context::CpuException
 #[derive(Debug)]
-pub(crate) struct PageFaultInfo {
+pub struct PageFaultInfo {
     /// The virtual address where a page fault occurred.
     pub(in vmar) address: Vaddr,
 
@@ -47,7 +47,7 @@ pub(crate) struct PageFaultInfo {
 
 impl PageFaultInfo {
     /// Creates a new `PageFaultInfo`.
-    pub(crate) fn new(address: Vaddr, required_perms: VmPerms) -> Self {
+    pub fn new(address: Vaddr, required_perms: VmPerms) -> Self {
         Self {
             address,
             required_perms,

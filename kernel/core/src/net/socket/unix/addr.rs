@@ -10,7 +10,7 @@ use crate::{
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum UnixSocketAddr {
+pub enum UnixSocketAddr {
     Unnamed,
     Path(Arc<CStr>),
     Abstract(Arc<[u8]>),

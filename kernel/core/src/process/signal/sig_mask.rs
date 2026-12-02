@@ -21,7 +21,7 @@ use crate::prelude::*;
 ///
 /// This is an alias to the [`SigSet`]. All the signal in the set are blocked
 /// from the delivery to a thread.
-pub(crate) type SigMask = SigSet;
+pub type SigMask = SigSet;
 
 /// A bit-set of signals.
 ///
@@ -29,7 +29,7 @@ pub(crate) type SigMask = SigSet;
 /// a signal set from `u64` to `SigSet` will always succeed.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct SigSet {
+pub struct SigSet {
     bits: u64,
 }
 

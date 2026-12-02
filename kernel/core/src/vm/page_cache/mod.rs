@@ -153,12 +153,14 @@ mod reclaim;
 mod tests;
 mod vmo;
 
-pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage, OwnerFlags};
-pub(crate) use error_record::{ErrorObserver, ErrorRecord};
+pub use cache_page::CachePageMeta;
+pub(crate) use cache_page::{CachePage, CachePageExt, LockedCachePage, OwnerFlags};
+pub(crate) use error_record::ErrorObserver;
+pub use error_record::ErrorRecord;
 pub use readahead::Readahead;
 pub(super) use reclaim::init_in_first_kthread;
-pub use vmo::{Vmo, VmoHandle};
-pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
+pub(crate) use vmo::VmoFlags;
+pub use vmo::{Vmo, VmoCommitError, VmoHandle, VmoMapMode, VmoOptions};
 
 /// The page cache for a file-like object.
 ///

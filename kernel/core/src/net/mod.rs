@@ -5,6 +5,15 @@ mod route;
 pub(crate) mod socket;
 pub(crate) mod uts_ns;
 
+pub use socket::{
+    Socket,
+    netlink::NetlinkSocketAddr,
+    options::SocketOption,
+    unix::UnixSocketAddr,
+    util::{MessageHeader, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd, SocketAddr},
+    vsock::VsockSocketAddr,
+};
+
 pub(crate) fn init() {
     iface::init();
     route::init();

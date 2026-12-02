@@ -184,7 +184,7 @@ impl<'a> VmWriterArray<'a> {
 }
 
 /// Trait defining the read behavior for a collection of [`VmReader`]s.
-pub(crate) trait MultiRead: ReadCString {
+pub trait MultiRead: ReadCString {
     /// Reads the exact number of bytes required to exhaust `self` or fill `writer`,
     /// accumulating total bytes read.
     ///
@@ -212,7 +212,7 @@ pub(crate) trait MultiRead: ReadCString {
 }
 
 /// Trait defining the write behavior for a collection of [`VmWriter`]s.
-pub(crate) trait MultiWrite {
+pub trait MultiWrite {
     /// Writes the exact number of bytes required to exhaust `writer` or fill `self`,
     /// accumulating total bytes read.
     ///

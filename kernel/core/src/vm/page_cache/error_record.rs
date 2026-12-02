@@ -74,7 +74,7 @@ use crate::prelude::*;
 
 /// A shared record of the latest writeback error, initially error-free.
 #[derive(Debug, Default)]
-pub(crate) struct ErrorRecord {
+pub struct ErrorRecord {
     value: AtomicU32,
 }
 

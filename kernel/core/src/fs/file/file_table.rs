@@ -30,7 +30,7 @@ use crate::{
 /// a [`RawFileDesc`] in an explicit, syscall-specific way,
 /// and then convert that value to a `FileDesc`.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) struct FileDesc(RangedU32<0, { i32::MAX as _ }>);
+pub struct FileDesc(RangedU32<0, { i32::MAX as _ }>);
 
 /// A raw file descriptor as received from or returned to user space.
 ///
@@ -99,7 +99,7 @@ impl TryFrom<RawFileDesc> for FileDesc {
 /// A file table is created within an [`RwArc`] and remains within it (see [`Self::new`] and
 /// [`Self::fork_from`]). The file table's address is used as a [`RangeLockOwner`], so users should
 /// not try to move the file table to a different address.
-pub(crate) struct FileTable {
+pub struct FileTable {
     table: SlotVec<FileTableEntry>,
 }
 
@@ -135,7 +135,7 @@ impl FileTable {
     /// process's soft `RLIMIT_NOFILE` limit.
     ///
     /// Returns `EMFILE` if no descriptor is available.
-    pub(crate) fn insert(
+    pub fn insert(
         &mut self,
         file: Arc<dyn FileLike>,
         flags: FdFlags,
@@ -289,7 +289,7 @@ impl Drop for FileTable {
 }
 
 /// Operations that acquire the file table's lock internally.
-pub(crate) trait FileTableInsert {
+pub trait FileTableInsert {
     /// Inserts `file` at the lowest available descriptor
     /// below the current process's soft `RLIMIT_NOFILE` limit.
     ///
@@ -471,7 +471,7 @@ impl Clone for FileTableEntry {
 
 bitflags! {
     #[derive(Clone, Copy, Debug)]
-    pub(crate) struct FdFlags: u8 {
+    pub struct FdFlags: u8 {
         /// Close on exec
         const CLOEXEC = 1;
     }

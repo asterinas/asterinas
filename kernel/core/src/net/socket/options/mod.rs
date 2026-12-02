@@ -9,7 +9,7 @@ pub(in crate::net) mod macros;
 
 /// Socket options. This trait represents all options that can be set or got for a socket, including
 /// socket level options and options for specific socket type like tcp socket.
-pub(crate) trait SocketOption: Any + Send + Sync + Debug {
+pub trait SocketOption: Any + Send + Sync + Debug {
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }

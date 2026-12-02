@@ -8,7 +8,7 @@ use crate::prelude::*;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(crate) struct Uid(u32);
+pub struct Uid(u32);
 
 const ROOT_UID: u32 = 0;
 
