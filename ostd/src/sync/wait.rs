@@ -92,19 +92,20 @@ impl WaitQueue {
             return false;
         }
 
-        loop {
-            let mut wakers = self.wakers.lock();
+        let mut wakers = self.wakers.lock();
+        let has_woken = loop {
             let Some(waker) = wakers.pop_front() else {
-                return false;
+                break false;
             };
-            self.num_wakers.fetch_sub(1, Ordering::Release);
-            // Avoid holding lock when calling `wake_up`
-            drop(wakers);
 
             if waker.wake_up() {
-                return true;
+                break true;
             }
-        }
+        };
+        self.num_wakers
+            .store(wakers.len() as u32, Ordering::Release);
+
+        has_woken
     }
 
     /// Wakes up all waiting threads, returning the number of threads that were woken up.
@@ -114,23 +115,9 @@ impl WaitQueue {
             return 0;
         }
 
-        let mut num_woken = 0;
-
-        loop {
-            let mut wakers = self.wakers.lock();
-            let Some(waker) = wakers.pop_front() else {
-                break;
-            };
-            self.num_wakers.fetch_sub(1, Ordering::Release);
-            // Avoid holding lock when calling `wake_up`
-            drop(wakers);
-
-            if waker.wake_up() {
-                num_woken += 1;
-            }
-        }
-
-        num_woken
+        let mut wakers = self.wakers.lock();
+        self.num_wakers.store(0, Ordering::Release);
+        wakers.drain(..).filter(|waker| waker.wake_up()).count()
     }
 
     fn is_empty(&self) -> bool {
