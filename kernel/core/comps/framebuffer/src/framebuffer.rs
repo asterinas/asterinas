@@ -4,7 +4,7 @@ use alloc::{sync::Arc, vec::Vec};
 
 use ostd::{
     Error, Result,
-    boot::{BootloaderFramebufferArg, boot_info},
+    boot::BootloaderFramebufferArg,
     io::IoMem,
     mm::{CachePolicy, HasSize, PAGE_SIZE, VmIo},
     sync::Mutex,
@@ -59,19 +59,8 @@ struct FbCmap {
 
 pub static FRAMEBUFFER: Once<Arc<FrameBuffer>> = Once::new();
 
-pub(crate) fn init() {
-    let Some(args) = boot_info().framebuffer_arg else {
-        ostd::warn!("Framebuffer not found");
-        return;
-    };
-
-    if let Err(err) = FRAMEBUFFER.try_call_once(|| FrameBuffer::new(args).map(Arc::new)) {
-        ostd::error!("cannot initialize boot framebuffer: {:?}", err);
-    }
-}
-
 impl FrameBuffer {
-    fn new(args: BootloaderFramebufferArg) -> Result<Self> {
+    pub(super) fn new(args: BootloaderFramebufferArg) -> Result<Self> {
         if args.address == 0
             || !args.address.is_multiple_of(PAGE_SIZE)
             || args.width == 0
