@@ -357,6 +357,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster-platform"
+version = "0.1.0"
+dependencies = [
+ "aster-device",
+ "component",
+ "spin",
+]
+
+[[package]]
 name = "aster-rights"
 version = "0.1.0"
 dependencies = [
