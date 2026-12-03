@@ -24,6 +24,7 @@ use aster_core::{
     process::{UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
     security::lsm::hooks::{self as lsm_hook, CapableContext},
 };
+use component::{ComponentInitError, init_component};
 use ostd::task::Task;
 
 use crate::{
@@ -42,6 +43,7 @@ macro_rules! __log_prefix {
     };
 }
 
+mod class;
 pub mod device;
 mod file;
 pub mod gem;
@@ -49,6 +51,13 @@ mod ioctl;
 pub mod kms;
 mod minor;
 pub mod utils;
+
+#[init_component(process)]
+fn init() -> Result<(), ComponentInitError> {
+    class::DRM_CLASS.call_once(|| aster_device::class::register(class::DrmClass).unwrap());
+
+    Ok(())
+}
 
 pub fn register_device(device: Arc<dyn DrmDevice>) -> Result<()> {
     let registered_device = Arc::new(RegisteredDrmDevice::new(device)?);
