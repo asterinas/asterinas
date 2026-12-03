@@ -91,7 +91,7 @@ impl Driver<PlatformBus> for SimpleDrmDriver {
                 return Err(probe_error(err, "cannot create DRM device"));
             }
         };
-        if let Err(err) = aster_drm::register_device(Arc::new(device)) {
+        if let Err(err) = aster_drm::register_device(parent.clone(), Arc::new(device)) {
             fb::unregister(&fb);
             return Err(probe_error(err, "cannot register DRM device"));
         }
