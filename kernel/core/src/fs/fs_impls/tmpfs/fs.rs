@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use super::MountOptions;
 use crate::{
     fs::{
         fs_impls::ramfs::{self, RamFs},
@@ -24,16 +25,21 @@ const TMPFS_MAGIC: u64 = 0x0102_1994;
 pub(crate) type TmpFs = RamFs;
 
 impl TmpFs {
-    /// Creates a tmpfs filesystem instance.
+    /// Creates a tmpfs filesystem instance whose root directory is owned by root.
     pub(in crate::fs) fn new_tmpfs() -> Arc<Self> {
-        Self::new_tmpfs_backing("tmpfs", RevalidationPolicy::empty())
+        Self::new_tmpfs_backing(
+            "tmpfs",
+            RevalidationPolicy::empty(),
+            MountOptions::default(),
+        )
     }
 
-    /// Creates a tmpfs-backed filesystem instance with a custom filesystem name
-    /// and directory-entry revalidation policy.
+    /// Creates a tmpfs-backed filesystem instance with a custom filesystem name,
+    /// directory-entry revalidation policy, and mount options.
     pub(in crate::fs) fn new_tmpfs_backing(
         name: &'static str,
         revalidation_policy: RevalidationPolicy,
+        options: MountOptions,
     ) -> Arc<Self> {
         let anon_device_id = AnonDeviceId::acquire().expect("no device ID is available for tmpfs");
         let sb = {
@@ -52,7 +58,7 @@ impl TmpFs {
             super_block.ffree = max_inodes;
             super_block
         };
-        Self::new_with_sb(name, anon_device_id, sb, revalidation_policy)
+        Self::new_with_sb(name, anon_device_id, sb, revalidation_policy, Some(options))
     }
 }
 
@@ -79,8 +85,13 @@ impl FsType for TmpFsType {
         FsProperties::empty()
     }
 
-    fn create(&self, _fs_creation_ctx: &mut FsCreationCtx) -> Result<Arc<dyn FileSystem>> {
-        Ok(TmpFs::new_tmpfs())
+    fn create(&self, fs_creation_ctx: &mut FsCreationCtx) -> Result<Arc<dyn FileSystem>> {
+        let options = MountOptions::parse(fs_creation_ctx.args())?;
+        Ok(TmpFs::new_tmpfs_backing(
+            "tmpfs",
+            RevalidationPolicy::empty(),
+            options,
+        ))
     }
 
     fn sysnode(&self) -> Option<Arc<dyn aster_systree::SysNode>> {

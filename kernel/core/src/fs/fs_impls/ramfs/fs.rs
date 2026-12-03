@@ -19,6 +19,7 @@ use crate::{
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
         pipe::Pipe,
         pseudofs::AnonDeviceId,
+        tmpfs::MountOptions,
         utils::{self, CStr256, DirentVisitor},
         vfs::{
             file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
@@ -45,6 +46,8 @@ pub(crate) struct RamFs {
     revalidation_policy: RevalidationPolicy,
     /// The super block
     sb: SuperBlock,
+    /// The mount options of a tmpfs-backed file system, or `None` for ramfs
+    tmpfs_options: Option<MountOptions>,
     /// Root inode
     root: Arc<RamInode>,
     /// An inode allocator
@@ -67,20 +70,24 @@ impl RamFs {
         anon_device_id: AnonDeviceId,
         sb: SuperBlock,
         revalidation_policy: RevalidationPolicy,
+        tmpfs_options: Option<MountOptions>,
     ) -> Arc<Self> {
+        let root_meta = match &tmpfs_options {
+            Some(options) => {
+                InodeMeta::new_dir(options.root_mode, options.root_uid, options.root_gid)
+            }
+            None => InodeMeta::new_dir(mkmod!(a+rx, u+w), Uid::new_root(), Gid::new_root()),
+        };
         let root_dev_id = anon_device_id.id();
         Arc::new_cyclic(move |weak_fs| Self {
             name,
             _anon_device_id: anon_device_id,
             revalidation_policy,
             sb,
+            tmpfs_options,
             root: Arc::new_cyclic(|weak_root| RamInode {
                 inner: Inner::new_dir(weak_root.clone(), weak_root.clone()),
-                metadata: Mutex::new(InodeMeta::new_dir(
-                    mkmod!(a+rx, u+w),
-                    Uid::new_root(),
-                    Gid::new_root(),
-                )),
+                metadata: Mutex::new(root_meta),
                 ino: ROOT_INO,
                 typ: InodeType::Dir,
                 dir_revalidation_policy: revalidation_policy,
@@ -100,7 +107,7 @@ impl RamFs {
     fn new_internal(name: &'static str) -> Arc<Self> {
         let anon_device_id = AnonDeviceId::acquire().expect("no device ID is available for ramfs");
         let sb = SuperBlock::new(RAMFS_MAGIC, BLOCK_SIZE, NAME_MAX, anon_device_id.id());
-        Self::new_with_sb(name, anon_device_id, sb, RevalidationPolicy::empty())
+        Self::new_with_sb(name, anon_device_id, sb, RevalidationPolicy::empty(), None)
     }
 
     fn alloc_id(&self) -> u64 {
@@ -128,6 +135,11 @@ impl FileSystem for RamFs {
 
     fn max_name_len(&self) -> usize {
         self.sb.namelen
+    }
+
+    fn options(&self) -> Option<String> {
+        let options = self.tmpfs_options.as_ref()?.to_string();
+        (!options.is_empty()).then_some(options)
     }
 
     fn fs_event_subscriber_stats(&self) -> &FsEventSubscriberStats {
