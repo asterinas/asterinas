@@ -20,7 +20,7 @@ macro_rules! __log_prefix {
 use alloc::{boxed::Box, sync::Arc, vec};
 use core::{any::Any, fmt::Debug};
 
-use aster_core::prelude::*;
+use aster_core::{device::fb, prelude::*};
 use aster_device::{
     bus::Driver,
     common::{self, Attr},
@@ -80,11 +80,22 @@ impl Driver<PlatformBus> for SimpleDrmDriver {
         let framebuffer = desc
             .framebuffer()
             .map_err(|err| probe_error(err, "cannot initialize boot framebuffer"))?;
-        let device = SimpleDrmDevice::new(framebuffer)
-            .map_err(|err| probe_error(err, "cannot create DRM device"))?;
+        let fb = fb::register(parent.clone(), framebuffer.clone())
+            .map_err(|err| probe_error(err, "cannot register fbdev device"))?;
 
-        aster_drm::register_device(Arc::new(device))
-            .map_err(|err| probe_error(err, "cannot register DRM device"))
+        let device = match SimpleDrmDevice::new(framebuffer) {
+            Ok(device) => device,
+            Err(err) => {
+                fb::unregister(&fb);
+                return Err(probe_error(err, "cannot create DRM device"));
+            }
+        };
+        if let Err(err) = aster_drm::register_device(Arc::new(device)) {
+            fb::unregister(&fb);
+            return Err(probe_error(err, "cannot register DRM device"));
+        }
+
+        Ok(())
     }
 
     fn on_release(&self, _parent: &Arc<PlatformBusDevice>) {
