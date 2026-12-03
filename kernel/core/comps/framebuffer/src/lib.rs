@@ -18,6 +18,7 @@ pub mod console;
 pub mod device;
 pub mod font;
 pub mod framebuffer;
+pub mod graphics;
 pub mod mode;
 pub mod pixel;
 
@@ -43,5 +44,11 @@ fn init() -> Result<(), ComponentInitError> {
 
     aster_platform::register_device(device.find_pci_parent(), Box::new(device))
         .map_err(|_| ComponentInitError::Unknown)?;
+    Ok(())
+}
+
+#[init_component(process)]
+fn init_in_process() -> Result<(), ComponentInitError> {
+    graphics::init();
     Ok(())
 }
