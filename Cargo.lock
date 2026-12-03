@@ -218,10 +218,13 @@ name = "aster-drm"
 version = "0.1.0"
 dependencies = [
  "aster-core",
+ "aster-device",
+ "aster-systree",
  "aster-util",
  "atomic-integer-wrapper",
  "bitflags 2.13.0",
  "bitvec",
+ "component",
  "device-id",
  "hashbrown 0.14.5",
  "int-to-c-enum",
