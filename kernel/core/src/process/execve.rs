@@ -59,10 +59,13 @@ pub(crate) fn do_execve(
         envp
     );
 
-    let executable_path = executable.path().clone();
     let program_to_load = ProgramToLoad::from_executable(executable, &path_resolver, argv, envp)?;
     let exec_cred = prepare_exec_cred(program_to_load.elf_path(), ctx)?;
 
+    // Record the ELF that is actually loaded, not the path the caller passed.
+    // For a shebang script these differ: Linux reports the interpreter in
+    // /proc/pid/exe, and programs (e.g. BusyBox) rely on it to re-exec themselves.
+    let executable_path = program_to_load.elf_path().clone();
     let new_vmar = VmarHandle::new(ProcessVm::new(executable_path.clone()));
     let elf_load_info = program_to_load.load_to_vmar(&new_vmar, &path_resolver)?;
 
