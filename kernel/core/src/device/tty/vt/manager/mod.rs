@@ -2,7 +2,10 @@
 
 mod console;
 
-use aster_framebuffer::mode::ConsoleMode;
+use aster_framebuffer::{
+    graphics::{self, GraphicsClassDevice},
+    mode::ConsoleMode,
+};
 use console::VtModeType;
 pub(super) use console::{VtConsole, VtMode};
 use ostd::sync::{LocalIrqDisabled, WaitQueue};
@@ -24,6 +27,7 @@ use crate::{
 };
 
 pub(super) struct VtManager {
+    framebuffer: Option<Arc<GraphicsClassDevice>>,
     terminals: [Arc<Tty<VtDriver>>; MAX_CONSOLES],
     /// Protects `VtManagerState` data and serializes VT manager operations.
     state: SpinLock<VtManagerState, LocalIrqDisabled>,
@@ -80,6 +84,7 @@ impl VtManager {
     const DEFAULT_ACTIVE_VT_INDEX: VtIndex = VtIndex::new(1).unwrap();
 
     fn new() -> Result<Self> {
+        let framebuffer = graphics::class().find_device("fb0");
         let terminals = core::array::try_from_fn(|i| {
             let vt_index = VtIndex::new((i + 1) as u8).unwrap();
             let driver = VtDriver::new(vt_index);
@@ -91,7 +96,10 @@ impl VtManager {
         // Initialize default allocated VTs.
         // Reference: <https://elixir.bootlin.com/linux/v6.17/source/drivers/tty/vt/vt.c#L3741-L3749>
         for i in 0..Self::MIN_DEFAULT_ALLOCATED_VT_INDEX.get() {
-            terminals[i as usize].driver().vt_console().allocate();
+            terminals[i as usize]
+                .driver()
+                .vt_console()
+                .allocate(framebuffer.as_ref());
         }
 
         // Activate the default VT.
@@ -101,6 +109,7 @@ impl VtManager {
             .activate();
 
         Ok(Self {
+            framebuffer,
             terminals,
             state: SpinLock::new(VtManagerState::new(Self::DEFAULT_ACTIVE_VT_INDEX)),
             vt_active_wq: WaitQueue::new(),
@@ -295,7 +304,11 @@ impl VtManagerGuard<'_> {
     ///
     /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/drivers/tty/vt/vt.c#L1053>
     pub(super) fn allocate_vt(&self, index: VtIndex) {
-        self.manager.vt(index).driver().vt_console().allocate();
+        self.manager
+            .vt(index)
+            .driver()
+            .vt_console()
+            .allocate(self.manager.framebuffer.as_ref());
     }
 
     /// Disallocates all VTs except VT1 since it's the default VT and always open.

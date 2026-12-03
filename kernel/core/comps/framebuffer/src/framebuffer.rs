@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 
 use ostd::{
     Error, Result,
@@ -9,7 +9,6 @@ use ostd::{
     mm::{CachePolicy, HasSize, PAGE_SIZE, VmIo},
     sync::Mutex,
 };
-use spin::Once;
 
 use crate::pixel::{Pixel, PixelFormat, RenderedPixel};
 
@@ -56,8 +55,6 @@ struct FbCmap {
     /// Color map entries
     entries: Vec<ColorMapEntry>,
 }
-
-pub static FRAMEBUFFER: Once<Arc<FrameBuffer>> = Once::new();
 
 impl FrameBuffer {
     pub(super) fn new(args: BootloaderFramebufferArg) -> Result<Self> {
