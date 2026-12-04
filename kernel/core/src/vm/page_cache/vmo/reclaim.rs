@@ -9,7 +9,7 @@ use ostd::mm::HasPaddr;
 use super::{BackedVmo, VmoFlags};
 use crate::{
     prelude::*,
-    vm::page_cache::{CachePage, CachePageExt},
+    vm::page_cache::{CachePage, CachePageExt, Vmo, reclaim},
 };
 
 /// The outcome of inspecting one reclaim candidate.
@@ -78,7 +78,29 @@ impl BackedVmo<'_> {
             return ReclaimResult::Stale;
         }
         locked_page.set_evicted();
-        cursor.remove().unwrap();
+        let removed_page = cursor.remove().unwrap();
+        reclaim::cancel(&removed_page);
         ReclaimResult::Removed
+    }
+}
+
+impl Vmo {
+    /// Releases all pages when the last VMO handle is dropped.
+    pub(super) fn clear_pages(&self) {
+        let mut pages = self.pages.lock();
+        // Anonymous VMOs never publish pages. A VMO whose backend has
+        // expired may still have pages in the reclaim queues.
+        if self.has_backend() {
+            let mut cursor = pages.cursor(0);
+            loop {
+                if let Some(page) = cursor.load() {
+                    reclaim::cancel(&page);
+                }
+                if cursor.next_present().is_none() {
+                    break;
+                }
+            }
+        }
+        pages.clear();
     }
 }
