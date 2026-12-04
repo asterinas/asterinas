@@ -175,7 +175,7 @@ fn prepare_exec_cred(elf_path: &Path, ctx: &Context) -> Result<ExecCred> {
     } else {
         None
     };
-    let setgid = if elf_mode.has_set_gid() {
+    let setgid = if elf_mode.has_set_gid() && elf_mode.is_group_executable() {
         Some(elf_path.group()?)
     } else {
         None
