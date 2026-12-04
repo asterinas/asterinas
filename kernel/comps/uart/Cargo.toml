@@ -11,6 +11,7 @@ component.workspace = true
 inherit-methods-macro.workspace = true
 ostd.workspace = true
 spin.workspace = true
+uart_16550.workspace = true
 
 [target.riscv64imac-unknown-none-elf.dependencies]
 aster-util.workspace = true
