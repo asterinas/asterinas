@@ -35,6 +35,7 @@ use crate::{
         page_cache::{
             CachePage, CachePageExt, CachePageMeta, ErrorRecord, LockedCachePage, PageCacheBackend,
             PageRun, Readahead, cache_page::PageFlags, readahead::ReadaheadTrigger,
+            reclaim as page_reclaim,
         },
         vmar::Rmap,
     },
@@ -411,6 +412,9 @@ impl Vmo {
     ) -> Result<(usize, CachePage), VmoCommitError> {
         let index = cursor.index() as usize;
         if let Some(page) = cursor.load() {
+            if self.has_backend() {
+                page.metadata().mark_referenced();
+            }
             if page.state().is_evicted() {
                 return Err(VmoCommitError::NeedIo { index });
             }
@@ -514,7 +518,12 @@ impl Vmo {
         // synchronize via the page table lock. Either the mapped item will be unmapped below or the
         // page fault handler will commit the page and be blocked on the reverse-mapping lock.
         loop {
-            cursor.remove();
+            if let Some(page) = cursor.remove()
+                && self.has_backend()
+            {
+                // The backend may have expired after the page entered the reclaim queues.
+                page_reclaim::cancel(&page);
+            }
             let page_idx = cursor.next_present();
             if page_idx.is_none_or(|idx| idx >= page_idx_range.end as u64) {
                 break;
@@ -774,6 +783,9 @@ impl Vmo {
                 return Some(index);
             };
 
+            if self.has_backend() {
+                page.metadata().mark_referenced();
+            }
             pages.push((index, page.clone()));
             if stop_fn(&page) {
                 return None;
@@ -1173,7 +1185,8 @@ impl<'a> BackedVmo<'a> {
                 .load()
                 .is_some_and(|entry| entry.paddr() == page.paddr())
             {
-                cursor_mut.remove().unwrap();
+                let removed_page = cursor_mut.remove().unwrap();
+                page_reclaim::cancel(&removed_page);
             }
         }
 
@@ -1226,10 +1239,16 @@ impl<'a> BackedVmo<'a> {
 
                 let mut cursor = locked_pages.cursor_mut(page_idx as u64);
                 if let Some(page) = cursor.load() {
+                    page.metadata().mark_referenced();
                     page.clone()
                 } else {
                     let page = self.vmo.alloc_uninit(page_idx)?;
                     cursor.store(page.clone());
+                    // Publish before releasing the `XArray` lock so removal cannot
+                    // cancel a page before it enters reclaim tracking.
+                    if self.is_reclaimable() {
+                        page_reclaim::publish(&page);
+                    }
                     page
                 }
             };
@@ -1297,6 +1316,7 @@ impl<'a> BackedVmo<'a> {
 
         loop {
             if let Some(page) = cursor_mut.remove() {
+                page_reclaim::cancel(&page);
                 removed_pages.push((index, page.clone()));
             }
 
@@ -1371,6 +1391,9 @@ impl<'a> BackedVmo<'a> {
             }
 
             cursor.store(locked_page.clone());
+            if self.is_reclaimable() {
+                page_reclaim::publish(&locked_page);
+            }
             pages.push(locked_page);
             page_idx += 1;
         }

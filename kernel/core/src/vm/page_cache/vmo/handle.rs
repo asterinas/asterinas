@@ -60,7 +60,7 @@ impl Drop for VmoHandle {
     fn drop(&mut self) {
         if self.0.num_handles.fetch_sub(1, Ordering::Release) == 1 {
             core::sync::atomic::fence(Ordering::Acquire);
-            self.0.pages.lock().clear();
+            self.0.clear_pages();
         }
     }
 }
