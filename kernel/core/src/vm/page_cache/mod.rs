@@ -19,7 +19,7 @@
 //!   the page array, commits pages on demand, and is the abstraction shared
 //!   with page-fault and mapping code.
 //! - [`CachePage`] stores cached page contents, while
-//!   [`cache_page::PageState`] records whether those contents are uninitialized,
+//!   [`cache_page::PageFlags`] records whether those contents are uninitialized,
 //!   clean, or dirty.
 //! - [`PageCacheBackend`] is the storage-facing contract used
 //!   to make a page readable or durable. [`BlockAsPageCacheBackend`] is a
@@ -45,8 +45,7 @@
 //! # Synchronization Model
 //!
 //! The page-cache subsystem serializes per-page state transitions, including
-//! the backend page states in [`cache_page::PageState`] and the auxiliary
-//! writeback tracking bit in [`CachePageMeta`].
+//! the state and writeback bits in [`cache_page::PageFlags`].
 //!
 //! [`PageCache`] is stored inside a filesystem-level lock or inode lock. It
 //! prevents conflicting buffered I/O and resizing. However, it cannot prevent
@@ -310,7 +309,7 @@ impl PageCache {
 
     /// Evicts clean pages within the specified range from the page cache.
     ///
-    /// Only pages in the `UpToDate` state are removed. Dirty and uninitialized
+    /// Only initialized clean pages are removed. Dirty and uninitialized
     /// pages are left in place. This is useful for invalidating cached data that
     /// is no longer needed and can be re-read from the backend if necessary
     /// (e.g., before direct I/O operations).
@@ -705,9 +704,9 @@ fn prepare_read_page(locked_page: LockedCachePage) -> (BioSegment, BioCompleteFn
     let complete_fn = Box::new(move |status| {
         if status == BioStatus::Zeros {
             locked_page.fill_zeros(0, PAGE_SIZE).unwrap();
-            locked_page.set_up_to_date();
+            locked_page.set_initialized();
         } else if status == BioStatus::Complete {
-            locked_page.set_up_to_date();
+            locked_page.set_initialized();
         }
         // Dropping `locked_page` releases the page lock.
     });
