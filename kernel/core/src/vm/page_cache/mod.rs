@@ -55,21 +55,22 @@
 //!
 //! A complete overview of how cached file I/O ("read"/"write" below),
 //! `O_DIRECT` file I/O ("read (direct)"/"write (direct)"), page cache
-//! management operations ("resize"/"flush"/"evict"), and page faults
+//! management operations ("resize"/"flush"/"evict"/"reclaim"), and page faults
 //! ("fault (load)"/"fault (store)") interact with each other when they are
 //! invoked concurrently is shown below.
 //!
-//! |                | read            | write           | read (direct) | write (direct)  | resize      | flush       | evict       | fault (load) | fault (store) |
-//! |----------------|-----------------|-----------------|---------------|-----------------|-------------|-------------|-------------|--------------|---------------|
-//! | read           | N/A             |                 |               |                 |             |             |             |              |               |
-//! | write          | inode*          | inode*          |               |                 |             |             |             |              |               |
-//! | read (direct)  | N/A             | (flush)         | N/A           |                 |             |             |             |              |               |
-//! | write (direct) | (flush + evict) | (flush + evict) | inode*        | inode*          |             |             |             |              |               |
-//! | resize         | inode           | inode           | inode         | inode           | inode       |             |             |              |               |
-//! | flush          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page |             |              |               |
-//! | evict          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page | rmap + page |              |               |
-//! | fault (load)   | N/A             | N/A             | N/A           | (flush + evict) | PT + xarray | N/A         | PT + page   | N/A          |               |
-//! | fault (store)  | N/A             | N/A             | (flush)       | (flush + evict) | PT + xarray | PT + page   | PT + page   | N/A          | N/A           |
+//! |                | read            | write           | read (direct) | write (direct)  | resize      | flush       | evict       | fault (load) | fault (store) | reclaim     |
+//! |----------------|-----------------|-----------------|---------------|-----------------|-------------|-------------|-------------|--------------|---------------|-------------|
+//! | read           | N/A             |                 |               |                 |             |             |             |              |               |             |
+//! | write          | inode*          | inode*          |               |                 |             |             |             |              |               |             |
+//! | read (direct)  | N/A             | (flush)         | N/A           |                 |             |             |             |              |               |             |
+//! | write (direct) | (flush + evict) | (flush + evict) | inode*        | inode*          |             |             |             |              |               |             |
+//! | resize         | inode           | inode           | inode         | inode           | inode       |             |             |              |               |             |
+//! | flush          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page |             |              |               |             |
+//! | evict          | N/A             | page            | (flush)       | (flush + evict) | rmap + page | rmap + page | rmap + page |              |               |             |
+//! | fault (load)   | N/A             | N/A             | N/A           | (flush + evict) | PT + xarray | N/A         | PT + page   | N/A          |               |             |
+//! | fault (store)  | N/A             | N/A             | (flush)       | (flush + evict) | PT + xarray | PT + page   | PT + page   | N/A          | N/A           |             |
+//! | reclaim        | N/A             | page            | N/A           | N/A             | rmap + page | rmap + page | rmap + page | TODO         | TODO          | rmap + page |
 //!
 //! The annotations in the table are explained below.
 //!
@@ -89,10 +90,9 @@
 //!    yet enforced at the page cache layer or the Rust type level (i.e.,
 //!    [`PageCache`] operations do not yet take `&mut self`).
 //!
-//!  - In this table, `flush` and `evict` are assumed to be able to be called
-//!    without holding the inode lock (e.g., under memory pressure). But as we
-//!    have not implemented any related mechanisms, they can currently only be
-//!    called from the filesystem while holding at least the inode read lock.
+//!  - Explicit `flush` and `evict` are called by filesystems while holding at
+//!    least the inode read lock. Background reclaim uses a separate `reclaim`
+//!    interface without holding a filesystem or inode lock.
 //!
 //!  - For interactions between page faults and page cache management, the
 //!    correct order of multiple locks is important to ensure that the cached
