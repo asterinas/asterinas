@@ -26,6 +26,10 @@ TEST_PLATFORM ?= asterinas
 
 ifeq ($(TEST_PLATFORM),asterinas)
 C_FLAGS += -D__asterinas__
+else ifeq ($(TEST_PLATFORM),linux_vm)
+C_FLAGS += -D__linux_vm__
+else ifneq ($(TEST_PLATFORM),linux)
+$(error Unsupported TEST_PLATFORM '$(TEST_PLATFORM)' (expected: asterinas, linux, linux_vm))
 endif
 
 ifneq ($(C_OBJS_FILTER),)
