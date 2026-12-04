@@ -41,7 +41,7 @@ use crate::{
     prelude::*,
     process::{Gid, Uid},
     util::ReadWithLen,
-    vm::page_cache::{BlockAsPageCacheBackend, PageCache, Vmo},
+    vm::page_cache::{BlockAsPageCacheBackend, PageCache, VmoHandle},
 };
 
 /// Inode number
@@ -1561,8 +1561,8 @@ impl Inode for ExfatInode {
         self.inner.read().fs()
     }
 
-    fn page_cache(&self) -> Option<Arc<Vmo>> {
-        Some(self.inner.read().page_cache.as_vmo().clone())
+    fn page_cache(&self) -> Option<VmoHandle> {
+        Some(self.inner.read().page_cache.as_vmo().clone_handle())
     }
 
     fn create(

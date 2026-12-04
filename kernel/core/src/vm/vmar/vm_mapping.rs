@@ -31,14 +31,14 @@ use crate::{
     prelude::*,
     process::LockedHeap,
     vm::{
-        page_cache::{CachePage, Vmo, VmoCommitError, VmoMapMode},
+        page_cache::{CachePage, Vmo, VmoCommitError, VmoHandle, VmoMapMode},
         perms::VmPerms,
     },
 };
 
 /// A memory mapping for a range of virtual addresses in a [`Vmar`].
 ///
-/// A `VmMapping` can be bound with a [`Vmo`] which can provide physical pages
+/// A `VmMapping` can be bound with a [`VmoHandle`] which can provide physical pages
 /// for the mapping. Such mappings are called VMO-backed mappings. Generally, a
 /// VMO-backed mapping is a file-backed mapping. There are also some exceptions
 /// where the pages that need to be mapped are not in a file, but the mappings
@@ -198,7 +198,7 @@ impl VmMapping {
     /// Returns a reference to the VMO for reverse mappings.
     ///
     /// This method will return `Some(_)` if this mapping is VMO-backed.
-    pub(super) fn vmo_for_rmap(&self) -> Option<&Arc<Vmo>> {
+    pub(super) fn vmo_for_rmap(&self) -> Option<&VmoHandle> {
         self.vmo().map(|vmo| vmo.vmo())
     }
 
@@ -235,7 +235,7 @@ impl VmMapping {
 
         let offset = mapped_vmo.offset() + (addr - self.map_to_addr);
 
-        Ok(Some((Arc::downgrade(mapped_vmo.vmo()), offset)))
+        Ok(Some((mapped_vmo.vmo().clone_weak(), offset)))
     }
 
     /// Returns whether this mapping can be expanded.
@@ -317,7 +317,7 @@ impl VmMapping {
                 use crate::vdso::{VDSO_VMO_LAYOUT, vdso_vmo};
 
                 if let Some(vdso_vmo) = vdso_vmo()
-                    && Arc::ptr_eq(vmo.vmo(), &vdso_vmo)
+                    && vmo.vmo() == &vdso_vmo
                 {
                     let offset = vmo.offset();
                     if offset == VDSO_VMO_LAYOUT.data_segment_offset {
@@ -923,11 +923,11 @@ impl MappedMemory {
     }
 }
 
-/// A wrapper that represents a mapped [`Vmo`] and provide required functionalities
+/// A wrapper that represents a mapped [`VmoHandle`] and provide required functionalities
 /// that need to be provided to mappings from the VMO.
 #[derive(Debug)]
 pub(super) struct MappedVmo {
-    vmo: Arc<Vmo>,
+    vmo: VmoHandle,
     /// Represents the mapped offset in the VMO for the mapping.
     offset: usize,
     /// Whether the VMO's writable mappings need to be tracked, and the
@@ -937,7 +937,7 @@ pub(super) struct MappedVmo {
 
 impl MappedVmo {
     /// Creates a `MappedVmo` used for the mapping.
-    pub(super) fn new(vmo: Arc<Vmo>, offset: usize, is_writable_tracked: bool) -> Result<Self> {
+    pub(super) fn new(vmo: VmoHandle, offset: usize, is_writable_tracked: bool) -> Result<Self> {
         if is_writable_tracked {
             vmo.writable_mapping_status().map()?;
         }
@@ -1004,7 +1004,7 @@ impl MappedVmo {
     }
 
     /// Gets a reference to the underlying VMO.
-    pub(crate) fn vmo(&self) -> &Arc<Vmo> {
+    pub(crate) fn vmo(&self) -> &VmoHandle {
         &self.vmo
     }
 
@@ -1025,7 +1025,7 @@ impl MappedVmo {
         }
 
         Self {
-            vmo: self.vmo.clone(),
+            vmo: self.vmo.clone_handle(),
             offset,
             is_writable_tracked: self.is_writable_tracked,
         }
@@ -1073,7 +1073,7 @@ fn try_merge(left: &VmMapping, right: &VmMapping) -> Option<VmMapping> {
             let l_vmo = l_vmo_obj.vmo();
             let r_vmo = r_vmo_obj.vmo();
 
-            if Arc::ptr_eq(l_vmo, r_vmo) {
+            if l_vmo == r_vmo {
                 let is_offset_contiguous =
                     l_vmo_obj.offset() + left.map_size() == r_vmo_obj.offset();
                 if !is_offset_contiguous {

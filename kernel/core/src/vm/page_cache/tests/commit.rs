@@ -25,7 +25,7 @@ fn shares_cold_read() {
     backend.set_persisted_page_bytes(0, &[0x6b; PAGE_SIZE]);
 
     let page_cache = base::new_backend_page_cache(&backend, 1);
-    let vmo = page_cache.as_vmo().clone();
+    let vmo = page_cache.as_vmo().clone_handle();
     // The first page-fault style probe should report that backend I/O is
     // needed because the page has not been committed yet.
     assert!(matches!(
@@ -39,7 +39,7 @@ fn shares_cold_read() {
     // Start one blocking commit to issue the backend read. Other faulting
     // callers for the same page should observe the in-progress initialization.
     let first_thread = {
-        let vmo = vmo.clone();
+        let vmo = vmo.clone_handle();
         let first_commit_finished = first_commit_finished.clone();
         ThreadOptions::new(move || {
             vmo.commit_on(0, VmoMapMode::SharedRead).unwrap();
@@ -57,7 +57,7 @@ fn shares_cold_read() {
     // A second blocking commit should join the same initialization instead of
     // submitting a duplicate read BIO for the same page.
     let second_thread = {
-        let vmo = vmo.clone();
+        let vmo = vmo.clone_handle();
         let second_commit_finished = second_commit_finished.clone();
         ThreadOptions::new(move || {
             vmo.commit_on(0, VmoMapMode::SharedRead).unwrap();
@@ -94,7 +94,7 @@ fn returns_read_errors() {
     backend.set_completion(IoKind::Read, IoCompletion::Deferred);
 
     let page_cache = base::new_backend_page_cache(&backend, 1);
-    let vmo = page_cache.as_vmo().clone();
+    let vmo = page_cache.as_vmo().clone_handle();
     let first_error = Arc::new(Mutex::new(None::<Errno>));
     let second_error = Arc::new(Mutex::new(None::<Errno>));
 
@@ -102,7 +102,7 @@ fn returns_read_errors() {
     // the same page then goes through `ensure_init()` and should also return
     // promptly once initialization fails.
     let first_thread = {
-        let vmo = vmo.clone();
+        let vmo = vmo.clone_handle();
         let first_error = first_error.clone();
         ThreadOptions::new(move || {
             *first_error.lock() = Some(
@@ -117,7 +117,7 @@ fn returns_read_errors() {
     backend.wait_for_deferred_bios(IoKind::Read, 1);
 
     let second_thread = {
-        let vmo = vmo.clone();
+        let vmo = vmo.clone_handle();
         let second_error = second_error.clone();
         ThreadOptions::new(move || {
             *second_error.lock() = Some(
