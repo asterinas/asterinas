@@ -55,7 +55,21 @@ fn create_init_process(
     let fs = ThreadFsInfo::new(path_resolver);
 
     let pid = allocate_posix_tid();
-    let vmar = VmarHandle::new(ProcessVm::new(executable_path.clone()));
+
+    // Resolve the program before creating the ProcessVm so that the recorded
+    // executable path is the ELF actually loaded. For a shebang script this is the
+    // interpreter (e.g. /bin/sh), which is what Linux reports in /proc/pid/exe.
+    let (program_to_load, executable_abs_path) = {
+        let resolver = fs.resolver().read();
+        let executable_abs_path = resolver.make_abs_path(&executable_path).into_string();
+        let shebang_script_path =
+            ShebangScriptPath::Accessible(CString::new(executable_abs_path.clone()).unwrap());
+        let executable = UndetectedExecutable::open(executable_path.clone(), shebang_script_path)?;
+        let program_to_load = ProgramToLoad::from_executable(executable, &resolver, argv, envp)?;
+        (program_to_load, executable_abs_path)
+    };
+
+    let vmar = VmarHandle::new(ProcessVm::new(program_to_load.elf_path().clone()));
     let resource_limits = new_resource_limits_for_init();
     let nice = Nice::default();
     let oom_score_adj = 0;
@@ -72,7 +86,14 @@ fn create_init_process(
         user_ns,
     );
 
-    let init_task = create_init_task(pid, &init_proc, fs, vmar, executable_path, argv, envp)?;
+    let init_task = create_init_task(
+        pid,
+        &init_proc,
+        fs,
+        vmar,
+        program_to_load,
+        executable_abs_path,
+    )?;
     init_proc.tasks().lock().insert(init_task).unwrap();
 
     Ok(init_proc)
@@ -98,25 +119,15 @@ fn create_init_task(
     process: &Arc<Process>,
     fs: ThreadFsInfo,
     vmar: VmarHandle,
-    executable_path: Path,
-    argv: Vec<CString>,
-    envp: Vec<CString>,
+    program_to_load: ProgramToLoad,
+    executable_abs_path: String,
 ) -> Result<Arc<Task>> {
     let credentials = Credentials::new_root();
 
-    let (elf_load_info, executable_abs_path) = {
+    let elf_load_info = {
         let path_resolver = fs.resolver().read();
-        let executable_abs_path = path_resolver.make_abs_path(&executable_path).into_string();
-        let shebang_script_path =
-            ShebangScriptPath::Accessible(CString::new(executable_abs_path.clone()).unwrap());
-
-        let executable = UndetectedExecutable::open(executable_path.clone(), shebang_script_path)?;
-        let program_to_load =
-            ProgramToLoad::from_executable(executable, &path_resolver, argv, envp)?;
         let vmar = process.lock_vmar();
-        let elf_load_info = program_to_load.load_to_vmar(vmar.unwrap(), &path_resolver)?;
-
-        (elf_load_info, executable_abs_path)
+        program_to_load.load_to_vmar(vmar.unwrap(), &path_resolver)?
     };
 
     let mut user_ctx = UserContext::default();
