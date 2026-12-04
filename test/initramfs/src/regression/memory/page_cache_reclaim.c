@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#define _GNU_SOURCE
+
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/sysinfo.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "../common/test.h"
+
+#define TEST_FILE "/ext2/page_cache_reclaim"
+#define READ_SIZE (1024 * 1024)
+#define MAX_RECLAIM_WAITS 1000
+
+static const char zeros[READ_SIZE];
+static pthread_barrier_t ready;
+static size_t total_bytes, file_bytes, ballast_bytes, page_size;
+static char *ballast;
+static int fd, num_workers;
+
+struct worker {
+	pthread_t thread;
+	int index;
+};
+
+static void *read_file(void *arg)
+{
+	int index = ((struct worker *)arg)->index;
+	char *buffer = CHECK_WITH(malloc(READ_SIZE), _ret != NULL);
+	memset(buffer, 0, READ_SIZE);
+
+	/* Anonymous pages create pressure without filling the reclaim queue. */
+	size_t start =
+		ballast_bytes / page_size * index / num_workers * page_size;
+	size_t end = ballast_bytes / page_size * (index + 1) / num_workers *
+		     page_size;
+	for (size_t offset = start; offset < end; offset += page_size)
+		ballast[offset] = 1;
+
+	CHECK_WITH(pthread_barrier_wait(&ready),
+		   _ret == 0 || _ret == PTHREAD_BARRIER_SERIAL_THREAD);
+
+	int reclaim_waits = 0;
+	for (size_t offset = index * READ_SIZE; offset < file_bytes;
+	     offset += num_workers * READ_SIZE) {
+		CHECK_WITH(pread(fd, buffer, READ_SIZE, offset),
+			   _ret == READ_SIZE &&
+				   memcmp(buffer, zeros, READ_SIZE) == 0);
+
+		/*
+		 * Give background reclaim time to catch up. Bound the total
+		 * wait to ten seconds so kernels without reclaim eventually
+		 * reach an allocation failure instead of hanging here.
+		 */
+		struct sysinfo info;
+		CHECK(sysinfo(&info));
+		while ((size_t)info.freeram * info.mem_unit <
+			       total_bytes / 16 &&
+		       reclaim_waits < MAX_RECLAIM_WAITS) {
+			struct timespec pause = { .tv_nsec = 10000000 };
+			CHECK(nanosleep(&pause, NULL));
+			reclaim_waits++;
+			CHECK(sysinfo(&info));
+		}
+	}
+
+	free(buffer);
+	return NULL;
+}
+
+/*
+ * Sparse ext2 holes create clean cache pages without data-block I/O.
+ * Keep the inode and anonymous pages alive until all reads finish:
+ * completing the reads then requires reclaiming earlier cache pages.
+ */
+FN_TEST(read_file_under_memory_pressure)
+{
+	fd = TEST_SUCC(open(TEST_FILE, O_CREAT | O_EXCL | O_RDWR, 0600));
+	TEST_SUCC(unlink(TEST_FILE));
+
+	struct sysinfo info;
+	TEST_SUCC(sysinfo(&info));
+	total_bytes = (size_t)info.totalram * info.mem_unit;
+	size_t free_bytes = (size_t)info.freeram * info.mem_unit;
+	page_size = TEST_RES(sysconf(_SC_PAGESIZE), _ret > 0);
+
+	/* Leave an eighth of RAM for file cache, then read a fifth of RAM. */
+	ballast_bytes =
+		free_bytes > total_bytes / 8 ? free_bytes - total_bytes / 8 : 0;
+	ballast_bytes = ballast_bytes / page_size * page_size;
+	file_bytes = (total_bytes / 5 / READ_SIZE + 1) * READ_SIZE;
+	TEST_SUCC(ftruncate(fd, file_bytes));
+
+	if (ballast_bytes != 0)
+		ballast = TEST_RES(mmap(NULL, ballast_bytes,
+					PROT_READ | PROT_WRITE,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+				   _ret != MAP_FAILED);
+
+	/* Use one reader per CPU to also consume CPU-local free memory. */
+	cpu_set_t allowed_cpus;
+	TEST_SUCC(sched_getaffinity(0, sizeof(allowed_cpus), &allowed_cpus));
+	num_workers = CPU_COUNT(&allowed_cpus);
+	struct worker *workers =
+		TEST_RES(calloc(num_workers, sizeof(*workers)), _ret != NULL);
+	TEST_SUCC(pthread_barrier_init(&ready, NULL, num_workers));
+
+	int index = 0;
+	for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+		if (!CPU_ISSET(cpu, &allowed_cpus))
+			continue;
+
+		cpu_set_t affinity;
+		CPU_ZERO(&affinity);
+		CPU_SET(cpu, &affinity);
+
+		/* New threads inherit affinity; existing threads need not migrate. */
+		TEST_SUCC(sched_setaffinity(0, sizeof(affinity), &affinity));
+		workers[index].index = index;
+		TEST_SUCC(pthread_create(&workers[index].thread, NULL,
+					 read_file, &workers[index]));
+		index++;
+	}
+	TEST_SUCC(sched_setaffinity(0, sizeof(allowed_cpus), &allowed_cpus));
+
+	for (int i = 0; i < num_workers; i++)
+		TEST_SUCC(pthread_join(workers[i].thread, NULL));
+
+	if (ballast_bytes != 0)
+		TEST_SUCC(munmap(ballast, ballast_bytes));
+	TEST_SUCC(close(fd));
+	TEST_SUCC(pthread_barrier_destroy(&ready));
+	free(workers);
+}
+END_TEST()
