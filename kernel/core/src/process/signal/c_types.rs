@@ -6,7 +6,7 @@
 use inherit_methods_macro::inherit_methods;
 use ostd::arch::cpu::context::UserContext;
 
-use super::sig_num::SigNum;
+use super::{constants, sig_num::SigNum};
 use crate::{
     arch::cpu::SigContext,
     prelude::*,
@@ -95,6 +95,57 @@ impl siginfo_t {
     pub(crate) fn si_addr(&self) -> Vaddr {
         self.siginfo_fields.sigfault().addr
     }
+
+    pub(crate) fn pid_uid(&self) -> (Pid, Uid) {
+        let piduid = *self.siginfo_fields.common().first.piduid();
+        (piduid.pid, piduid.uid)
+    }
+
+    pub(crate) fn sigval(&self) -> sigval_t {
+        *self.siginfo_fields.common().second.value()
+    }
+
+    pub(crate) fn layout(&self) -> SigInfoLayout {
+        match self.si_code {
+            constants::SI_USER | constants::SI_KERNEL => SigInfoLayout::Kill,
+            constants::SI_TIMER | constants::SI_SIGIO => SigInfoLayout::Other,
+            constants::SI_DETHREAD..constants::SI_USER | constants::SI_ASYNCNL => SigInfoLayout::Rt,
+            code if code < 0 => SigInfoLayout::UnknownRt,
+            code => {
+                let sig_num = u8::try_from(self.si_signo)
+                    .ok()
+                    .and_then(|num| SigNum::try_from(num).ok());
+                let (max_code, known_layout) = match sig_num {
+                    Some(constants::SIGCHLD) => (constants::NSIGCHLD, SigInfoLayout::Kill),
+                    Some(constants::SIGILL) => (constants::NSIGILL, SigInfoLayout::Other),
+                    Some(constants::SIGFPE) => (constants::NSIGFPE, SigInfoLayout::Other),
+                    Some(constants::SIGSEGV) => (constants::NSIGSEGV, SigInfoLayout::Other),
+                    Some(constants::SIGBUS) => (constants::NSIGBUS, SigInfoLayout::Other),
+                    Some(constants::SIGTRAP) => (constants::NSIGTRAP, SigInfoLayout::Other),
+                    Some(constants::SIGSYS) => (constants::NSIGSYS, SigInfoLayout::Other),
+                    // Signals without specific codes may carry `POLL_*` via `F_SETSIG`.
+                    _ => (constants::NSIGPOLL, SigInfoLayout::Other),
+                };
+                if code <= max_code {
+                    known_layout
+                } else if code <= constants::NSIGPOLL {
+                    SigInfoLayout::UnknownOther
+                } else {
+                    SigInfoLayout::UnknownKill
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SigInfoLayout {
+    Kill,
+    Rt,
+    Other,
+    UnknownKill,
+    UnknownRt,
+    UnknownOther,
 }
 
 #[pod_union]
