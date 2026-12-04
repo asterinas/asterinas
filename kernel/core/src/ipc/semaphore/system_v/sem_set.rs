@@ -4,10 +4,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use aster_rights::ReadOp;
 
-use super::sem::{
-    PendingBlocker, PendingOp, Semaphore, Status, update_pending_alter, wake_const_ops,
+use super::{
+    PermissionMode,
+    sem::{PendingBlocker, PendingOp, Semaphore, Status, update_pending_alter, wake_const_ops},
 };
 use crate::{
+    fs::file::InodeMode,
     ipc::{IpcKey, IpcPermission},
     prelude::*,
     process::{Credentials, Pid},
@@ -210,6 +212,34 @@ impl SemaphoreSet {
 
     pub(crate) fn permission(&self) -> &IpcPermission {
         &self.permission
+    }
+
+    /// Checks whether the given credentials allow the requested operations.
+    ///
+    /// The requested bits are matched against the owner, group or other class of
+    /// the permission mode, as Linux's `ipcperms()` does.
+    pub(crate) fn check_permission(
+        &self,
+        required: PermissionMode,
+        credentials: &Credentials<ReadOp>,
+    ) -> Result<()> {
+        let mode = InodeMode::from_bits_truncate(self.permission.mode());
+
+        let (readable, writable) = if self.permission.uid() == credentials.fsuid() {
+            (mode.is_owner_readable(), mode.is_owner_writable())
+        } else if credentials.has_group_for_fs_access(self.permission.gid()) {
+            (mode.is_group_readable(), mode.is_group_writable())
+        } else {
+            (mode.is_other_readable(), mode.is_other_writable())
+        };
+
+        if (required.contains(PermissionMode::READ) && !readable)
+            || (required.contains(PermissionMode::ALTER) && !writable)
+        {
+            return Err(errno!(EACCES, "the permission is denied"));
+        }
+
+        Ok(())
     }
 
     fn update_ctime(&self) {
