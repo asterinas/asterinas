@@ -146,6 +146,10 @@ pub(super) struct GptEntry {
 }
 
 impl GptEntry {
+    fn fits_in(slot_size: u32) -> bool {
+        slot_size as usize >= size_of::<Self>()
+    }
+
     fn is_valid(&self) -> bool {
         self.type_guid != [0; 16]
     }
@@ -162,6 +166,25 @@ pub(super) fn parse(device: &Arc<dyn BlockDevice>) -> Option<Vec<Option<Partitio
     };
 
     partitions.iter().any(|p| p.is_some()).then_some(partitions)
+}
+
+#[cfg(ktest)]
+mod entry_length_tests {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn gpt_rejects_short_entry_slots() {
+        assert!(!GptEntry::fits_in(size_of::<GptEntry>() as u32 - 1));
+    }
+
+    #[ktest]
+    fn gpt_accepts_complete_entry_slots() {
+        let minimum = size_of::<GptEntry>() as u32;
+        assert!(GptEntry::fits_in(minimum));
+        assert!(GptEntry::fits_in(minimum * 2));
+    }
 }
 
 fn parse_mbr(device: &Arc<dyn BlockDevice>, mbr: &MbrHeader) -> Vec<Option<PartitionInfo>> {
@@ -217,7 +240,7 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     // The primary GPT Header must be located in LBA 1.
     let gpt = device.read_val::<GptHeader>(SECTOR_SIZE).unwrap();
 
-    if !gpt.check_signature() {
+    if !gpt.check_signature() || !GptEntry::fits_in(gpt.size_of_partition_entry) {
         return partitions;
     }
 
