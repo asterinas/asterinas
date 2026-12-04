@@ -88,7 +88,7 @@ impl Readahead {
     /// `request_start_idx` identifies the first page of this read for stream detection.
     pub(super) fn on_read_miss(
         &self,
-        vmo: &Vmo,
+        vmo: &Arc<Vmo>,
         read_pages: Range<usize>,
         request_start_idx: usize,
     ) {
@@ -107,7 +107,7 @@ impl Readahead {
     /// Continues readahead from a marked page collected by a buffered read.
     pub(super) fn on_read_marker(
         &self,
-        vmo: &Vmo,
+        vmo: &Arc<Vmo>,
         page_idx: usize,
         page: &CachePage,
         nr_read_pages: usize,
@@ -146,7 +146,7 @@ impl Readahead {
     /// The caller must release page-table locks and enable preemption first.
     /// This method does not wait for the requested page to become readable.
     /// The caller must still resolve the fault and load the demand page if necessary.
-    pub(crate) fn on_fault(&self, vmo: &Vmo, page_idx: usize) {
+    pub(crate) fn on_fault(&self, vmo: &Arc<Vmo>, page_idx: usize) {
         let Some(mut state) = self.state.try_lock() else {
             return;
         };
@@ -191,7 +191,7 @@ impl ReadaheadState {
     /// Selects a readahead window based on the faulting page's cache status.
     ///
     /// Returns the page-index range to prefetch, or `None` to skip readahead.
-    fn on_fault(&mut self, vmo: &Vmo, page_idx: usize) -> Option<Range<usize>> {
+    fn on_fault(&mut self, vmo: &Arc<Vmo>, page_idx: usize) -> Option<Range<usize>> {
         let trigger = vmo.take_readahead_trigger(page_idx)?;
         match trigger {
             ReadaheadTrigger::CacheMiss => {

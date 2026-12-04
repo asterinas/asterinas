@@ -201,7 +201,7 @@ impl BlockAsPageCacheBackend for InodeBlockManager {
                     let hole_len = hole_range.len();
                     for locked_page in pages.by_ref().take(hole_len) {
                         locked_page.fill_zeros(0, PAGE_SIZE).unwrap();
-                        locked_page.set_up_to_date();
+                        locked_page.set_initialized();
                     }
                 }
             }
