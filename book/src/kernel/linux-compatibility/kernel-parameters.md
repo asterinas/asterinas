@@ -215,11 +215,11 @@ Notes:
 ### `lsm`
 
 Select the optional Linux Security Modules (LSMs) in the specified comma-separated order.
-The supported module names are `capability` and `yama`.
+The supported module names are `capability`, `yama`, and `apparmor`.
 
 Example:
 ```text
-lsm=yama
+lsm=apparmor,yama
 ```
 
 Notes:
@@ -229,15 +229,26 @@ Notes:
 - Unknown names produce a warning and are ignored.
   Duplicate names are ignored after their first selection.
 - The first selected exclusive module is kept; later exclusive modules are ignored.
+  AppArmor is exclusive, while Yama can coexist with it.
 - If both selectors are present, `lsm=` takes precedence over `security=`, including when `lsm=` is empty.
 - If `lsm=` occurs more than once, its last value is used.
+- AppArmor supports policy loading, queries, and removal.
+  Each load accepts one ABI v5 profile in enforce or complain mode,
+  with zero capability words and no permission rules or other unsupported fields.
+  Selecting it does not attach profiles to tasks or enforce policy.
 
 ### `security`
 
 Select one legacy major LSM in addition to the default optional stack.
-No built-in LSM currently supports legacy-major selection (`capability` and `yama` are ignored).
+Currently, `apparmor` is the supported legacy major module.
+
+Example:
+```text
+security=apparmor
+```
 
 Notes:
+- Without `lsm=`, this example enables `capability,yama,apparmor` in that order.
 - A selected exclusive legacy module replaces another selected exclusive module.
 - Empty values, unknown names, or modules without legacy-major support produce a warning and are ignored, keeping the default stack.
 - If `security=` occurs more than once, its last value is used.
