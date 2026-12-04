@@ -224,6 +224,10 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     // TODO: Check the CRC32 of the header and the partition entries, check the backup GPT header.
 
     let entry_size = gpt.size_of_partition_entry as usize;
+    if entry_size < size_of::<GptEntry>() || !SECTOR_SIZE.is_multiple_of(entry_size) {
+        return partitions;
+    }
+
     let entries_per_sector = SECTOR_SIZE / entry_size;
     let total_sectors = gpt.nr_partition_entries as usize / entries_per_sector;
     for i in 0..total_sectors {
