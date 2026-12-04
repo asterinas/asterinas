@@ -9,7 +9,7 @@
 //!
 //! This module manages the vDSO mechanism through the [`Vdso`] structure, which contains a
 //! [`VdsoData`] instance with necessary time-related information, and a Virtual Memory Object
-//! ([`Vmo`]) that encapsulates both the data and the vDSO routines. The VMO is intended to be
+//! ([`VmoHandle`]) that encapsulates both the data and the vDSO routines. The VMO is intended to be
 //! mapped into the address space of every user space process for efficient access.
 
 use alloc::sync::Arc;
@@ -31,7 +31,7 @@ use crate::{
         clocks::MonotonicClock,
         timer::{Timeout, TimerGuard},
     },
-    vm::page_cache::{Vmo, VmoMapMode, VmoOptions},
+    vm::page_cache::{VmoHandle, VmoMapMode, VmoOptions},
 };
 
 const CLOCK_TAI: usize = 11;
@@ -207,7 +207,7 @@ struct Vdso {
     /// A `VdsoData` instance.
     data: SpinLock<VdsoData>,
     /// A VMO that contains the entire vDSO, including the library text and the vDSO data.
-    vmo: Arc<Vmo>,
+    vmo: VmoHandle,
     /// A frame that contains the vDSO data. This frame is contained in and will not be removed
     /// from the vDSO VMO.
     ///
@@ -395,8 +395,8 @@ pub(super) fn init_in_first_kthread() {
 /// Returns the vDSO VMO.
 ///
 /// This function will return `None` if vDSO does not exist (e.g., if it has not been initialized).
-pub(crate) fn vdso_vmo() -> Option<Arc<Vmo>> {
-    VDSO.get().map(|vdso| vdso.vmo.clone())
+pub(crate) fn vdso_vmo() -> Option<VmoHandle> {
+    VDSO.get().map(|vdso| vdso.vmo.clone_handle())
 }
 
 #[cfg(target_arch = "x86_64")]

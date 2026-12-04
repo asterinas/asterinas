@@ -24,7 +24,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::{page_cache::Vmo, perms::VmPerms},
+    vm::{page_cache::VmoHandle, perms::VmPerms},
 };
 
 pub(super) fn init() {
@@ -163,7 +163,7 @@ impl Inode for MemfdInode {
     fn set_owner(&self, self_dentry: &Dentry, uid: Uid) -> Result<()>;
     fn group(&self) -> Result<Gid>;
     fn set_group(&self, self_dentry: &Dentry, gid: Gid) -> Result<()>;
-    fn page_cache(&self) -> Option<Arc<Vmo>>;
+    fn page_cache(&self) -> Option<VmoHandle>;
     fn extension(&self) -> &Extension;
     fn set_xattr(
         &self,

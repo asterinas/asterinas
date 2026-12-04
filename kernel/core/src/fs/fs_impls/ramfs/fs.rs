@@ -35,7 +35,7 @@ use crate::{
     process::{Gid, Uid},
     time::clocks::RealTimeCoarseClock,
     util::ReadWithLen,
-    vm::page_cache::{PageCache, Vmo},
+    vm::page_cache::{PageCache, VmoHandle},
 };
 
 /// A volatile file system whose data and metadata exists only in memory.
@@ -1142,10 +1142,10 @@ impl FileOps for RamInode {
 }
 
 impl Inode for RamInode {
-    fn page_cache(&self) -> Option<Arc<Vmo>> {
+    fn page_cache(&self) -> Option<VmoHandle> {
         self.inner
             .as_file()
-            .map(|page_cache| page_cache.lock().as_vmo().clone())
+            .map(|page_cache| page_cache.lock().as_vmo().clone_handle())
     }
 
     fn size(&self) -> usize {

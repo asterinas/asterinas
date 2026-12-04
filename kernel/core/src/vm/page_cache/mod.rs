@@ -39,7 +39,7 @@
 //! is accessed.
 //!
 //! Stay at [`PageCache`] when the caller is operating in filesystem terms. Drop
-//! to [`Vmo`] only when code needs the lower-level memory-object interface
+//! to [`VmoHandle`] only when code needs the lower-level memory-object interface
 //! directly, such as `mmap` setup or page-fault handling.
 //!
 //! # Synchronization Model
@@ -129,7 +129,7 @@ mod vmo;
 pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
 pub(crate) use error_record::{ErrorObserver, ErrorRecord};
 pub use readahead::Readahead;
-pub use vmo::Vmo;
+pub use vmo::{Vmo, VmoHandle};
 pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 
 /// The page cache for a file-like object.
@@ -151,7 +151,7 @@ pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 /// in-memory filesystems can use [`PageCache::new_anon`] to get the same
 /// buffered-I/O interface without a backend.
 ///
-/// A `PageCache` is more than just an `Arc<Vmo>` wrapper. It acts as a unique
+/// A `PageCache` is more than just a [`VmoHandle`] wrapper. It acts as a unique
 /// handle to the underlying [`Vmo`], enabling additional operations and
 /// enforcing the correct concurrency contract (see the module-level
 /// documentation of [`crate::vm::page_cache`]). Typically, a user (such as a
@@ -164,7 +164,7 @@ pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 /// memory mapping or page-fault code must operate on the underlying [`Vmo`]
 /// directly.
 #[derive(Debug)]
-pub(crate) struct PageCache(Arc<Vmo>);
+pub(crate) struct PageCache(VmoHandle);
 
 impl PageCache {
     /// Creates a page cache with a backend and the specified initial capacity
@@ -182,8 +182,8 @@ impl PageCache {
         Ok(Self(VmoOptions::new_anon(size).alloc()?))
     }
 
-    /// Returns the wrapped [`Vmo`].
-    pub(crate) fn as_vmo(&self) -> &Arc<Vmo> {
+    /// Returns the wrapped [`VmoHandle`].
+    pub(crate) fn as_vmo(&self) -> &VmoHandle {
         &self.0
     }
 
