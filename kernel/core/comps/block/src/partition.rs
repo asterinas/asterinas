@@ -180,25 +180,32 @@ fn parse_mbr(device: &Arc<dyn BlockDevice>, mbr: &MbrHeader) -> Vec<Option<Parti
     }
 
     if let Some(start_sector) = extended_partition {
-        parse_ebr(device, &mut partitions, start_sector, 0);
+        parse_ebr(device.as_ref(), &mut partitions, start_sector, 0);
     }
 
     partitions
 }
 
 fn parse_ebr(
-    device: &Arc<dyn BlockDevice>,
+    device: &(impl VmIo + ?Sized),
     partitions: &mut Vec<Option<PartitionInfo>>,
     start_sector: u32,
     offset: u32,
 ) {
-    let ebr_sector = start_sector + offset;
+    let Some(ebr_sector) = start_sector.checked_add(offset) else {
+        return;
+    };
     let mut ebr = device
         .read_val::<MbrHeader>(ebr_sector as usize * SECTOR_SIZE)
         .unwrap();
     if ebr.entries[0].is_valid() {
-        ebr.entries[0].start_sector += ebr_sector;
-        partitions.push(Some(PartitionInfo::Mbr(ebr.entries[0])));
+        // The start sector of a logical partition is relative to its EBR.
+        // If the absolute start does not fit in the 32-bit LBA field, the
+        // entry is unusable and is skipped.
+        if let Some(start_sector) = ebr.entries[0].start_sector.checked_add(ebr_sector) {
+            ebr.entries[0].start_sector = start_sector;
+            partitions.push(Some(PartitionInfo::Mbr(ebr.entries[0])));
+        }
     }
 
     if ebr.entries[1].is_extended() {
@@ -365,5 +372,78 @@ fn partition_name(disk_name: &str, partno: u32) -> String {
         format!("{}p{}", disk_name, partno)
     } else {
         format!("{}{}", disk_name, partno)
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::{
+        mm::{FrameAllocOptions, Segment},
+        prelude::ktest,
+    };
+    use ostd_pod::FromZeros;
+
+    use super::*;
+
+    const EBR_SECTOR: u32 = 2;
+
+    fn mbr_entry(type_: u8, start_sector: u32) -> MbrEntry {
+        MbrEntry {
+            flag: 0x00,
+            start_chs: ChsAddr([0, 1, 0]),
+            type_,
+            end_chs: ChsAddr([0, 1, 0]),
+            start_sector,
+            total_sectors: 1,
+        }
+    }
+
+    /// Creates a disk whose EBR at `EBR_SECTOR` holds `entry0` as the logical
+    /// partition entry and `entry1` as the link to the next EBR.
+    fn ebr_disk(entry0: MbrEntry, entry1: MbrEntry) -> Segment<()> {
+        let disk = FrameAllocOptions::new()
+            .zeroed(true)
+            .alloc_segment(1)
+            .unwrap();
+        let mut ebr = MbrHeader::new_zeroed();
+        ebr.entries[0] = entry0;
+        ebr.entries[1] = entry1;
+        disk.write_val(EBR_SECTOR as usize * SECTOR_SIZE, &ebr)
+            .unwrap();
+        disk
+    }
+
+    fn parse(disk: &Segment<()>, start_sector: u32, offset: u32) -> Vec<Option<PartitionInfo>> {
+        let mut partitions = Vec::new();
+        parse_ebr(disk, &mut partitions, start_sector, offset);
+        partitions
+    }
+
+    #[ktest]
+    fn ebr_skips_logical_partition_beyond_u32_lba() {
+        let disk = ebr_disk(mbr_entry(0x83, u32::MAX), MbrEntry::new_zeroed());
+
+        let partitions = parse(&disk, 0, EBR_SECTOR);
+
+        assert!(partitions.is_empty());
+    }
+
+    #[ktest]
+    fn ebr_resolves_logical_partition_start() {
+        let disk = ebr_disk(mbr_entry(0x83, 1), MbrEntry::new_zeroed());
+
+        let partitions = parse(&disk, 0, EBR_SECTOR);
+
+        assert_eq!(partitions.len(), 1);
+        assert_eq!(partitions[0].as_ref().unwrap().start_sector(), 3);
+    }
+
+    #[ktest]
+    fn ebr_ignores_ebr_offset_overflow() {
+        let disk = ebr_disk(mbr_entry(0x83, 1), MbrEntry::new_zeroed());
+
+        let partitions = parse(&disk, 1, u32::MAX);
+
+        assert!(partitions.is_empty());
     }
 }
