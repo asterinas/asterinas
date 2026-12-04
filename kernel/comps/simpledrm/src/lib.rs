@@ -17,10 +17,14 @@ macro_rules! __log_prefix {
     };
 }
 
-use alloc::{sync::Arc, vec};
-use core::fmt::Debug;
+use alloc::{boxed::Box, sync::Arc, vec};
+use core::{any::Any, fmt::Debug};
 
-use aster_core::prelude::*;
+use aster_core::{device::fb, prelude::*};
+use aster_device::{
+    bus::Driver,
+    common::{self, Attr},
+};
 use aster_drm::{
     device::{DrmDevice, DrmFeatures},
     gem::{DrmGemOps, object::DrmGemObject, shmem::DrmGemShmemBackend},
@@ -42,10 +46,8 @@ use aster_drm::{
     },
     utils::{DrmRect, DrmSize},
 };
-use aster_framebuffer::{
-    framebuffer::{self, FrameBuffer},
-    pixel::PixelFormat,
-};
+use aster_framebuffer::{device::FramebufferDevice, framebuffer::FrameBuffer, pixel::PixelFormat};
+use aster_platform::{PlatformBus, PlatformBusDevice};
 use component::{ComponentInitError, init_component};
 
 const SIMPLEDRM_NAME: &str = "simpledrm";
@@ -53,24 +55,66 @@ const SIMPLEDRM_DESC: &str = "DRM driver for simple-framebuffer platform devices
 
 #[init_component(process)]
 fn init() -> Result<(), ComponentInitError> {
-    let Some(boot_framebuffer) = framebuffer::FRAMEBUFFER.get() else {
-        ostd::warn!("Failed to init: boot framebuffer is unavailable");
-        return Ok(());
-    };
+    aster_platform::register_driver(Box::new(SimpleDrmDriver))
+        .map_err(|_| ComponentInitError::Unknown)?;
+    Ok(())
+}
 
-    let device = match SimpleDrmDevice::new(boot_framebuffer) {
-        Ok(device) => device,
-        Err(err) => {
-            ostd::warn!("Failed to create device: {:?}", err);
-            return Ok(());
-        }
-    };
+struct SimpleDrmDriver;
 
-    if let Err(err) = aster_drm::register_device(Arc::new(device)) {
-        ostd::warn!("Failed to register device: {:?}", err);
+impl Driver<PlatformBus> for SimpleDrmDriver {
+    fn name(&self) -> &str {
+        FramebufferDevice::NAME
     }
 
-    Ok(())
+    fn match_data(&self) -> &str {
+        self.name()
+    }
+
+    fn on_probe(&self, parent: &Arc<PlatformBusDevice>) -> common::Result<()> {
+        let payload: &dyn Any = parent.payload().as_ref();
+        let desc = payload
+            .downcast_ref::<FramebufferDevice>()
+            .ok_or(common::Error::NoDriver)?;
+
+        let framebuffer = desc
+            .framebuffer()
+            .map_err(|err| probe_error(err, "cannot initialize boot framebuffer"))?;
+        let fb = fb::register(parent.clone(), framebuffer.clone())
+            .map_err(|err| probe_error(err, "cannot register fbdev device"))?;
+
+        let device = match SimpleDrmDevice::new(framebuffer) {
+            Ok(device) => device,
+            Err(err) => {
+                fb::unregister(&fb);
+                return Err(probe_error(err, "cannot create DRM device"));
+            }
+        };
+        if let Err(err) = aster_drm::register_device(parent.clone(), Arc::new(device)) {
+            fb::unregister(&fb);
+            return Err(probe_error(err, "cannot register DRM device"));
+        }
+
+        Ok(())
+    }
+
+    fn on_release(&self, _parent: &Arc<PlatformBusDevice>) {
+        // FIXME: Implement removal of the boot display.
+        panic!("simpledrm driver removal is not supported");
+    }
+
+    fn dev_attrs(&self) -> &'static [Attr<PlatformBusDevice>] {
+        &[]
+    }
+
+    fn suppress_bind_attrs(&self) -> bool {
+        true
+    }
+}
+
+fn probe_error(err: impl Debug, err_msg: &str) -> common::Error {
+    ostd::error!("{err_msg}: {err:?}");
+    common::Error::ProbeFailed
 }
 
 #[derive(Debug)]
@@ -82,14 +126,13 @@ struct SimpleDrmDevice {
 }
 
 impl SimpleDrmDevice {
-    fn new(boot_framebuffer: &Arc<FrameBuffer>) -> Result<Self> {
+    fn new(boot_framebuffer: Arc<FrameBuffer>) -> Result<Self> {
         let mut builder = KmsObjectStoreBuilder::default();
         let pixel_format = match boot_framebuffer.pixel_format() {
             PixelFormat::BgrReserved => DrmPixelFormat::XRGB8888,
             format => {
                 // TODO: Derive the exact DRM format once framebuffer initialization
                 // preserves the complete boot framebuffer layout.
-                // See `aster_framebuffer::framebuffer::init` for boot framebuffer initialization.
                 //
                 // Until then, advertise XRGB8888 so simpledrm remains available for
                 // KMS query tests. This may not match the actual framebuffer layout.
@@ -117,7 +160,7 @@ impl SimpleDrmDevice {
         let kms = DrmKms::new(mode_config, builder.build()?);
 
         Ok(Self {
-            boot_framebuffer: boot_framebuffer.clone(),
+            boot_framebuffer,
             features: DrmFeatures::empty(),
             pixel_format,
             kms,

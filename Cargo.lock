@@ -218,10 +218,13 @@ name = "aster-drm"
 version = "0.1.0"
 dependencies = [
  "aster-core",
+ "aster-device",
+ "aster-systree",
  "aster-util",
  "atomic-integer-wrapper",
  "bitflags 2.13.0",
  "bitvec",
+ "component",
  "device-id",
  "hashbrown 0.14.5",
  "int-to-c-enum",
@@ -236,7 +239,9 @@ dependencies = [
 name = "aster-framebuffer"
 version = "0.1.0"
 dependencies = [
- "align_ext",
+ "aster-device",
+ "aster-pci",
+ "aster-platform",
  "bitflags 2.13.0",
  "component",
  "font8x8",
@@ -357,6 +362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster-platform"
+version = "0.1.0"
+dependencies = [
+ "aster-device",
+ "component",
+ "spin",
+]
+
+[[package]]
 name = "aster-rights"
 version = "0.1.0"
 dependencies = [
@@ -379,8 +393,10 @@ name = "aster-simpledrm"
 version = "0.1.0"
 dependencies = [
  "aster-core",
+ "aster-device",
  "aster-drm",
  "aster-framebuffer",
+ "aster-platform",
  "component",
  "ostd",
 ]
