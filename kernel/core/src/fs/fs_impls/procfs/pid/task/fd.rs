@@ -230,6 +230,15 @@ impl FdOps for FileSymOps {
 }
 
 impl ProcSymOps for FileSymOps {
+    fn size(&self) -> usize {
+        // Match Linux so callers such as AppArmor 5.0.2's `path_from_fd()` can
+        // use `st_size` to size their `readlinkat()` buffer. A zero size
+        // causes `readlinkat()` to fail with `EINVAL`.
+        // Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/fs/proc/fd.c#L217>.
+        const PROC_FD_SYMLINK_SIZE: usize = 64;
+        PROC_FD_SYMLINK_SIZE
+    }
+
     fn owner_thread(&self) -> Option<Arc<Thread>> {
         self.tid_dir_ops.thread()
     }
