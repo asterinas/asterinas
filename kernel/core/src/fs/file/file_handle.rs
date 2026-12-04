@@ -156,6 +156,16 @@ pub(crate) trait FileLike: Pollable + Send + Sync + Any {
     fn sync(&self, _mode: SyncMode) -> Result<()> {
         Err(errno!(EINVAL, "the file does not support synchronization"))
     }
+
+    /// Returns whether this file can be monitored by an epoll instance.
+    ///
+    /// Linux rejects a target whose file operations provide no `poll` with
+    /// `EPERM` (see `file_can_poll()` in `do_epoll_ctl_file()` in
+    /// `fs/eventpoll.c`). Every file type here is [`Pollable`], so only the
+    /// types that Linux refuses to monitor need to override this method.
+    fn supports_epoll(&self) -> bool {
+        true
+    }
 }
 
 impl dyn FileLike {

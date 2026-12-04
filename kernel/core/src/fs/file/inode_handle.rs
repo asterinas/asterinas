@@ -289,6 +289,12 @@ impl Pollable for InodeHandle {
 }
 
 impl FileLike for InodeHandle {
+    fn supports_epoll(&self) -> bool {
+        // Directories have no `poll` in their file operations, so Linux rejects
+        // them with `EPERM` when they are added to an epoll instance.
+        self.path().dentry().inode().as_ref().type_() != InodeType::Dir
+    }
+
     fn read(&self, writer: &mut VmWriter) -> Result<usize> {
         if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_readable() {
             return Err(errno!(EBADF, "the file is not opened readable"));
