@@ -120,11 +120,13 @@ use smallvec::SmallVec;
 use crate::prelude::*;
 
 mod cache_page;
+mod reclaim;
 #[cfg(ktest)]
 mod tests;
 mod vmo;
 
 pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
+pub(super) use reclaim::init_in_first_kthread;
 pub use vmo::{Vmo, VmoHandle};
 pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 

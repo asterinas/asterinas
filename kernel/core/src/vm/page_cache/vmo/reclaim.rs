@@ -9,7 +9,7 @@ use ostd::mm::HasPaddr;
 use super::{Vmo, VmoFlags};
 use crate::{
     prelude::*,
-    vm::page_cache::{CachePage, CachePageExt},
+    vm::page_cache::{CachePage, CachePageExt, reclaim},
 };
 
 /// The outcome of inspecting one reclaim candidate.
@@ -78,7 +78,23 @@ impl Vmo {
             return ReclaimResult::Stale;
         }
         locked_page.set_evicted();
-        cursor.remove().unwrap();
+        let removed_page = cursor.remove().unwrap();
+        reclaim::cancel(&removed_page);
         ReclaimResult::Removed
+    }
+
+    /// Ends reclaim tracking when the last logical owner releases its contents.
+    pub(super) fn clear_pages(&self) {
+        let mut pages = self.pages.lock();
+        let mut cursor = pages.cursor_mut(0);
+        loop {
+            if let Some(page) = cursor.load() {
+                reclaim::cancel(&page);
+            }
+            if cursor.next_present().is_none() {
+                break;
+            }
+        }
+        pages.clear();
     }
 }
