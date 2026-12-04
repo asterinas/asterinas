@@ -10,4 +10,5 @@ mod commit;
 mod evict;
 mod flush;
 mod readahead;
+mod reclaim;
 mod resize;
