@@ -266,6 +266,7 @@ impl VmarInner {
                     vaddr: vm_mapping.map_to_addr(),
                     offset: vm_mapping.vmo().unwrap().offset(),
                     size: vm_mapping.map_size(),
+                    map_mode: vm_mapping.map_mode(),
                 },
             );
         }
@@ -318,6 +319,7 @@ impl VmarInner {
                     vaddr: vm_mapping.map_to_addr(),
                     offset: vm_mapping.vmo().unwrap().offset(),
                     size: vm_mapping.map_size(),
+                    map_mode: vm_mapping.map_mode(),
                 },
             );
         }
@@ -403,12 +405,15 @@ impl VmarInner {
                 self.insert_without_try_merge(vmar, right, rmap.as_deref_mut());
             }
 
+            // Keep the rmap lock until PTE removal and TLB synchronization finish
+            // so reclaim cannot mistake pages still mapped.
+            rss_delta.add(taken.rss_type(), -(taken.unmap(&vmar.vm_space) as isize));
+
             // Note that `rmap` must be dropped before `taken`. Otherwise,
             // there is a possibility of a deadlock because a device mapping
             // may attempt to access its reverse mappings in `Drop`.
             drop(rmap);
-
-            rss_delta.add(taken.rss_type(), -(taken.unmap(&vmar.vm_space) as isize));
+            drop(taken);
         }
 
         range
