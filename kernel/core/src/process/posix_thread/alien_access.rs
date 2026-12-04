@@ -27,21 +27,21 @@ impl PosixThread {
 
 /// The credentials used by an alien access check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CredsSource {
+pub enum CredsSource {
     FsCreds,
     RealCreds,
 }
 
 /// The strength of an alien access check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AlienAccessKind {
+pub enum AlienAccessKind {
     Read,
     Attach,
 }
 
 /// An alien access check mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AlienAccessMode {
+pub struct AlienAccessMode {
     kind: AlienAccessKind,
     creds: CredsSource,
 }
@@ -65,11 +65,11 @@ impl AlienAccessMode {
         Self { kind, creds }
     }
 
-    pub(crate) const fn kind(self) -> AlienAccessKind {
+    pub const fn kind(self) -> AlienAccessKind {
         self.kind
     }
 
-    pub(crate) const fn creds(self) -> CredsSource {
+    pub const fn creds(self) -> CredsSource {
         self.creds
     }
 }

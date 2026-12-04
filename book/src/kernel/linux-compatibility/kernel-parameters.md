@@ -212,6 +212,37 @@ Notes:
 - Use `warn` for normal operation, `info`/`debug` when troubleshooting,
   and `error` or lower for a quieter console.
 
+### `lsm`
+
+Select the optional Linux Security Modules (LSMs) in the specified comma-separated order.
+The supported module names are `capability` and `yama`.
+
+Example:
+```text
+lsm=yama
+```
+
+Notes:
+- `capability` is mandatory and always runs first, even when omitted from the list.
+- Without `lsm=` or `security=`, the default stack is `capability,yama`.
+- An explicit empty `lsm=` enables only the mandatory module.
+- Unknown names produce a warning and are ignored.
+  Duplicate names are ignored after their first selection.
+- The first selected exclusive module is kept; later exclusive modules are ignored.
+- If both selectors are present, `lsm=` takes precedence over `security=`, including when `lsm=` is empty.
+- If `lsm=` occurs more than once, its last value is used.
+
+### `security`
+
+Select one legacy major LSM in addition to the default optional stack.
+No built-in LSM currently supports legacy-major selection (`capability` and `yama` are ignored).
+
+Notes:
+- A selected exclusive legacy module replaces another selected exclusive module.
+- Empty values, unknown names, or modules without legacy-major support produce a warning and are ignored, keeping the default stack.
+- If `security=` occurs more than once, its last value is used.
+- `security=` is ignored whenever `lsm=` is provided.
+
 ## Asterinas-specific
 
 ### `i8042.exist`
