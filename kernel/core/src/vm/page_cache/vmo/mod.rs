@@ -525,7 +525,7 @@ impl Vmo {
 
         drop(locked_pages);
 
-        locked_rmap.unmap(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         Ok(())
     }
@@ -924,7 +924,7 @@ impl<'a> BackedVmo<'a> {
             }
         }
 
-        locked_rmap.freeze(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.freeze_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         // While these clean pages are locked, writers cannot modify their contents.
         // Therefore, we can release the reverse-mapping lock now.
@@ -1004,7 +1004,7 @@ impl<'a> BackedVmo<'a> {
             return Ok(());
         }
 
-        locked_rmap.unmap(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         // While these evicted pages are locked, no new shared mapping can use them.
         // Therefore, we can release the reverse-mapping lock now.
@@ -1051,7 +1051,7 @@ impl<'a> BackedVmo<'a> {
             return Ok(());
         }
 
-        locked_rmap.unmap(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         drop(locked_rmap);
 

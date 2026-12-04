@@ -172,6 +172,11 @@ impl VmMapping {
         self.map_size.get()
     }
 
+    /// Returns the sharing mode recorded in reverse mappings.
+    pub(super) fn map_mode(&self) -> MmapMode {
+        self.map_mode
+    }
+
     /// Returns the permissions of pages in the mapping.
     pub(crate) fn perms(&self) -> VmPerms {
         self.perms
@@ -192,19 +197,9 @@ impl VmMapping {
 
     /// Returns a reference to the VMO for reverse mappings.
     ///
-    /// This method will return `Some(_)` if this mapping is shared and
-    /// VMO-backed.
-    //
-    // FIXME: According to Linux behavior, private mappings and COWed pages
-    // are also affected by file operations (e.g., truncation). So reverse
-    // mappings should also include them. We don't do this for now, as the
-    // man pages say that private mappings have unspecified behavior if the
-    // file content changes later on.
+    /// This method will return `Some(_)` if this mapping is VMO-backed.
     pub(super) fn vmo_for_rmap(&self) -> Option<&Arc<Vmo>> {
-        match &self.mapped_mem {
-            MappedMemory::Vmo(vmo) if self.map_mode.is_shared() => Some(vmo.vmo()),
-            _ => None,
-        }
+        self.vmo().map(|vmo| vmo.vmo())
     }
 
     /// Locks reverse mappings of [`Self::vmo_for_rmap`].
@@ -825,9 +820,10 @@ impl VmMapping {
 /************************** VM Space operations ******************************/
 
 impl VmMapping {
-    /// Unmaps the mapping from the VM space,
-    /// and returns the number of unmapped pages.
-    pub(super) fn unmap(self, vm_space: &VmSpace) -> usize {
+    /// Unmaps the mapping from the VM space.
+    ///
+    /// Returns the number of unmapped pages.
+    pub(super) fn unmap(&self, vm_space: &VmSpace) -> usize {
         let preempt_guard = disable_preempt();
         let range = self.range();
         let mut cursor = vm_space.cursor_mut(&preempt_guard, &range).unwrap();
