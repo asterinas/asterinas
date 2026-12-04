@@ -71,6 +71,16 @@ const FAT_LRU_CACHE_SIZE: usize = 1024;
 
 pub(super) const EXFAT_ROOT_INO: Ino = 1;
 
+fn find_cached_parent(
+    inodes: &HashMap<usize, Arc<ExfatInode>>,
+    parent_hash: usize,
+) -> Result<Arc<ExfatInode>> {
+    inodes
+        .get(&parent_hash)
+        .cloned()
+        .ok_or_else(|| Error::from(Errno::EIO))
+}
+
 impl ExfatFs {
     pub(crate) fn open(
         block_device: Arc<dyn BlockDevice>,
@@ -132,6 +142,10 @@ impl ExfatFs {
 
     pub(super) fn find_opened_inode(&self, hash: usize) -> Option<Arc<ExfatInode>> {
         self.inodes.read().get(&hash).cloned()
+    }
+
+    pub(super) fn find_parent_inode(&self, parent_hash: usize) -> Result<Arc<ExfatInode>> {
+        find_cached_parent(&self.inodes.read(), parent_hash)
     }
 
     pub(super) fn remove_inode(&self, hash: usize) {
@@ -515,5 +529,19 @@ impl FsType for ExfatType {
 
     fn sysnode(&self) -> Option<Arc<dyn aster_systree::SysNode>> {
         None
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn missing_cached_parent_returns_eio() {
+        let inodes = HashMap::new();
+        let error = find_cached_parent(&inodes, ROOT_INODE_HASH).unwrap_err();
+        assert_eq!(error.error(), Errno::EIO);
     }
 }
