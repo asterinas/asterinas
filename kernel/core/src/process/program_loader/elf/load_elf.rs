@@ -5,7 +5,6 @@
 use core::ops::Range;
 
 use align_ext::AlignExt;
-use ostd::task::Task;
 
 use super::{
     elf_file::{ElfHeaders, LoadablePhdr},
@@ -18,7 +17,7 @@ use crate::{
     },
     prelude::*,
     process::{
-        posix_thread::AsPosixThread,
+        credentials::ExecCred,
         process_vm::{AuxKey, AuxVec},
         program_loader::open_executable_file,
     },
@@ -52,19 +51,20 @@ pub(crate) struct ElfLoadInfo {
 ///
 /// This function will map ELF segments and
 /// initialize the init stack and heap.
-pub(crate) fn load_elf_to_vmar(
+pub(in crate::process::program_loader) fn load_elf_to_vmar(
     vmar: &Vmar,
     elf_file: Arc<dyn FileLike>,
     path_resolver: &PathResolver,
     elf_headers: ElfHeaders,
     argv: Vec<CString>,
     envp: Vec<CString>,
+    exec_cred: &ExecCred,
 ) -> Result<ElfLoadInfo> {
     let ldso = lookup_and_parse_ldso(&elf_headers, &elf_file, path_resolver)?;
 
     #[cfg_attr(target_arch = "loongarch64", expect(unused_mut))]
     let (elf_mapped_info, entry_point, mut aux_vec) =
-        map_vmos_and_build_aux_vec(vmar, ldso, &elf_headers, &elf_file)?;
+        map_vmos_and_build_aux_vec(vmar, ldso, &elf_headers, &elf_file, exec_cred)?;
     vmar.process_vm()
         .set_code_range(elf_mapped_info.code_range.clone());
     vmar.process_vm()
@@ -139,6 +139,7 @@ fn map_vmos_and_build_aux_vec(
     ldso: Option<(Arc<dyn FileLike>, ElfHeaders)>,
     parsed_elf: &ElfHeaders,
     elf_file: &Arc<dyn FileLike>,
+    exec_cred: &ExecCred,
 ) -> Result<(ElfMappedInfo, Vaddr, AuxVec)> {
     let ldso_load_info = if let Some((ldso_file, ldso_elf)) = ldso {
         Some(load_ldso(vmar, &ldso_file, &ldso_elf)?)
@@ -155,21 +156,11 @@ fn map_vmos_and_build_aux_vec(
         init_aux_vec(parsed_elf, &elf_mapped_info.full_range, ldso_base)?
     };
 
-    // Set AT_SECURE based on setuid/setgid bits and `no_new_privs`.
-    //
-    // FIXME: We should fetch the setuid/setgid bits and `no_new_privs` from
-    // the execve entry and pass them here, rather than re-fetching them here.
-    let mode = elf_file.path().mode()?;
-    let secure = if mode.has_set_uid() || mode.has_set_gid() {
-        let task = Task::current().unwrap();
-        match task.as_posix_thread() {
-            Some(posix_thread) if !posix_thread.credentials().no_new_privs() => 1,
-            _ => 0,
-        }
-    } else {
-        0
-    };
-    aux_vec.set(AuxKey::AT_SECURE, secure);
+    aux_vec.set(AuxKey::AT_UID, u32::from(exec_cred.ruid()).into());
+    aux_vec.set(AuxKey::AT_EUID, u32::from(exec_cred.new_euid()).into());
+    aux_vec.set(AuxKey::AT_GID, u32::from(exec_cred.rgid()).into());
+    aux_vec.set(AuxKey::AT_EGID, u32::from(exec_cred.new_egid()).into());
+    aux_vec.set(AuxKey::AT_SECURE, exec_cred.secure_exec().into());
 
     let entry_point = if let Some(ldso_load_info) = ldso_load_info {
         ldso_load_info.entry_point
