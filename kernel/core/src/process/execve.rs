@@ -64,7 +64,7 @@ pub(crate) fn do_execve(
     let exec_cred = prepare_exec_cred(program_to_load.elf_path(), ctx)?;
 
     let new_vmar = VmarHandle::new(ProcessVm::new(executable_path.clone()));
-    let elf_load_info = program_to_load.load_to_vmar(&new_vmar, &path_resolver)?;
+    let elf_load_info = program_to_load.load_to_vmar(&new_vmar, &path_resolver, &exec_cred)?;
 
     // Ensure no other thread is concurrently performing exit_group or execve.
     // If such an operation is in progress, return EAGAIN.
@@ -349,7 +349,7 @@ fn apply_exec_cred(
     credentials: &Credentials<ReadWriteOp>,
     exec_cred: ExecCred,
 ) -> Result<()> {
-    if exec_cred.will_change_ids() {
+    if exec_cred.honors_setid() {
         process.clear_parent_death_signal();
     }
     credentials.apply_exec_cred(exec_cred)?;

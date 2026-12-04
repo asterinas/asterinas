@@ -17,6 +17,7 @@ use crate::{
         },
     },
     prelude::*,
+    process::credentials::ExecCred,
     vm::vmar::Vmar,
 };
 
@@ -206,6 +207,7 @@ impl ProgramToLoad {
         self,
         vmar: &Vmar,
         path_resolver: &PathResolver,
+        exec_cred: &ExecCred,
     ) -> Result<ElfLoadInfo> {
         load_elf_to_vmar(
             vmar,
@@ -214,6 +216,7 @@ impl ProgramToLoad {
             self.elf_headers,
             self.argv,
             self.envp,
+            exec_cred,
         )
     }
 }
