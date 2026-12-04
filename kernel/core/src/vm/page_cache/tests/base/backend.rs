@@ -48,6 +48,11 @@ impl MockPageCacheBackend {
         self.state.lock().set_completion(kind, completion);
     }
 
+    /// Makes future read submissions for `page_idx` fail immediately.
+    pub(in tests) fn fail_read_submission(&self, page_idx: usize) {
+        self.state.lock().read_submit_failures.insert(page_idx);
+    }
+
     /// Enables or disables rejection of writes to `page_idx` before acceptance.
     pub(in tests) fn set_write_submit_failure(&self, page_idx: usize, fail: bool) {
         let mut state = self.state.lock();
@@ -156,6 +161,13 @@ impl BlockAsPageCacheBackend for MockPageCacheBackend {
     ) -> Result<()> {
         if page_idx >= self.num_pages {
             return Err(errno!(EINVAL));
+        }
+        {
+            let mut state = self.state.lock();
+            if state.should_fail_submit(IoKind::Read, page_idx) {
+                state.record_submission(IoKind::Read, page_idx);
+                return Err(errno!(EIO));
+            }
         }
         self.submit_bio(IoKind::Read, page_idx, bio_segment, complete_fn, io_batch)
     }
