@@ -266,6 +266,7 @@ static INIT_PROCESS: Once<Arc<Process>> = Once::new();
 fn init_in_first_kthread(path_resolver: &PathResolver) {
     component::init_all(InitStage::Kthread, component::parse_metadata!()).unwrap();
     crate::thread::init_in_first_kthread();
+    crate::vm::init_in_first_kthread();
     crate::fs::init_in_first_kthread(path_resolver);
     crate::device::init_in_first_kthread();
     crate::net::init_in_first_kthread();

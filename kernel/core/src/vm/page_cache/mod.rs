@@ -122,6 +122,7 @@ use crate::prelude::*;
 mod cache_page;
 mod error_record;
 mod readahead;
+mod reclaim;
 #[cfg(ktest)]
 mod tests;
 mod vmo;
@@ -129,6 +130,7 @@ mod vmo;
 pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
 pub(crate) use error_record::{ErrorObserver, ErrorRecord};
 pub use readahead::Readahead;
+pub(super) use reclaim::init_in_first_kthread;
 pub use vmo::{Vmo, VmoHandle};
 pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
 
