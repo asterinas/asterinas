@@ -93,6 +93,7 @@ pub(in crate::process) struct ExecCred {
     /// Whether `execve` honors the executable's setuid or setgid bit.
     ///
     /// A `nosuid` mount or `no_new_privs` suppresses both bits.
+    /// `execve` also ignores the setgid bit if the group execute bit is clear.
     /// Honoring either bit sets this flag even if the corresponding effective ID stays the same.
     honors_setid: bool,
     permitted: CapSet,

@@ -290,6 +290,14 @@ FN_TEST(auxv_after_setgid_exec)
 {
 	const gid_t caller_gid = 1234;
 	const gid_t file_gid = 5678;
+	const struct {
+		mode_t mode;
+		const char *secure;
+		gid_t expected_egid;
+	} cases[] = {
+		{ 02755, EXPECT_AT_SECURE_SET, file_gid },
+		{ 02745, EXPECT_AT_SECURE_CLEAR, caller_gid },
+	};
 	const char exec_path[] = "/tmp/auxv_setgid_exec";
 	int fd;
 	pid_t pid;
@@ -299,19 +307,31 @@ FN_TEST(auxv_after_setgid_exec)
 	copy_child_to_fd(fd);
 	TEST_SUCC(close(fd));
 
-	TEST_SUCC(chown(exec_path, -1, file_gid));
-	TEST_SUCC(chmod(exec_path, 02755));
+	// Owner execute permission lets the caller run both modes.
+	TEST_SUCC(chown(exec_path, nobody, file_gid));
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		TEST_SUCC(chmod(exec_path, cases[i].mode));
 
-	pid = TEST_SUCC(fork());
-	if (pid == 0) {
-		CHECK(setresgid(caller_gid, caller_gid, caller_gid));
-		CHECK(setresuid(nobody, nobody, nobody));
-		CHECK(execl(exec_path, exec_path, CAPS_NONE, CAPS_NONE,
-			    CAPS_NONE, EXPECT_AT_SECURE_SET, NULL));
+		pid = TEST_SUCC(fork());
+		if (pid == 0) {
+			char *gid_arg, *egid_arg;
+
+			CHECK(syscall(SYS_setgroups, 1, &file_gid));
+			CHECK(setresgid(caller_gid, caller_gid, caller_gid));
+			CHECK(setresuid(nobody, nobody, nobody));
+			CHECK(asprintf(&gid_arg, "%u", caller_gid));
+			CHECK(asprintf(&egid_arg, "%u",
+				       cases[i].expected_egid));
+			CHECK(execl(exec_path, exec_path, CAPS_NONE, CAPS_NONE,
+				    CAPS_NONE, cases[i].secure, gid_arg,
+				    egid_arg, NULL));
+		}
+
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFEXITED(status) &&
+				 WEXITSTATUS(status) == 0);
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	TEST_SUCC(unlink(exec_path));
 }
 END_TEST()
