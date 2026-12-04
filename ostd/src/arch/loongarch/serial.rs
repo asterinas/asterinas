@@ -2,51 +2,23 @@
 
 //! The console I/O.
 
+use core::ptr::NonNull;
+
 use spin::Once;
+use uart_16550::{Uart16550, backend::MmioBackend};
 
 use crate::{
-    arch::{
-        boot::DEVICE_TREE,
-        io::io_mem::{read_once, write_once},
-        mm::paddr_to_daddr,
-    },
+    arch::{boot::DEVICE_TREE, mm::paddr_to_daddr},
     boot::EarlyCmdline,
-    console::uart_ns16650a::{Ns16550aAccess, Ns16550aRegister, Ns16550aUart},
+    console::uart_ns16650a::Ns16550aUart,
     sync::{LocalIrqDisabled, SpinLock},
 };
 
 /// The primary serial port, which serves as an early console.
-pub static SERIAL_PORT: Once<SpinLock<Ns16550aUart<SerialAccess>, LocalIrqDisabled>> = Once::new();
+pub static SERIAL_PORT: Once<SpinLock<Ns16550aUart<MmioBackend>, LocalIrqDisabled>> = Once::new();
 
-/// Access to serial registers via I/O memory in LoongArch.
-pub struct SerialAccess {
-    base: *mut u8,
-}
-
-unsafe impl Send for SerialAccess {}
-unsafe impl Sync for SerialAccess {}
-
-impl SerialAccess {
-    /// # Safety
-    ///
-    /// The caller must ensure that the base address is a valid serial base address and that it has
-    /// exclusive ownership of the serial registers.
-    const unsafe fn new(base: *mut u8) -> Self {
-        Self { base }
-    }
-}
-
-impl Ns16550aAccess for SerialAccess {
-    fn read(&self, reg: Ns16550aRegister) -> u8 {
-        // SAFETY: `self.base + reg` is a valid register of the serial port.
-        unsafe { read_once(self.base.add(reg as usize)) }
-    }
-
-    fn write(&mut self, reg: Ns16550aRegister, val: u8) {
-        // SAFETY: `self.base + reg` is a valid register of the serial port.
-        unsafe { write_once(self.base.add(reg as usize), val) }
-    }
-}
+/// The distance between two consecutive registers in bytes.
+const REG_STRIDE: u8 = 1;
 
 /// Initializes the serial port.
 pub(crate) fn init(early_cmdline: &EarlyCmdline) {
@@ -58,14 +30,21 @@ pub(crate) fn init(early_cmdline: &EarlyCmdline) {
         return;
     };
 
+    let Some(base) = NonNull::new(paddr_to_daddr(base_address) as *mut u8) else {
+        return;
+    };
     // SAFETY:
     // 1. The base address is valid and correct because it is acquired from the device tree and
     //    mapped in DMW2.
     // 2. FIXME: We should reserve the address region in `io_mem_allocator` to ensure the
     //    exclusive ownership.
-    let access = unsafe { SerialAccess::new(paddr_to_daddr(base_address) as *mut u8) };
-    let mut serial = Ns16550aUart::new(access);
-    serial.init();
+    let Ok(uart) = (unsafe { Uart16550::new_mmio(base, REG_STRIDE) }) else {
+        return;
+    };
+    let mut serial = Ns16550aUart::new(uart);
+    if serial.init().is_err() {
+        return;
+    }
     SERIAL_PORT.call_once(move || SpinLock::new(serial));
 }
 
