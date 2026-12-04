@@ -6,10 +6,11 @@ use core::fmt::Debug;
 use aster_console::{AnyConsoleDevice, ConsoleCallback};
 use inherit_methods_macro::inherit_methods;
 use ostd::{
-    console::uart_ns16650a::{Ns16550aAccess, Ns16550aUart},
+    console::uart_ns16650a::Ns16550aUart,
     mm::VmReader,
     sync::{LocalIrqDisabled, SpinLock},
 };
+use uart_16550::backend::Backend;
 
 /// A UART console.
 pub(super) struct UartConsole<U: Uart> {
@@ -136,7 +137,7 @@ impl<T: UartMut> Uart for &SpinLock<T, LocalIrqDisabled> {
     fn flush(&self);
 }
 
-impl<A: Ns16550aAccess> UartMut for Ns16550aUart<A> {
+impl<B: Backend> UartMut for Ns16550aUart<B> {
     fn send_byte(&mut self, byte: u8) {
         self.send(byte);
     }

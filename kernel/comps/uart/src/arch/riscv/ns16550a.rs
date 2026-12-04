@@ -6,49 +6,30 @@ use alloc::string::ToString;
 
 use fdt::node::FdtNode;
 use fdt_util::{AcquireIoMems, AcquireIrqLines};
-use ostd::{
-    arch::irq::MappedIrqLine,
-    console::uart_ns16650a::{Ns16550aAccess, Ns16550aRegister, Ns16550aUart},
-    io::IoMem,
-    mm::VmIoOnce,
-    sync::SpinLock,
-};
+use ostd::{arch::irq::MappedIrqLine, console::uart_ns16650a::Ns16550aUart, sync::SpinLock};
 use spin::Once;
+use uart_16550::spec::NUM_REGISTERS;
 
 use crate::console::{Uart, UartConsole};
 
 pub(super) const FDT_COMPATIBLES: [&str; 1] = ["ns16550a"];
 
-/// Access to serial registers via `IoMem`.
-struct SerialAccess {
-    io_mem: IoMem,
-}
-
-impl Ns16550aAccess for SerialAccess {
-    fn read(&self, reg: Ns16550aRegister) -> u8 {
-        self.io_mem.read_once(reg as u16 as usize).unwrap()
-    }
-
-    fn write(&mut self, reg: Ns16550aRegister, val: u8) {
-        self.io_mem.write_once(reg as u16 as usize, &val).unwrap();
-    }
-}
-
 /// IRQ line for UART serial.
 static IRQ_LINE: Once<MappedIrqLine> = Once::new();
 
 pub(super) fn init(fdt_node: FdtNode) {
-    let Some([io_mem]) =
-        fdt_node.acquire_io_mems([const { Ns16550aRegister::MAX as u16 as usize + 1 }])
-    else {
+    let Some([io_mem]) = fdt_node.acquire_io_mems([NUM_REGISTERS]) else {
         return;
     };
     let Some([mut irq_line]) = fdt_node.acquire_irq_lines() else {
         return;
     };
 
-    let mut uart = Ns16550aUart::new(SerialAccess { io_mem });
-    uart.init();
+    let mut uart = Ns16550aUart::new_io_mem(io_mem);
+    if let Err(err) = uart.init() {
+        ostd::warn!("NS16550A initialization failed: {:?}", err);
+        return;
+    }
 
     let uart_console = UartConsole::new(SpinLock::new(uart));
 
