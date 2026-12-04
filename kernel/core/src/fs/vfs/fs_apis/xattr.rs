@@ -77,7 +77,7 @@ fn clear_set_id_bits(dentry: &Dentry) -> Result<()> {
 /// for extended attributes (xattrs).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, TryFromInt)]
-pub(crate) enum XattrNamespace {
+pub enum XattrNamespace {
     User = 1,
     Trusted = 2,
     System = 3,
@@ -91,7 +91,7 @@ pub(crate) enum XattrNamespace {
 /// For example, "user.foo" is a valid xattr name, and its namespace
 /// is `XattrNamespace::User`.
 #[derive(Debug, Clone, Copy, Hash)]
-pub(crate) struct XattrName<'a> {
+pub struct XattrName<'a> {
     namespace: XattrNamespace,
     full_name: &'a str,
 }
@@ -146,7 +146,7 @@ impl<'a> XattrName<'a> {
 bitflags::bitflags! {
     /// Flags for setting an xattr value.
     #[derive(Clone, Copy, Debug)]
-    pub(crate) struct XattrSetFlags: u8 {
+    pub struct XattrSetFlags: u8 {
         /// Creates a new xattr if it doesn't exist, or replaces the value if it does.
         const CREATE_OR_REPLACE = 0;
         /// Creates a new xattr, fails if it already exists.

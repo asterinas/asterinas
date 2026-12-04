@@ -194,7 +194,7 @@ pub(crate) struct ProcessVmarGuard<'a> {
 ///
 /// This type is used only for identity comparison.
 #[derive(Clone, Debug)]
-pub(crate) struct VmarSnapshot(Weak<Vmar>);
+pub struct VmarSnapshot(Weak<Vmar>);
 
 impl VmarSnapshot {
     /// Returns the raw identity pointer of the captured `Vmar`.
@@ -203,7 +203,7 @@ impl VmarSnapshot {
     }
 
     /// Returns whether two snapshots refer to the same `Vmar`.
-    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+    pub fn ptr_eq(&self, other: &Self) -> bool {
         Weak::ptr_eq(&self.0, &other.0)
     }
 }

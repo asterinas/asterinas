@@ -67,11 +67,11 @@ impl PageState {
 }
 
 /// A page in the page cache.
-pub(crate) type CachePage = Frame<CachePageMeta>;
+pub type CachePage = Frame<CachePageMeta>;
 
 /// Metadata for a page in the page cache.
 #[derive(Debug)]
-pub(crate) struct CachePageMeta {
+pub struct CachePageMeta {
     /// The current state of the page (uninit, up-to-date, or dirty).
     state: AtomicPageState,
     /// This bit acts as a mutex for the corresponding page.

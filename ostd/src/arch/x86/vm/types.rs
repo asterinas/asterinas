@@ -114,8 +114,6 @@ pub struct VcpuSregs {
     pub efer: u64,
     /// The local APIC base address and control bits.
     pub apic_base: u64,
-    /// The pending interrupt vectors, with one bit per vector.
-    pub interrupt_bitmap: [u64; 4],
 }
 
 impl VcpuSregs {
@@ -163,7 +161,7 @@ impl VcpuSregs {
 ///
 /// Refer to: Intel SDM Vol. 3A, 3.4.5 "Segment Descriptors".
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
 pub struct VcpuSegment {
     /// The segment base address.
     pub base: u64,
@@ -195,7 +193,7 @@ pub struct VcpuSegment {
 
 /// Guest descriptor-table state.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
 pub struct VcpuDescTable {
     /// The linear base address of the descriptor table.
     pub base: u64,
@@ -230,13 +228,6 @@ pub struct VcpuMsrs {
     pub sysenter_eip: u64,
     /// The miscellaneous processor feature controls.
     pub misc_enable: u64,
-}
-
-/// A guest external interrupt.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GuestInterrupt {
-    /// The interrupt vector, in the range 32 through 255.
-    pub vector: u8,
 }
 
 /// An instant on the guest's TSC timeline.

@@ -26,7 +26,7 @@ use core::{
 };
 
 pub(crate) use allocator::AnonDeviceId;
-pub(crate) use anon_inodefs::AnonInodeFs;
+pub use anon_inodefs::AnonInodeFs;
 use device_id::DeviceId;
 pub(in crate::fs) use nsfs::NsInode;
 pub(crate) use nsfs::{NsCommonOps, NsFile, NsType, StashedDentry};

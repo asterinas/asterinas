@@ -46,7 +46,8 @@ mod receiver;
 mod route;
 mod table;
 
-pub(crate) use addr::{GroupIdSet, NetlinkSocketAddr};
+pub(crate) use addr::GroupIdSet;
+pub use addr::NetlinkSocketAddr;
 pub(crate) use kobject_uevent::{NetlinkUeventSocket, broadcast_uevent};
 pub(crate) use options::{AddMembership, DropMembership, StrictCheck};
 pub(super) use receiver::NETLINK_DEFAULT_BUF_SIZE;

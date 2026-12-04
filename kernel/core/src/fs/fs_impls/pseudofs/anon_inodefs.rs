@@ -20,7 +20,7 @@ pub(super) fn init() {
     let _ = AnonInodeFs::mount_node();
 }
 
-pub(crate) struct AnonInodeFs {
+pub struct AnonInodeFs {
     _private: (),
 }
 
@@ -33,7 +33,7 @@ impl AnonInodeFs {
     }
 
     /// Creates a pseudo `Path` for the shared inode.
-    pub(crate) fn new_path(name_fn: fn(&dyn Inode) -> String) -> Path {
+    pub fn new_path(name_fn: fn(&dyn Inode) -> String) -> Path {
         Path::new_pseudo(
             Self::mount_node().clone(),
             Self::shared_inode().clone(),

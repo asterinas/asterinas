@@ -40,7 +40,7 @@ const MAP_32BIT_HIGH_LIMIT: Vaddr = 0x8000_0000;
 /// initialism).
 ///
 /// A VMAR is the address space of a process.
-pub(crate) struct Vmar {
+pub struct Vmar {
     /// VMAR inner
     inner: RwMutex<VmarInner>,
     /// The attached `VmSpace`
@@ -84,7 +84,7 @@ impl Vmar {
     }
 
     /// Returns the attached `VmSpace`.
-    pub(crate) fn vm_space(&self) -> &Arc<VmSpace> {
+    pub fn vm_space(&self) -> &Arc<VmSpace> {
         &self.vm_space
     }
 

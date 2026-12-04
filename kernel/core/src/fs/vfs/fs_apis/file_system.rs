@@ -9,7 +9,7 @@ use super::inode::Inode;
 use crate::prelude::*;
 
 /// Common interface implemented by each concrete file system instance.
-pub(crate) trait FileSystem: Any + Sync + Send {
+pub trait FileSystem: Any + Sync + Send {
     /// Gets the name of this FS type such as `"ext4"` or `"sysfs"`.
     fn name(&self) -> &'static str;
 
@@ -76,7 +76,7 @@ impl Debug for dyn FileSystem {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SuperBlock {
+pub struct SuperBlock {
     pub magic: u64,
     pub bsize: usize,
     pub blocks: usize,
@@ -118,7 +118,7 @@ impl SuperBlock {
 bitflags! {
     /// Flags for per file system.
     #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(crate) struct FsFlags: u32 {
+    pub struct FsFlags: u32 {
         /// The filesystem is mounted read-only.
         const RDONLY      = 1 << 0;
         /// Writes are synced at once.
@@ -179,7 +179,7 @@ define_atomic_version_of_integer_like_type!(FsFlags, {
 });
 
 #[derive(Debug)]
-pub(crate) struct FsEventSubscriberStats {
+pub struct FsEventSubscriberStats {
     // The number of subscribers to this file system.
     num_subscribers: AtomicI64,
 }
