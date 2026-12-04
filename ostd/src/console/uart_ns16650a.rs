@@ -13,7 +13,10 @@ use core::fmt;
 use uart_16550::{
     BaudRate, Config, InitError, Uart16550,
     backend::Backend,
-    spec::{NUM_REGISTERS, registers::IER},
+    spec::{
+        NUM_REGISTERS,
+        registers::{FifoTriggerLevel, IER},
+    },
 };
 
 use crate::{
@@ -22,9 +25,12 @@ use crate::{
 };
 
 /// The configuration of a UART that serves as a console.
+///
+/// A FIFO trigger level of one raises an IRQ for every received byte, which keeps the latency of
+/// interactive input low.
 const CONFIG: Config = Config {
     interrupts: IER::DATA_READY,
-    fifo_trigger_level: None,
+    fifo_trigger_level: Some(FifoTriggerLevel::One),
     baud_rate: BaudRate::Baud115200,
     ..Config::DEFAULT
 };
