@@ -146,7 +146,7 @@ confstr01
 creat01
 creat03
 # creat04
-# creat05
+creat05
 # creat06
 # creat07
 # creat08
@@ -158,7 +158,7 @@ creat03
 
 dup01
 # dup02
-# dup03
+dup03
 dup04
 dup05
 # dup06
@@ -1068,7 +1068,7 @@ pipe02
 pipe03
 pipe04
 pipe05
-# pipe06
+pipe06
 # pipe07
 pipe08
 pipe09
