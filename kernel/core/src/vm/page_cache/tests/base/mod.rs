@@ -88,7 +88,7 @@ pub(super) fn new_locked_backend_page_cache(
 /// up-to-date backend page dirty. The actual byte copy then writes the
 /// committed frame directly, matching mapped-memory stores without routing
 /// through the page-cache write API.
-pub(super) fn write_first_page_via_vmo(vmo: &Vmo, bytes: &[u8]) {
+pub(super) fn write_first_page_via_vmo(vmo: &Arc<Vmo>, bytes: &[u8]) {
     assert!(!bytes.is_empty());
     assert!(bytes.len() <= PAGE_SIZE);
 

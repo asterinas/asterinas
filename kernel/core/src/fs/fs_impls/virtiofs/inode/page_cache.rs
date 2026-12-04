@@ -392,7 +392,7 @@ fn complete_read_pages(
             writer.skip(received_len);
             writer.fill_zeros(padding_zero_len);
         }
-        page.set_up_to_date();
+        page.set_initialized();
     }
 }
 
