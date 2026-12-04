@@ -157,6 +157,48 @@ fn rechecks_after_lock() {
     assert_eq!(backend.persisted_page_bytes(0), pattern);
 }
 
+/// Checks that eviction while a flush waits for the page lock prevents writeback.
+#[ktest]
+fn skips_page_evicted_while_waiting_for_lock() {
+    let backend = MockPageCacheBackend::new(1);
+    let page_cache = Arc::new(base::new_backend_page_cache(&backend, 1));
+    page_cache.write_bytes(0, &[0x57; PAGE_SIZE]).unwrap();
+    let (page, _) = page_cache
+        .as_vmo()
+        .try_commit_page(0, VmoMapMode::SharedRead)
+        .unwrap();
+
+    let locked_page = page.lock_guard();
+    let flush_thread = base::spawn_thread(page_cache.clone(), |page_cache| {
+        page_cache.flush_range(0..PAGE_SIZE)
+    });
+
+    base::wait_until(
+        || page.wait_queue().wake_all() > 0,
+        "timed out waiting for the flush to lock page 0",
+    );
+    assert!(!flush_thread.has_finished());
+    // Discard modified contents, keeping the entry visible to exercise eviction
+    // independently of XArray removal.
+    locked_page.clear_dirty();
+    locked_page.set_evicted();
+    assert!(page.try_lock_guard().is_none());
+    drop(locked_page);
+
+    assert!(flush_thread.join().is_ok());
+    assert!(page.state().is_evicted());
+    assert!(!page.state().is_dirty());
+    assert!(
+        page.ensure_init(|_| panic!("reinitialized an evicted page"))
+            .unwrap()
+    );
+
+    // A later flush must also skip the page during candidate selection.
+    page_cache.flush_range(0..PAGE_SIZE).unwrap();
+    assert_eq!(backend.write_count(0), 0);
+    assert_eq!(backend.persisted_page_bytes(0), vec![0; PAGE_SIZE]);
+}
+
 /// Tests for a flush whose first write is rejected by the backend.
 ///
 /// The flush must stop submitting writes and leave all dirty pages ready for another flush.
