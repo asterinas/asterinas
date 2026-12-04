@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use super::constants::*;
+use super::{c_types::SigInfoLayout, constants::*};
 use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +42,20 @@ impl SigNum {
 
     pub(crate) fn is_real_time(&self) -> bool {
         self.sig_num >= MIN_RT_SIG_NUM
+    }
+
+    pub(crate) const fn specific_siginfo_layout(&self) -> Option<(i32, SigInfoLayout)> {
+        match *self {
+            SIGCHLD => Some((NSIGCHLD, SigInfoLayout::Chld)),
+            SIGILL => Some((NSIGILL, SigInfoLayout::Fault)),
+            SIGFPE => Some((NSIGFPE, SigInfoLayout::Fault)),
+            SIGSEGV => Some((NSIGSEGV, SigInfoLayout::Fault)),
+            SIGBUS => Some((NSIGBUS, SigInfoLayout::Fault)),
+            SIGTRAP => Some((NSIGTRAP, SigInfoLayout::Fault)),
+            SIGSYS => Some((NSIGSYS, SigInfoLayout::Sys)),
+            SIGIO => Some((NSIGPOLL, SigInfoLayout::Poll)),
+            _ => None,
+        }
     }
 
     pub(crate) const fn sig_name(&self) -> &'static str {
