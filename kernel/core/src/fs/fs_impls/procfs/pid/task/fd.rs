@@ -230,6 +230,12 @@ impl FdOps for FileSymOps {
 }
 
 impl ProcSymOps for FileSymOps {
+    fn inode_size(&self) -> usize {
+        // Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/fs/proc/fd.c#L217>.
+        const PROC_FD_SYMLINK_SIZE: usize = 64;
+        PROC_FD_SYMLINK_SIZE
+    }
+
     fn owner_thread(&self) -> Option<Arc<Thread>> {
         self.tid_dir_ops.thread()
     }
