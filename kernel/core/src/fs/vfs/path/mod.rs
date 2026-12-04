@@ -1043,7 +1043,7 @@ impl Path {
     /// Sets the file's group.
     ///
     /// Use [`Self::chown`] instead, which will perform permission checks.
-    fn set_group(&self, gid: Gid) -> Result<()> {
+    pub(crate) fn set_group(&self, gid: Gid) -> Result<()> {
         self.inode().set_group(&self.dentry, gid)
     }
 

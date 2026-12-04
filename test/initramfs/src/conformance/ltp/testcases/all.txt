@@ -818,7 +818,7 @@ memcpy01
 # mlockall02
 # mlockall03
 
-# mkdir02
+mkdir02
 # mkdir03
 mkdir04
 # mkdir05
