@@ -8,7 +8,7 @@ use align_ext::AlignExt;
 use ostd::mm::{FrameAllocOptions, frame::linked_list::Link};
 use xarray::XArray;
 
-use super::{Vmo, VmoFlags, WritableMappingStatus};
+use super::{Vmo, VmoFlags, VmoHandle, WritableMappingStatus};
 use crate::{
     prelude::*,
     vm::{
@@ -92,7 +92,7 @@ impl VmoOptions {
 
 impl VmoOptions {
     /// Allocates the VMO according to the specified options.
-    pub(crate) fn alloc(self) -> Result<Arc<Vmo>> {
+    pub(crate) fn alloc(self) -> Result<VmoHandle> {
         let VmoOptions {
             size,
             flags,
@@ -100,14 +100,15 @@ impl VmoOptions {
             ..
         } = self;
         let size = size.align_up(PAGE_SIZE);
-        let vmo = Arc::new(Vmo {
+        let vmo = VmoHandle::new(Arc::new(Vmo {
             backend,
             flags,
             pages: XArray::new(),
             size: AtomicUsize::new(size),
             writable_mapping_status: WritableMappingStatus::default(),
             rmap: Mutex::new(Rmap::new()),
-        });
+            num_handles: AtomicUsize::new(1),
+        }));
         if flags.contains(VmoFlags::CONTIGUOUS) {
             commit_contiguous_pages(&vmo, size)?;
         }
@@ -115,10 +116,10 @@ impl VmoOptions {
     }
 }
 
-fn commit_contiguous_pages(vmo: &Arc<Vmo>, size: usize) -> Result<()> {
+fn commit_contiguous_pages(vmo: &VmoHandle, size: usize) -> Result<()> {
     let mut index = 0;
     let segment = FrameAllocOptions::new().alloc_segment_with(size / PAGE_SIZE, |_| {
-        let meta = CachePageMeta::new(Arc::downgrade(vmo), index, PageFlags::empty());
+        let meta = CachePageMeta::new(vmo.clone_weak(), index, PageFlags::empty());
         index += 1;
         Link::new(meta)
     })?;

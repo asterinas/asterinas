@@ -23,7 +23,7 @@ use crate::{
     prelude::*,
     process::{Gid, Uid},
     time::clocks::RealTimeCoarseClock,
-    vm::page_cache::Vmo,
+    vm::page_cache::VmoHandle,
 };
 
 type Ino = u64;
@@ -467,7 +467,7 @@ impl<KInode: SysTreeInodeTy + Send + Sync + 'static> Inode for KInode {
         unimplemented!("fs() method should be implemented by the concrete inode type");
     }
 
-    default fn page_cache(&self) -> Option<Arc<Vmo>> {
+    default fn page_cache(&self) -> Option<VmoHandle> {
         None
     }
 

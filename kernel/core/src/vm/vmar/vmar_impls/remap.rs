@@ -5,7 +5,10 @@ use core::ops::Range;
 use ostd::{mm::vm_space::VmQueriedItem, task::disable_preempt};
 
 use super::{RssDelta, Vmar, util::is_intersected};
-use crate::{prelude::*, vm::vmar::is_userspace_vaddr_range};
+use crate::{
+    prelude::*,
+    vm::{page_cache::VmoHandle, vmar::is_userspace_vaddr_range},
+};
 
 /// Controls how the old mapping is handled during a `remap` operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,7 +207,7 @@ impl Vmar {
             self.move_pt(old_range, new_range.clone());
         } else {
             let old_mapping = inner.vm_mappings.find_one(&old_mapping_addr).unwrap();
-            let vmo_for_rmap = old_mapping.vmo_for_rmap().cloned();
+            let vmo_for_rmap = old_mapping.vmo_for_rmap().map(VmoHandle::clone_handle);
             let mut rmap = vmo_for_rmap.as_ref().map(|vmo| vmo.rmap().lock());
 
             // Create a new `VmMapping` at the target address.

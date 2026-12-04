@@ -29,7 +29,7 @@ use super::{
 use crate::{
     prelude::*,
     process::{INIT_STACK_SIZE, Process, ProcessVm, ResourceType},
-    vm::page_cache::Vmo,
+    vm::page_cache::VmoHandle,
 };
 
 /// The upper bound for allocations under the `MAP_32BIT` mmap flag.
@@ -172,15 +172,15 @@ impl Drop for RssDelta<'_> {
 
 /// A holder for a reverse mapping entry that is to be removed.
 ///
-/// This holds the [`Vmo`] object, so the lock guard for reverse mappings can
+/// This holds the [`VmoHandle`], so the lock guard for reverse mappings can
 /// have a correct lifetime (see [`Self::remove`]).
 #[must_use]
 struct RmapToRemove {
-    vmo: Option<Arc<Vmo>>,
+    vmo: Option<VmoHandle>,
 }
 
 impl RmapToRemove {
-    pub(self) fn new(vmo: Option<Arc<Vmo>>) -> Self {
+    pub(self) fn new(vmo: Option<VmoHandle>) -> Self {
         Self { vmo }
     }
 
@@ -331,7 +331,8 @@ impl VmarInner {
         let vm_mapping = self.vm_mappings.remove(key)?;
         self.total_vm -= vm_mapping.map_size();
 
-        let rmap_to_remove = RmapToRemove::new(vm_mapping.vmo_for_rmap().cloned());
+        let rmap_to_remove =
+            RmapToRemove::new(vm_mapping.vmo_for_rmap().map(VmoHandle::clone_handle));
 
         Some((vm_mapping, rmap_to_remove))
     }

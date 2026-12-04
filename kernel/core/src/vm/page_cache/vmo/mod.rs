@@ -13,7 +13,7 @@
 //! - Filesystem buffered I/O, invalidation, and resize should usually stay at
 //!   [`crate::vm::page_cache::PageCache`].
 //! - Memory-mapping, page-fault, and other lower-level VM paths that need
-//!   direct page-oriented access should work with [`Vmo`].
+//!   direct page-oriented access should work with [`VmoHandle`].
 
 use core::{
     cmp::min,
@@ -40,8 +40,10 @@ use crate::{
     },
 };
 
+mod handle;
 mod options;
 
+pub use handle::VmoHandle;
 pub(crate) use options::VmoOptions;
 
 /// Page-indexed memory object used by the page cache and mapping code.
@@ -134,6 +136,8 @@ pub struct Vmo {
     pub(super) writable_mapping_status: WritableMappingStatus,
     /// Reverse mappings.
     pub(super) rmap: Mutex<Rmap>,
+    /// Logical owners, excluding temporary references held by reclaim.
+    num_handles: AtomicUsize,
 }
 
 impl Debug for Vmo {
