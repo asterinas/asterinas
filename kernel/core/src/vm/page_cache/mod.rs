@@ -19,7 +19,7 @@
 //!   the page array, commits pages on demand, and is the abstraction shared
 //!   with page-fault and mapping code.
 //! - [`CachePage`] stores cached page contents, while
-//!   [`cache_page::PageState`] records whether those contents are uninitialized,
+//!   [`cache_page::PageFlags`] records whether those contents are uninitialized,
 //!   clean, or dirty.
 //! - [`PageCacheBackend`] is the storage-facing contract used
 //!   to make a page readable or durable. [`BlockAsPageCacheBackend`] is a
@@ -45,8 +45,7 @@
 //! # Synchronization Model
 //!
 //! The page-cache subsystem serializes per-page state transitions, including
-//! the backend page states in [`cache_page::PageState`] and the auxiliary
-//! writeback tracking bit in [`CachePageMeta`].
+//! the state and writeback bits in [`cache_page::PageFlags`].
 //!
 //! [`PageCache`] is stored inside a filesystem-level lock or inode lock. It
 //! prevents conflicting buffered I/O and resizing. However, it cannot prevent
@@ -317,10 +316,9 @@ impl PageCache {
 
     /// Evicts clean pages overlapping the specified range from the page cache.
     ///
-    /// With a live backend, only `UpToDate` pages are removed; dirty and
-    /// uninitialized pages are kept so they can still be flushed. For an
-    /// anonymous cache or a cache whose backend has expired, all overlapping
-    /// pages are discarded because there is no backend to flush them to.
+    /// With a live backend, removal is limited to initialized clean pages.
+    /// For an anonymous cache or a cache whose backend has expired, all
+    /// overlapping pages are discarded.
     ///
     /// Callers must hold the filesystem-level lock that serializes operations
     /// in the target range. Partial boundary pages are evicted in full; callers
@@ -817,9 +815,9 @@ fn prepare_read_page(locked_page: LockedCachePage) -> (BioSegment, BioCompleteFn
     let complete_fn = Box::new(move |status| {
         if status == BioStatus::Zeros {
             locked_page.fill_zeros(0, PAGE_SIZE).unwrap();
-            locked_page.set_up_to_date();
+            locked_page.set_initialized();
         } else if status == BioStatus::Complete {
-            locked_page.set_up_to_date();
+            locked_page.set_initialized();
         }
         // Dropping `locked_page` releases the page lock.
     });
