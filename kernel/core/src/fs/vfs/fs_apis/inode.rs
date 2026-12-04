@@ -203,12 +203,13 @@ impl Metadata {
         ino: u64,
         mode: InodeMode,
         blk_size: usize,
+        size: usize,
         container_dev_id: DeviceId,
     ) -> Self {
         let now = RealTimeCoarseClock::get().read_time();
         Self {
             ino,
-            size: 0,
+            size,
             optimal_block_size: blk_size,
             nr_sectors_allocated: 0,
             last_access_at: now,

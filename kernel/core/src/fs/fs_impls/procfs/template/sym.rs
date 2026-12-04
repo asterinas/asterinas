@@ -36,6 +36,7 @@ impl<S: ProcSymOps> ProcSym<S> {
                 procfs.alloc_id(),
                 mode,
                 BLOCK_SIZE,
+                sym.inode_size(),
                 procfs.sb().container_dev_id,
             );
             Common::new(metadata, Arc::downgrade(&fs))
@@ -116,6 +117,11 @@ impl<S: ProcSymOps + 'static> Inode for ProcSym<S> {
 }
 
 pub(crate) trait ProcSymOps: Sync + Send {
+    /// Returns the inode size reported by this symbolic link.
+    fn inode_size(&self) -> usize {
+        0
+    }
+
     /// Returns the thread whose credentials own this procfs inode.
     fn owner_thread(&self) -> Option<Arc<Thread>> {
         None
