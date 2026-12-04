@@ -64,6 +64,7 @@ CONFORMANCE_TEST_EXTRA_BLOCKLISTS ?= ""
 # When this environment variable is present,
 # the blocklist of a conformance test will be ignored.
 #
+# - apparmor:  `e2e` or `e2e.sh` (upstream e2e test).
 # - gvisor:    a test *binary* name, e.g. `epoll_test` (narrow the cases inside
 #              it with `CONFORMANCE_TEST_GVISOR_FILTER`).
 # - kselftest: a `<collection>:<case>` entry, e.g. `timers:posix_timers`.
