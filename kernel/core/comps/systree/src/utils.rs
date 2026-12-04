@@ -345,6 +345,21 @@ impl<T: SysSymlink> SymlinkNodeFields<T> {
 macro_rules! _inner_impl_sys_node {
     ($struct_name:ident, $field:ident, $helper_trait:ty) => {
         impl $crate::SysNode for $struct_name {
+            fn check_access(&self) -> $crate::Result<()> {
+                <_ as $helper_trait>::check_access(self)
+            }
+
+            fn open_attr(
+                &self,
+                name: &str,
+            ) -> Option<$crate::Result<alloc::sync::Arc<dyn $crate::SysNode>>> {
+                <_ as $helper_trait>::open_attr(self, name)
+            }
+
+            fn attr_size(&self, name: &str) -> Option<usize> {
+                <_ as $helper_trait>::attr_size(self, name)
+            }
+
             fn node_attrs(&self) -> alloc::sync::Arc<$crate::SysAttrSet> {
                 self.$field.attr_set().clone()
             }
@@ -407,6 +422,18 @@ pub trait _InheritSysLeafNode<T: SysNode> {
         self.field().init_parent(parent);
     }
 
+    fn check_access(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn open_attr(&self, _name: &str) -> Option<Result<Arc<dyn SysNode>>> {
+        None
+    }
+
+    fn attr_size(&self, _name: &str) -> Option<usize> {
+        None
+    }
+
     fn is_attr_absent(&self, _name: &str) -> bool {
         false
     }
@@ -451,6 +478,9 @@ pub trait _InheritSysLeafNode<T: SysNode> {
 /// - Methods with default implementations that users can override:
 ///   - [`SysObj::is_root`]
 ///   - [`SysObj::init_parent`]
+///   - [`SysNode::check_access`]
+///   - [`SysNode::open_attr`]
+///   - [`SysNode::attr_size`]
 ///   - [`SysNode::is_attr_absent`]
 ///   - [`SysNode::read_attr`]
 ///   - [`SysNode::write_attr`]
@@ -555,6 +585,18 @@ pub trait _InheritSysBranchNode<T: SysBranchNode> {
 
     fn init_parent(&self, parent: Weak<dyn SysBranchNode>) {
         self.field().init_parent(parent);
+    }
+
+    fn check_access(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn open_attr(&self, _name: &str) -> Option<Result<Arc<dyn SysNode>>> {
+        None
+    }
+
+    fn attr_size(&self, _name: &str) -> Option<usize> {
+        None
     }
 
     fn is_attr_absent(&self, _name: &str) -> bool {
