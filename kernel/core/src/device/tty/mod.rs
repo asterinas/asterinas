@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+pub use aster_device::common::SysStr;
 use device_id::{DeviceId, MajorId, MinorId};
 use ostd::sync::LocalIrqDisabled;
 
@@ -20,24 +21,26 @@ use crate::{
     util::ioctl::RawIoctl,
 };
 
+mod class;
 mod device;
 mod driver;
 mod file;
 mod flags;
-mod hvc;
 pub(super) mod ioctl_defs;
 mod line_discipline;
-mod serial;
-pub(super) mod termio;
+pub mod termio;
 mod vt;
 
 pub(crate) use device::CONSOLE_DEVICE_ID;
-pub(super) use driver::TtyDriver;
+pub use driver::TtyDriver;
 pub(super) use flags::TtyFlags;
 
+pub use self::{
+    class::{AnyTtyDevice, TtyClassDevice, add_tty_device},
+    file::TtyFile,
+};
+
 pub(super) fn init_in_first_process() -> Result<()> {
-    hvc::init_in_first_process()?;
-    serial::init_in_first_process()?;
     device::init_in_first_process()?;
     vt::init_in_first_process()?;
 
@@ -66,7 +69,7 @@ const IO_CAPACITY: usize = 4096;
 ///             +-------+
 /// Tty::push_input   D::push_output
 /// ```
-pub(crate) struct Tty<D> {
+pub struct Tty<D> {
     index: u32,
     driver: D,
     ldisc: SpinLock<LineDiscipline, LocalIrqDisabled>,
@@ -77,7 +80,7 @@ pub(crate) struct Tty<D> {
 }
 
 impl<D> Tty<D> {
-    pub(super) fn new(index: u32, driver: D) -> Arc<Self> {
+    pub fn new(index: u32, driver: D) -> Arc<Self> {
         Arc::new_cyclic(move |weak_ref| Tty {
             index,
             driver,
@@ -128,7 +131,7 @@ impl<D: TtyDriver> Tty<D> {
     ///
     /// This method returns the number of bytes pushed or fails with an error if no bytes can be
     /// pushed because the buffer is full.
-    pub(crate) fn push_input(&self, chs: &[u8]) -> Result<usize> {
+    pub fn push_input(&self, chs: &[u8]) -> Result<usize> {
         let mut ldisc = self.ldisc.lock();
         let mut echo = self.driver.echo_callback();
 
@@ -347,6 +350,20 @@ impl<D: TtyDriver> Terminal for Tty<D> {
     }
 }
 
+impl<D: TtyDriver> AnyTtyDevice for Tty<D> {
+    fn devnode_name(&self) -> Option<SysStr> {
+        self.driver.devnode_name(self.index)
+    }
+
+    fn device_id(&self) -> DeviceId {
+        Device::id(self)
+    }
+
+    fn open_file(&self) -> Result<Box<dyn PerOpenFileOps>> {
+        Device::open(self)
+    }
+}
+
 impl<D: TtyDriver> Device for Tty<D> {
     fn type_(&self) -> DeviceType {
         DeviceType::Char
@@ -360,7 +377,8 @@ impl<D: TtyDriver> Device for Tty<D> {
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
-        self.driver.devtmpfs_meta(self.index)
+        // The `tty` class creates the node when the device is added.
+        None
     }
 
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {

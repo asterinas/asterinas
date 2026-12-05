@@ -2,8 +2,6 @@
 
 //! NS16550A UART console support.
 
-use alloc::string::ToString;
-
 use fdt::node::FdtNode;
 use fdt_util::{AcquireIoMems, AcquireIrqLines};
 use ostd::{
@@ -52,10 +50,7 @@ pub(super) fn init(fdt_node: FdtNode) {
 
     let uart_console = UartConsole::new(SpinLock::new(uart));
 
-    aster_console::register_device(
-        aster_console::UART_CONSOLE_NAME.to_string(),
-        uart_console.clone(),
-    );
+    crate::register_uart_console(uart_console.clone());
 
     let cloned_uart_console = uart_console.clone();
     irq_line.on_active(move |_| cloned_uart_console.trigger_input_callbacks());
