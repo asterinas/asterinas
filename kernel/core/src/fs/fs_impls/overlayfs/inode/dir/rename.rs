@@ -14,8 +14,15 @@
 //! runs on the upper alone. The upper has to hold the state the merged view
 //! expects afterwards: an upper whiteout at the old name wherever a lower layer
 //! would otherwise keep that name alive, a whiteout carried away from the target
-//! name by the exchange that takes a name there, and an opaque record on a moved
-//! directory whose new name meets a lower directory.
+//! name by the exchange that takes a name there, a redirect record that points a
+//! moved object's new name back to the lower entries it left, an opaque record on
+//! a moved pure-upper directory whose new name meets a lower directory, and an
+//! opaque record on a pure-upper exchange target whose new name still meets the
+//! lower entry the source leaves behind.
+//!
+//! A move that crosses parents or composes or rewrites a redirect record holds the
+//! mount's rename lock throughout, so other such moves observe its record writes
+//! and name binding changes as one step.
 
 use crate::{
     fs::{
@@ -23,6 +30,7 @@ use crate::{
             fs::mount::policy::MountPolicy,
             inode::{
                 Lookup, NegativeLookup, OverlayInode, OverlayInodeLockGuard, OverlayXattrType,
+                redirect::RedirectPath,
             },
         },
         vfs::{
@@ -47,6 +55,36 @@ enum WhiteoutAction {
     ExchangeThenDelete,
 }
 
+impl WhiteoutAction {
+    /// Returns how the move settles the old name's visibility barrier and the whiteout standing at
+    /// the target name.
+    fn for_rename(
+        request: RenameMode,
+        source: &OverlayInode,
+        target: &RenameTarget,
+        lower_layer_holds_old_name: bool,
+    ) -> Self {
+        // An explicit exchange keeps both names visible and needs no new barrier.
+        if request == RenameMode::Exchange {
+            return Self::None;
+        }
+        match target {
+            RenameTarget::UpperWhiteout if lower_layer_holds_old_name => Self::Exchange,
+            RenameTarget::UpperWhiteout if source.type_().is_directory() => {
+                Self::ExchangeThenDelete
+            }
+            RenameTarget::UpperWhiteout => Self::None,
+            RenameTarget::Absent | RenameTarget::Visible { .. } => {
+                if lower_layer_holds_old_name {
+                    Self::Create
+                } else {
+                    Self::None
+                }
+            }
+        }
+    }
+}
+
 /// Classifies the target name once for one move: the merged view's answer for that name
 /// crossed with what the upper physically holds there.
 enum RenameTarget {
@@ -61,13 +99,72 @@ enum RenameTarget {
     },
 }
 
+impl RenameTarget {
+    /// Classifies the target name once: a handed-in inode is visible; otherwise the upper alone
+    /// decides between absent and an upper whiteout.
+    fn classify(
+        parent: &OverlayInode,
+        name: &str,
+        inode: Option<Arc<OverlayInode>>,
+    ) -> Result<Self> {
+        if let Some(inode) = inode {
+            return Ok(Self::Visible { inode });
+        }
+        let Some(upper) = parent.upper.get() else {
+            return Ok(Self::Absent);
+        };
+        let child = match upper.dentry().as_dir_dentry_or_err()?.lookup_child(name) {
+            Ok(child) => child,
+            Err(err) if err.error() == Errno::ENOENT => return Ok(Self::Absent),
+            Err(err) => return Err(err),
+        };
+        if parent.fs_arc().is_whiteout(&child)? {
+            Ok(Self::UpperWhiteout)
+        } else {
+            Ok(Self::Absent)
+        }
+    }
+
+    /// Returns the visible object, if this name resolves.
+    fn inode(&self) -> Option<&Arc<OverlayInode>> {
+        match self {
+            Self::Visible { inode } => Some(inode),
+            _ => None,
+        }
+    }
+
+    /// Reports whether the name resolves to a visible object.
+    fn is_visible(&self) -> bool {
+        matches!(self, Self::Visible { .. })
+    }
+
+    /// Reports whether the name resolves to a directory.
+    fn is_directory(&self) -> bool {
+        self.inode()
+            .is_some_and(|inode| inode.type_().is_directory())
+    }
+
+    /// Rechecks this classification under the rename locks.
+    fn revalidate(&self, parent: &OverlayInode, name: &str) -> Result<bool> {
+        let fresh = match parent.fs_arc().lookup(parent, name)? {
+            Lookup::Positive(inode) => Self::Visible { inode },
+            Lookup::Negative(NegativeLookup::Absent) => Self::Absent,
+            Lookup::Negative(NegativeLookup::HiddenByWhiteout) => {
+                Self::classify(parent, name, None)?
+            }
+        };
+        Ok(match (self, fresh) {
+            (Self::Visible { inode }, Self::Visible { inode: rebound }) => {
+                Arc::ptr_eq(inode, &rebound)
+            }
+            (Self::Absent, Self::Absent) | (Self::UpperWhiteout, Self::UpperWhiteout) => true,
+            _ => false,
+        })
+    }
+}
+
 /// Holds one rename's whole input, settled in a single pass before the lock set is taken.
 struct RenameFacts<'x> {
-    /// Reports whether a lower layer holds the new name as a directory.
-    lower_layer_holds_new_name_as_directory: bool,
-    /// Holds the mode the real rename is issued with: the physical form of the caller's request.
-    mode: RenameMode,
-    whiteout: WhiteoutAction,
     new_name: &'x str,
     old_parent: Arc<OverlayInode>,
     old_parent_dentry: Arc<Dentry>,
@@ -76,6 +173,17 @@ struct RenameFacts<'x> {
     source: Arc<OverlayInode>,
     source_dentry: &'x Dentry,
     target: RenameTarget,
+    /// Holds the mode the real rename is issued with: the physical form of the caller's request.
+    mode: RenameMode,
+    whiteout: WhiteoutAction,
+    /// The redirect the move writes on the source's upper entry, if any.
+    source_redirect: Option<RedirectPath>,
+    /// The redirect an exchange writes on the target's upper entry, if any.
+    target_redirect: Option<RedirectPath>,
+    /// Reports whether a lower layer holds the new name as a directory.
+    lower_layer_holds_new_name_as_directory: bool,
+    /// Reports whether the exchange must mark the target opaque.
+    target_opaque_needed: bool,
 }
 
 impl OverlayInode {
@@ -89,6 +197,18 @@ impl OverlayInode {
         replaced_inode: Option<&Arc<dyn Inode>>,
         mode: RenameMode,
     ) -> Result<()> {
+        let fs = self.fs_arc();
+        let _renames_guard = if RenameFacts::needs_rename_serialization(
+            self,
+            old_child_dentry,
+            new_dir_dentry,
+            replaced_inode,
+            mode,
+        ) {
+            Some(fs.lock_renames())
+        } else {
+            None
+        };
         let facts = RenameFacts::classify(
             self.self_arc(),
             old_child_dentry,
@@ -105,13 +225,76 @@ impl OverlayInode {
         };
 
         facts.sweep_replaced_whiteouts_if_needed(&mut locks)?;
+        facts.set_redirect_marker_if_needed()?;
         facts.set_opaque_marker_if_needed(&mut locks)?;
         facts.set_impure_marker_if_needed()?;
         facts.commit(&mut locks)
     }
+
+    /// Reports whether this directory is merged, i.e. backed by a lower layer.
+    fn is_merged_directory(&self) -> bool {
+        self.type_().is_directory() && !self.lowers.is_empty()
+    }
+
+    /// Reports whether this regular file still takes its data from a lower layer.
+    fn is_metacopy_pending_file(&self) -> bool {
+        self.type_().is_regular_file() && (self.upper.get().is_none() || !self.has_upper_data())
+    }
+
+    /// Reports whether this directory exists only in the upper layer.
+    fn is_pure_upper_directory(&self) -> bool {
+        self.type_().is_directory() && self.lowers.is_empty()
+    }
+
+    /// Reports whether moving this object must write a redirect record.
+    fn needs_redirect_record(&self, policy: &MountPolicy) -> bool {
+        self.is_merged_directory()
+            || (self.is_metacopy_pending_file() && policy.can_create_metacopy())
+    }
 }
 
 impl<'x> RenameFacts<'x> {
+    /// Returns whether one move must hold the mount's rename lock.
+    ///
+    /// It crosses parents, or composes or rewrites a redirect record other composers must
+    /// observe as one step.
+    fn needs_rename_serialization(
+        old_parent: &OverlayInode,
+        source_dentry: &Dentry,
+        new_dir_dentry: &Dentry,
+        replaced_inode: Option<&Arc<dyn Inode>>,
+        mode: RenameMode,
+    ) -> bool {
+        let Some(new_parent) = new_dir_dentry.inode().downcast_ref::<OverlayInode>() else {
+            return false;
+        };
+        let fs = old_parent.fs_arc();
+        let policy = fs.policy();
+        let source = source_dentry.inode().downcast_ref::<OverlayInode>();
+        let target = replaced_inode.and_then(|inode| inode.downcast_ref::<OverlayInode>());
+        if !old_parent.same_directory_as(new_parent) {
+            return true;
+        }
+        if policy.can_create_redirects()
+            && (source.is_some_and(|inode| inode.is_merged_directory())
+                || (mode == RenameMode::Exchange
+                    && target.is_some_and(|inode| inode.is_merged_directory())))
+        {
+            return true;
+        }
+        // The explicit lower guard is the deliberate asymmetry with the redirect
+        // predicate: serialization runs before classification and keeps the
+        // baseline file guard byte-for-byte; do not fold this into
+        // `needs_redirect_record`.
+        policy.can_create_metacopy()
+            && (source
+                .is_some_and(|inode| !inode.lowers.is_empty() && inode.is_metacopy_pending_file())
+                || (mode == RenameMode::Exchange
+                    && target.is_some_and(|inode| {
+                        !inode.lowers.is_empty() && inode.is_metacopy_pending_file()
+                    })))
+    }
+
     /// Builds the facts of one rename — the target name classified once and the two answers the
     /// lower layers give — together with the plan they decide.
     fn classify(
@@ -134,35 +317,11 @@ impl<'x> RenameFacts<'x> {
             Arc::downcast::<OverlayInode>((*inode).clone())
                 .expect("the rename target is not an overlay inode")
         });
-        let target = match &handed_inode {
-            Some(inode) => RenameTarget::Visible {
-                inode: inode.clone(),
-            },
-            None => {
-                // The name the VFS found free is held by an upper whiteout or by nothing at all.
-                let upper_dir = new_parent
-                    .upper
-                    .get()
-                    .map(|upper| upper.dentry().as_dir_dentry_or_err())
-                    .transpose()?;
-                let upper_holds_whiteout = match upper_dir {
-                    Some(dir) => match dir.lookup_child(new_name) {
-                        Ok(child) => fs.is_whiteout(&child)?,
-                        Err(err) if err.error() == Errno::ENOENT => false,
-                        Err(err) => return Err(err),
-                    },
-                    None => false,
-                };
-                if upper_holds_whiteout {
-                    RenameTarget::UpperWhiteout
-                } else {
-                    RenameTarget::Absent
-                }
-            }
-        };
+        let target = RenameTarget::classify(&new_parent, new_name, handed_inode)?;
 
+        let source_name = old_child_dentry.name();
         // An unanswerable probe counts as a hit, so the rename never acts on an unknown.
-        let lower_layer_holds_old_name = match old_parent.lower_entry(&old_child_dentry.name()) {
+        let lower_layer_holds_old_name = match old_parent.lower_entry(&source_name) {
             Ok(found) => found.is_some(),
             Err(_) => true,
         };
@@ -170,19 +329,71 @@ impl<'x> RenameFacts<'x> {
             Ok(found) => found.is_some_and(|type_| type_.is_directory()),
             Err(_) => true,
         };
+        // One snapshot: the same two answers feed the prefix refusals and the
+        // redirect-record step, so a concurrent copy-up cannot split them.
+        let source_needs_redirect = source.needs_redirect_record(fs.policy());
+        let target_needs_redirect = request == RenameMode::Exchange
+            && target
+                .inode()
+                .is_some_and(|inode| inode.needs_redirect_record(fs.policy()));
+        let is_redirect_needed = source_needs_redirect || target_needs_redirect;
+        if is_redirect_needed {
+            if !fs.policy().can_create_redirects() {
+                return Err(errno!(
+                    EXDEV,
+                    "the overlay rename of a lower-backed or merged directory requires \
+                     redirect_dir=on"
+                ));
+            }
+            if !fs.policy().can_store_private_xattr() {
+                return Err(errno!(
+                    EXDEV,
+                    "the upper filesystem cannot store the redirect record required for the rename"
+                ));
+            }
+        }
+        let target_opaque_needed = request == RenameMode::Exchange
+            && target
+                .inode()
+                .is_some_and(|inode| inode.is_pure_upper_directory())
+            && lower_layer_holds_old_name;
         let (mode, whiteout) = Self::decide_rename_plan(
             request,
             &source,
             &target,
             lower_layer_holds_old_name,
             lower_layer_holds_new_name_as_directory,
+            target_opaque_needed,
             fs.policy(),
         )?;
 
+        let (source_redirect, target_redirect) =
+            if is_redirect_needed && fs.policy().can_create_redirects() {
+                let is_cross_parent = !old_parent.same_directory_as(&new_parent);
+                // Each entry runs only for the object this move actually rewrites, so a move that
+                // needs no record for one side performs no lower metadata read for it.
+                let source_redirect = if source_needs_redirect {
+                    source.redirect_for_rename(
+                        &fs,
+                        &source_name,
+                        &old_parent_dentry,
+                        is_cross_parent,
+                    )?
+                } else {
+                    None
+                };
+                let target_redirect = match &target {
+                    RenameTarget::Visible { inode } if target_needs_redirect => {
+                        inode.redirect_for_rename(&fs, new_name, new_dir_dentry, is_cross_parent)?
+                    }
+                    _ => None,
+                };
+                (source_redirect, target_redirect)
+            } else {
+                (None, None)
+            };
+
         Ok(Self {
-            lower_layer_holds_new_name_as_directory,
-            mode,
-            whiteout,
             new_name,
             old_parent,
             old_parent_dentry,
@@ -191,50 +402,58 @@ impl<'x> RenameFacts<'x> {
             source,
             source_dentry: old_child_dentry,
             target,
+            mode,
+            whiteout,
+            source_redirect,
+            target_redirect,
+            lower_layer_holds_new_name_as_directory,
+            target_opaque_needed,
         })
     }
 
-    /// Decides the rename plan the facts allow: the refusals taken before any lock, the mode the
-    /// real rename is issued with, and the old name's whiteout verdict.
+    /// Decides the rename plan the facts allow: the refusals taken before the per-inode lock set is
+    /// acquired, the mode the real rename is issued with, and the old name's whiteout verdict.
     fn decide_rename_plan(
         request: RenameMode,
         source: &OverlayInode,
         target: &RenameTarget,
         lower_layer_holds_old_name: bool,
         lower_layer_holds_new_name_as_directory: bool,
+        target_opaque_needed: bool,
         policy: &MountPolicy,
     ) -> Result<(RenameMode, WhiteoutAction)> {
         let source_is_dir = source.type_().is_directory();
-        let source_is_merged_dir = source_is_dir && !source.lowers.is_empty();
-        let target_is_dir = matches!(
-            target,
-            RenameTarget::Visible { inode } if inode.type_().is_directory()
-        );
-        let target_is_visible = matches!(target, RenameTarget::Visible { .. });
-        let target_is_merged_dir = target_is_dir
-            && matches!(target, RenameTarget::Visible { inode } if !inode.lowers.is_empty());
-        if source_is_merged_dir
-            || (request == RenameMode::Exchange && target_is_dir && target_is_merged_dir)
-        {
+
+        // Gates 1-2 (the redirect-capability prefix) are inline in `classify`
+        // immediately before this call; the frozen order continues here with
+        // gate 3.
+        if target_opaque_needed && !policy.can_store_private_xattr() {
             return Err(errno!(
                 EXDEV,
-                "the overlay cross-directory rename of a lower-backed or merged directory \
-                 requires the not-yet-implemented redirect_dir policy"
+                "the upper filesystem cannot store the opaque marker required for the exchange"
             ));
         }
-        if request != RenameMode::Exchange && source_is_dir && target_is_visible && !target_is_dir {
+        if request != RenameMode::Exchange
+            && source_is_dir
+            && target.is_visible()
+            && !target.is_directory()
+        {
             return Err(errno!(
                 ENOTDIR,
                 "a directory cannot be renamed onto a non-directory name"
             ));
         }
-        if request != RenameMode::Exchange && !source_is_dir && target_is_visible && target_is_dir {
+        if request != RenameMode::Exchange
+            && !source_is_dir
+            && target.is_visible()
+            && target.is_directory()
+        {
             return Err(errno!(
                 EISDIR,
                 "a non-directory cannot be renamed onto a directory name"
             ));
         }
-        if request == RenameMode::NoReplace && target_is_visible {
+        if request == RenameMode::NoReplace && target.is_visible() {
             return Err(errno!(
                 EEXIST,
                 "the rename target already exists and is visible"
@@ -248,25 +467,8 @@ impl<'x> RenameFacts<'x> {
         } else {
             RenameMode::Replace
         };
-        // An exchange swaps the two names, so the target's whiteout travels with its name.
-        let whiteout = if request == RenameMode::Exchange {
-            WhiteoutAction::None
-        } else {
-            match target {
-                RenameTarget::UpperWhiteout if lower_layer_holds_old_name => {
-                    WhiteoutAction::Exchange
-                }
-                RenameTarget::UpperWhiteout if source_is_dir => WhiteoutAction::ExchangeThenDelete,
-                RenameTarget::UpperWhiteout => WhiteoutAction::None,
-                RenameTarget::Absent | RenameTarget::Visible { .. } => {
-                    if lower_layer_holds_old_name {
-                        WhiteoutAction::Create
-                    } else {
-                        WhiteoutAction::None
-                    }
-                }
-            }
-        };
+        let whiteout =
+            WhiteoutAction::for_rename(request, source, target, lower_layer_holds_old_name);
 
         if whiteout == WhiteoutAction::Create && !policy.can_express_whiteout() {
             return Err(errno!(
@@ -292,7 +494,7 @@ impl<'x> RenameFacts<'x> {
         if !self.needs_empty_check() {
             return Ok(());
         }
-        let RenameTarget::Visible { inode, .. } = &self.target else {
+        let Some(inode) = self.target.inode() else {
             return Ok(());
         };
         let target_guard = inode.lock();
@@ -311,11 +513,11 @@ impl<'x> RenameFacts<'x> {
     /// The real rename can be expressed on the upper alone.
     fn promote_members(&self) -> Result<()> {
         self.old_parent
-            .writable_real_object(&self.old_parent_dentry)?;
+            .writable_meta_object(&self.old_parent_dentry)?;
         self.new_parent
-            .writable_real_object(self.new_parent_dentry)?;
-        self.source.writable_real_object(self.source_dentry)?;
-        let RenameTarget::Visible { inode } = &self.target else {
+            .writable_meta_object(self.new_parent_dentry)?;
+        self.source.writable_meta_object(self.source_dentry)?;
+        let Some(inode) = self.target.inode() else {
             return Ok(());
         };
         if self.mode != RenameMode::Exchange || inode.upper.get().is_some() {
@@ -331,7 +533,7 @@ impl<'x> RenameFacts<'x> {
         if self.mode == RenameMode::Exchange {
             return Ok(());
         }
-        let RenameTarget::Visible { inode, .. } = &self.target else {
+        let Some(inode) = self.target.inode() else {
             return Ok(());
         };
         if !inode.type_().is_directory() {
@@ -345,17 +547,76 @@ impl<'x> RenameFacts<'x> {
             .sweep_whiteouts(target_upper_dir.dentry())
     }
 
-    /// Writes the opaque record on the source's upper entry.
-    ///
-    /// The moved directory's new name stops merging a lower directory into it.
-    fn set_opaque_marker_if_needed(&self, _locks: &mut RenameLocks<'_>) -> Result<()> {
-        if !self.needs_opaque() {
-            return Ok(());
-        }
+    /// Writes the redirect records this move publishes before the real rename.
+    fn set_redirect_marker_if_needed(&self) -> Result<()> {
         let fs = self.old_parent.fs_arc();
         let namespace = fs.policy().xattr_namespace();
-        let source_upper = self.source.writable_upper();
-        OverlayXattrType::Opaque.set_value_on(source_upper.dentry(), namespace, None)
+        if let Some(value) = &self.source_redirect {
+            let source_upper = self.source.writable_upper();
+            OverlayXattrType::Redirect
+                .set_value_on(
+                    source_upper.dentry(),
+                    namespace,
+                    Some(value.value().as_bytes()),
+                )
+                .map_err(|_| {
+                    errno!(
+                        EXDEV,
+                        "the overlay failed to write the redirect record required for the rename"
+                    )
+                })?;
+        }
+        if let Some(value) = &self.target_redirect
+            && let Some(inode) = self.target.inode()
+        {
+            let target_upper = inode.writable_upper();
+            OverlayXattrType::Redirect
+                .set_value_on(
+                    target_upper.dentry(),
+                    namespace,
+                    Some(value.value().as_bytes()),
+                )
+                .map_err(|_| {
+                    errno!(
+                        EXDEV,
+                        "the overlay failed to write the redirect record required for the rename"
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Writes the opaque records this move publishes before the real rename.
+    fn set_opaque_marker_if_needed(&self, _locks: &mut RenameLocks<'_>) -> Result<()> {
+        let source_opaque_needed = self.needs_opaque();
+        // The same predicate as `decide_rename_plan`'s opaque gate: both read the
+        // fact frozen in `classify`; neither site may re-probe the lower.
+        let target_opaque_needed = self.target_opaque_needed;
+        if !source_opaque_needed && !target_opaque_needed {
+            return Ok(());
+        }
+
+        let fs = self.old_parent.fs_arc();
+        let namespace = fs.policy().xattr_namespace();
+        if source_opaque_needed {
+            let source_upper = self.source.writable_upper();
+            OverlayXattrType::Opaque.set_value_on(source_upper.dentry(), namespace, None)?;
+        }
+        if target_opaque_needed {
+            let Some(inode) = self.target.inode() else {
+                unreachable!("the target opaque predicate accepts a visible exchange target only");
+            };
+            let target_upper = inode.writable_upper();
+            OverlayXattrType::Opaque
+                .set_value_on(target_upper.dentry(), namespace, None)
+                .map_err(|_| {
+                    errno!(
+                        EXDEV,
+                        "the overlay failed to write the opaque marker required for the exchange"
+                    )
+                })?;
+        }
+        Ok(())
     }
 
     /// Writes the impure record on the new parent from either origin direction — the source's own
@@ -370,12 +631,11 @@ impl<'x> RenameFacts<'x> {
         let source_has_origin = fs
             .origin_of(self.source.writable_upper().dentry())
             .is_some();
-        let target_has_origin = match &self.target {
-            RenameTarget::Visible { inode, .. } if self.mode == RenameMode::Exchange => {
-                fs.origin_of(inode.writable_upper().dentry()).is_some()
-            }
-            _ => false,
-        };
+        let target_has_origin = self.mode == RenameMode::Exchange
+            && self
+                .target
+                .inode()
+                .is_some_and(|inode| fs.origin_of(inode.writable_upper().dentry()).is_some());
         if !source_has_origin && !target_has_origin {
             return Ok(());
         }
@@ -417,7 +677,7 @@ impl<'x> RenameFacts<'x> {
         };
 
         if self.mode == RenameMode::Replace
-            && let RenameTarget::Visible { inode, .. } = &self.target
+            && let Some(inode) = self.target.inode()
         {
             inode.mark_name_taken();
         }
@@ -426,6 +686,17 @@ impl<'x> RenameFacts<'x> {
             *new_parent_guard = None;
         }
         outcome
+    }
+
+    /// Rechecks both name bindings under the rename lock set.
+    fn revalidate(&self) -> Result<bool> {
+        let fs = self.old_parent.fs_arc();
+        let source_is_fresh = match fs.lookup(&self.old_parent, &self.source_dentry.name())? {
+            Lookup::Positive(rebound) => Arc::ptr_eq(&rebound, &self.source),
+            Lookup::Negative(_) => false,
+        };
+        let target_is_fresh = self.target.revalidate(&self.new_parent, self.new_name)?;
+        Ok(source_is_fresh && target_is_fresh)
     }
 
     fn source_is_dir(&self) -> bool {
@@ -437,17 +708,11 @@ impl<'x> RenameFacts<'x> {
     }
 
     fn needs_empty_check(&self) -> bool {
-        if self.mode == RenameMode::Exchange {
-            return false;
-        }
-        let RenameTarget::Visible { inode, .. } = &self.target else {
-            return false;
-        };
-        self.source_is_dir() && inode.type_().is_directory()
+        self.mode != RenameMode::Exchange && self.source_is_dir() && self.target.is_directory()
     }
 
     fn needs_opaque(&self) -> bool {
-        self.source_is_dir() && self.lower_layer_holds_new_name_as_directory
+        self.source.is_pure_upper_directory() && self.lower_layer_holds_new_name_as_directory
     }
 }
 
@@ -474,22 +739,6 @@ struct RenameLocks<'a> {
 }
 
 impl<'a> RenameLocks<'a> {
-    /// Returns the key that orders one lock-set member: the depth of the directory that hosts the
-    /// object, then the object's own address.
-    fn member_key(
-        role: LockRole,
-        old_parent_depth: usize,
-        new_parent_depth: usize,
-        address: usize,
-    ) -> (usize, usize) {
-        let depth = match role {
-            LockRole::OldParent => old_parent_depth,
-            LockRole::NewParent => new_parent_depth,
-            LockRole::Target => new_parent_depth + 1,
-        };
-        (depth, address)
-    }
-
     /// Counts the dcache parent steps from this dentry to the mount root.
     fn dentry_depth(dentry: &Dentry) -> usize {
         let mut depth = 0;
@@ -501,56 +750,65 @@ impl<'a> RenameLocks<'a> {
         depth
     }
 
-    /// Takes the lock set in ascending key order, then re-checks both name bindings under it.
-    ///
-    /// The facts predate the set, so `Ok(None)` is stale and the caller answers `ESTALE`.
-    fn acquire(facts: &'a RenameFacts<'_>) -> Result<Option<Self>> {
-        let fs = facts.old_parent.fs_arc();
-        let old_parent_depth = Self::dentry_depth(&facts.old_parent_dentry);
-        let new_parent_depth = Self::dentry_depth(facts.new_parent_dentry);
-        let same_parent = Arc::ptr_eq(&facts.old_parent, &facts.new_parent);
-        let target_member = match &facts.target {
-            RenameTarget::Visible { inode, .. } if facts.mode == RenameMode::Replace => {
-                Some(inode.as_ref())
-            }
-            _ => None,
-        };
-
-        let old_parent_address = core::ptr::from_ref(facts.old_parent.as_ref()) as usize;
-        let new_parent_address = core::ptr::from_ref(facts.new_parent.as_ref()) as usize;
-        let target_address = target_member.map(|object| core::ptr::from_ref(object) as usize);
-        let mut ordered: [((usize, usize), LockRole); 3] = [
-            ((usize::MAX, usize::MAX), LockRole::OldParent),
-            ((usize::MAX, usize::MAX), LockRole::NewParent),
-            ((usize::MAX, usize::MAX), LockRole::Target),
+    /// Returns the three lock roles in ascending `(depth, address)` order; absent roles carry the
+    /// `(usize::MAX, usize::MAX)` sentinel and sort last.
+    fn lock_order(
+        old_parent_key: (usize, usize),
+        new_parent_key: Option<(usize, usize)>,
+        target_key: Option<(usize, usize)>,
+    ) -> [LockRole; 3] {
+        let mut ordered = [
+            (old_parent_key, LockRole::OldParent),
+            (
+                new_parent_key.unwrap_or((usize::MAX, usize::MAX)),
+                LockRole::NewParent,
+            ),
+            (
+                target_key.unwrap_or((usize::MAX, usize::MAX)),
+                LockRole::Target,
+            ),
         ];
-        for slot in &mut ordered {
-            let role = slot.1;
-            let member_address = match role {
-                LockRole::OldParent => Some(old_parent_address),
-                LockRole::NewParent => (!same_parent).then_some(new_parent_address),
-                LockRole::Target => target_address,
-            };
-            let Some(address) = member_address else {
-                continue;
-            };
-            *slot = (
-                Self::member_key(role, old_parent_depth, new_parent_depth, address),
-                role,
-            );
-        }
-        for index in 1..3 {
+        for index in 1..ordered.len() {
             let mut position = index;
             while position > 0 && ordered[position - 1].0 > ordered[position].0 {
                 ordered.swap(position - 1, position);
                 position -= 1;
             }
         }
+        ordered.map(|(_, role)| role)
+    }
+
+    /// Takes the lock set in ascending key order, then re-checks both name bindings under it.
+    ///
+    /// The facts predate the set, so `Ok(None)` is stale and the caller answers `ESTALE`.
+    fn acquire(facts: &'a RenameFacts<'_>) -> Result<Option<Self>> {
+        let same_parent = Arc::ptr_eq(&facts.old_parent, &facts.new_parent);
+        let target_member = facts
+            .target
+            .inode()
+            .filter(|_| facts.mode == RenameMode::Replace)
+            .map(|inode| inode.as_ref());
+
+        let old_parent_depth = Self::dentry_depth(&facts.old_parent_dentry);
+        let new_parent_depth = Self::dentry_depth(facts.new_parent_dentry);
+        let old_parent_key = (
+            old_parent_depth,
+            core::ptr::from_ref(facts.old_parent.as_ref()) as usize,
+        );
+        let new_parent_key = (!same_parent).then(|| {
+            (
+                new_parent_depth,
+                core::ptr::from_ref(facts.new_parent.as_ref()) as usize,
+            )
+        });
+        let target_key = target_member
+            .map(|object| (new_parent_depth + 1, core::ptr::from_ref(object) as usize));
+        let ordered = Self::lock_order(old_parent_key, new_parent_key, target_key);
 
         let mut old_parent_guard = None;
         let mut new_parent_guard = None;
         let mut target_guard = None;
-        for (_, role) in ordered {
+        for role in ordered {
             match role {
                 LockRole::OldParent => old_parent_guard = Some(facts.old_parent.lock()),
                 LockRole::NewParent => {
@@ -569,44 +827,7 @@ impl<'a> RenameLocks<'a> {
             unreachable!("the rename lock set always holds the old parent");
         };
 
-        let source_is_fresh = match fs.lookup(&facts.old_parent, &facts.source_dentry.name())? {
-            Lookup::Positive(rebound) => Arc::ptr_eq(&rebound, &facts.source),
-            Lookup::Negative(_) => false,
-        };
-        let fresh = fs.lookup(&facts.new_parent, facts.new_name)?;
-        let upper_whiteout = match &fresh {
-            Lookup::Negative(NegativeLookup::HiddenByWhiteout) => {
-                let upper_dir = facts
-                    .new_parent
-                    .upper
-                    .get()
-                    .map(|upper| upper.dentry().as_dir_dentry_or_err())
-                    .transpose()?;
-                match upper_dir {
-                    Some(dir) => match dir.lookup_child(facts.new_name) {
-                        Ok(child) => fs.is_whiteout(&child)?,
-                        Err(err) if err.error() == Errno::ENOENT => false,
-                        Err(err) => return Err(err),
-                    },
-                    None => false,
-                }
-            }
-            Lookup::Negative(NegativeLookup::Absent) | Lookup::Positive(_) => false,
-        };
-        let target_is_fresh = match (&facts.target, &fresh) {
-            (RenameTarget::Visible { inode, .. }, Lookup::Positive(rebound)) => {
-                Arc::ptr_eq(inode, rebound)
-            }
-            (RenameTarget::Absent, Lookup::Negative(NegativeLookup::Absent)) => true,
-            (RenameTarget::Absent, Lookup::Negative(NegativeLookup::HiddenByWhiteout)) => {
-                !upper_whiteout
-            }
-            (RenameTarget::UpperWhiteout, Lookup::Negative(NegativeLookup::HiddenByWhiteout)) => {
-                upper_whiteout
-            }
-            _ => false,
-        };
-        if !source_is_fresh || !target_is_fresh {
+        if !facts.revalidate()? {
             return Ok(None);
         }
 

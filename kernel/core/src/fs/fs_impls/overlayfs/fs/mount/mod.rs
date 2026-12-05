@@ -59,6 +59,8 @@ impl OverlayFs {
         let layer_stack = roots.into_layer_stack()?;
 
         let xattr_namespace = options.xattr_namespace;
+        let redirect_dir_mode = options.effective_redirect_dir_mode();
+        let metacopy = options.is_metacopy_enabled();
 
         let mut upper_workdir_inuse = None;
         let mut upper_capabilities = None;
@@ -120,8 +122,14 @@ impl OverlayFs {
             whiteout_cache = WhiteoutCache::new();
         }
 
-        let policy =
-            MountPolicy::assemble(options, is_effective_read_only, uuid, upper_capabilities);
+        let policy = MountPolicy::assemble(
+            options,
+            is_effective_read_only,
+            uuid,
+            upper_capabilities,
+            redirect_dir_mode,
+            metacopy,
+        );
 
         let anon_device_id = AnonDeviceId::acquire().ok_or_else(|| {
             errno!(
@@ -147,6 +155,7 @@ impl OverlayFs {
             upper_workdir_inuse,
             whiteout_cache,
             inodes,
+            rename_lock: Mutex::new(()),
             fs_event_stats: FsEventSubscriberStats::new(),
             self_weak: weak.clone(),
         });
