@@ -62,7 +62,7 @@ pub(crate) trait SupportedNetlinkProtocol {
         Self::Message: MulticastMessage,
     {
         let socket_table = Self::socket_table().read();
-        socket_table.multicast(dst_groups, message)
+        socket_table.multicast(dst_groups, &message, |_| true)
     }
 }
 
@@ -160,9 +160,39 @@ impl<Message: 'static> ProtocolSocketTable<Message> {
         Ok(())
     }
 
-    fn multicast(&self, dst_groups: GroupIdSet, message: Message) -> Result<()>
+    fn send_from(
+        &self,
+        sender_port: PortNum,
+        dst_port: PortNum,
+        dst_groups: GroupIdSet,
+        message: Message,
+    ) -> Result<()>
     where
         Message: MulticastMessage,
+    {
+        self.multicast(dst_groups, &message, |port| {
+            port != sender_port && port != dst_port
+        })?;
+
+        if dst_port == UNSPECIFIED_PORT {
+            return Ok(());
+        }
+
+        let Some(receiver) = self.unicast_sockets.get(&dst_port) else {
+            return Err(errno!(
+                ECONNREFUSED,
+                "no socket is bound to the destination port"
+            ));
+        };
+        // TODO: Check that the destination socket's connected peer matches the sender.
+        // Reference: <https://elixir.bootlin.com/linux/v6.13/source/net/netlink/af_netlink.c#L1153>.
+        receiver.try_enqueue_message(message)
+    }
+
+    fn multicast<F>(&self, dst_groups: GroupIdSet, message: &Message, include_fn: F) -> Result<()>
+    where
+        Message: MulticastMessage,
+        F: Fn(PortNum) -> bool,
     {
         for group in dst_groups.ids_iter() {
             let Some(group) = self.multicast_groups.get(group as usize) else {
@@ -170,6 +200,10 @@ impl<Message: 'static> ProtocolSocketTable<Message> {
             };
 
             for port_num in group.members() {
+                if !include_fn(*port_num) {
+                    continue;
+                }
+
                 let Some(receiver) = self.unicast_sockets.get(port_num) else {
                     continue;
                 };
@@ -208,6 +242,20 @@ impl<Message: 'static> BoundHandle<Message> {
 
     pub(super) const fn port(&self) -> PortNum {
         self.port
+    }
+
+    pub(super) fn send(
+        &self,
+        dst_port: PortNum,
+        dst_groups: GroupIdSet,
+        message: Message,
+    ) -> Result<()>
+    where
+        Message: MulticastMessage,
+    {
+        self.socket_table
+            .read()
+            .send_from(self.port, dst_port, dst_groups, message)
     }
 
     pub(super) const fn addr(&self) -> NetlinkSocketAddr {
