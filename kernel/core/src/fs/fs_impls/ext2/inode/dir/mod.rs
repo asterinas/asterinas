@@ -47,7 +47,13 @@ impl Inode {
             inner.find_entry_info(name)?.ino
         };
         let fs = self.fs()?;
-        fs.read_inode(ino)
+        fs.read_inode(ino).map_err(|err| {
+            if matches!(err.error(), Errno::ENOENT | Errno::ESTALE) {
+                errno!(EUCLEAN, "directory entry references unallocated inode")
+            } else {
+                err
+            }
+        })
     }
 
     /// Iterates directory entries starting at `offset` and feeds them to `visitor`.
@@ -93,7 +99,9 @@ impl Inode {
         let parent_inner = guards.inner_mut(self.ino());
 
         let entry_info = parent_inner.find_entry_info(name)?;
-        debug_assert_eq!(entry_info.ino, child.ino);
+        if entry_info.ino != child.ino {
+            return Err(errno!(EUCLEAN, "corrupted directory entry inode mismatch"));
+        }
 
         parent_inner.delete_entry(&entry_info)?;
         parent_inner.dec_link_count(1);
@@ -216,7 +224,9 @@ impl Inode {
         let parent_inner = guards.inner_mut(self.ino());
 
         let entry_info = parent_inner.find_entry_info(name)?;
-        debug_assert_eq!(entry_info.ino, child.ino);
+        if entry_info.ino != child.ino {
+            return Err(errno!(EUCLEAN, "corrupted directory entry inode mismatch"));
+        }
 
         parent_inner.delete_entry(&entry_info)?;
         parent_inner.set_mtime_ctime(utils::now());
