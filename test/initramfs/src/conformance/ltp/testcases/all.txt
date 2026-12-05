@@ -1276,8 +1276,8 @@ rt_sigaction02
 rt_sigaction03
 rt_sigprocmask01
 rt_sigprocmask02
-# rt_sigqueueinfo01
-# rt_sigqueueinfo02
+rt_sigqueueinfo01
+rt_sigqueueinfo02
 rt_sigsuspend01
 # rt_sigtimedwait01
 # rt_tgsigqueueinfo01
