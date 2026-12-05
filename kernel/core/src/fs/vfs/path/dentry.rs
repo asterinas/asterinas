@@ -1235,9 +1235,11 @@ fn write_lock_children_on_two_dentries<'a>(
     RwMutexWriteGuard<'a, DentryChildren>,
     RwMutexWriteGuard<'a, DentryChildren>,
 ) {
-    let this_key = this.key();
-    let other_key = other.key();
-    match this_key.cmp(&other_key) {
+    // Distinct live directories can share a name and parent. The locks' addresses
+    // stay distinct and stable for as long as both directories are borrowed.
+    let this_addr = core::ptr::from_ref(this.children).addr();
+    let other_addr = core::ptr::from_ref(other.children).addr();
+    match this_addr.cmp(&other_addr) {
         core::cmp::Ordering::Less => {
             let this = this.children.write();
             let other = other.children.write();
@@ -1249,7 +1251,7 @@ fn write_lock_children_on_two_dentries<'a>(
             (this, other)
         }
         core::cmp::Ordering::Equal => {
-            unreachable!("two distinct DirDentry's with identical DentryKey")
+            unreachable!("the caller must pass two distinct directory locks")
         }
     }
 }
