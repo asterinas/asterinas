@@ -1061,25 +1061,44 @@ impl FileOps for RamInode {
 
                 let mut page_cache = self.inner.as_file().unwrap().lock();
 
+                let file_size = self.size();
+                let write_end = offset + write_len;
+                let should_expand_size = write_end > file_size;
+                let write_end_aligned = write_end.align_up(BLOCK_SIZE);
+                if should_expand_size {
+                    page_cache.resize(write_end_aligned, file_size)?;
+                }
+                let write_result = page_cache.write(offset, reader);
+
+                // As on Linux, the file grows only after the copy and only to
+                // cover the bytes copied, and a write that fails after copying
+                // some bytes returns their count.
+                //
+                // Reference:
+                // <https://elixir.bootlin.com/linux/v6.8.12/source/mm/filemap.c#L3967-L3970>
+                // <https://elixir.bootlin.com/linux/v6.8.12/source/mm/shmem.c#L2734-L2735>
+                let written_len = write_len - reader.remain();
+                let new_size = if written_len == 0 {
+                    file_size
+                } else {
+                    file_size.max(offset + written_len)
+                };
+                if should_expand_size && written_len < write_len {
+                    page_cache.resize(new_size, write_end_aligned)?;
+                }
+
                 let mut inode_meta = self.metadata.lock();
-                let file_size = inode_meta.size;
-                let new_size = offset + write_len;
-                let should_expand_size = new_size > file_size;
-                let new_size_aligned = new_size.align_up(BLOCK_SIZE);
                 inode_meta.set_mtime(now);
                 inode_meta.set_ctime(now);
-                if should_expand_size {
-                    inode_meta.size = new_size;
-                    inode_meta.blocks = new_size_aligned / BLOCK_SIZE;
+                if new_size > file_size {
+                    inode_meta.resize(new_size);
                 }
                 drop(inode_meta);
 
-                if should_expand_size {
-                    page_cache.resize(new_size_aligned, file_size)?;
+                match write_result {
+                    Err(err) if written_len == 0 => return Err(err.into()),
+                    _ => written_len,
                 }
-                page_cache.write(offset, reader)?;
-
-                write_len
             }
             _ => return Err(errno!(EISDIR, "write is not supported")),
         };
