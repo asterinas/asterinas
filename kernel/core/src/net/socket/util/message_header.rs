@@ -2,8 +2,8 @@
 
 use align_ext::AlignExt;
 
-use super::{RecvFlags, SocketAddr};
-use crate::{net::socket::unix::UnixControlMessage, prelude::*, util::net::CSocketOptionLevel};
+use super::{CUserCred, RecvFlags, SocketAddr};
+use crate::{net::socket::unix::ScmRights, prelude::*, util::net::CSocketOptionLevel};
 
 /// Message header used for sendmsg/recvmsg.
 #[derive(Debug)]
@@ -38,7 +38,8 @@ impl MessageHeader {
 /// Control messages in [`MessageHeader`].
 #[derive(Debug)]
 pub(crate) enum ControlMessage {
-    Unix(UnixControlMessage),
+    Rights(ScmRights),
+    Credentials(CUserCred),
 }
 
 impl ControlMessage {
@@ -76,22 +77,29 @@ impl ControlMessage {
     }
 
     fn read_from(header: &CControlHeader, reader: &mut VmReader) -> Result<Option<Self>> {
-        let Some(level) = header.level() else {
+        if header.level() != Some(CSocketOptionLevel::SOL_SOCKET) {
             warn!("unsupported control message level in {:?}", header);
+            reader.skip(header.payload_len());
+            return Ok(None);
+        }
+
+        let Ok(type_) = CControlType::try_from(header.type_()) else {
+            warn!("unsupported control message type in {:?}", header);
             reader.skip(header.payload_len());
             return Ok(None);
         };
 
-        match level {
-            CSocketOptionLevel::SOL_SOCKET => {
-                // Linux manual pages say (https://man7.org/linux/man-pages/man7/unix.7.html):
-                // "For historical reasons, the ancillary message types listed below are specified
-                // with a SOL_SOCKET type even though they are AF_UNIX specific."
-                let msg = UnixControlMessage::read_from(header, reader)?;
-                Ok(msg.map(Self::Unix))
+        match type_ {
+            CControlType::SCM_CREDENTIALS => {
+                let cred = read_credentials(header, reader)?;
+                Ok(Some(Self::Credentials(cred)))
+            }
+            CControlType::SCM_RIGHTS => {
+                let msg = ScmRights::read_from(header, reader)?;
+                Ok(Some(Self::Rights(msg)))
             }
             _ => {
-                warn!("unsupported control message level in {:?}", header);
+                warn!("unsupported control message type in {:?}", header);
                 reader.skip(header.payload_len());
                 Ok(None)
             }
@@ -128,9 +136,55 @@ impl ControlMessage {
 
     fn write_to(&self, writer: &mut VmWriter) -> Result<(CControlHeader, RecvFlags)> {
         match self {
-            Self::Unix(msg) => msg.write_to(writer),
+            Self::Rights(msg) => msg.write_to(writer),
+            Self::Credentials(cred) => write_credentials(cred, writer),
         }
     }
+}
+
+/// Reads an `SCM_CREDENTIALS` control message.
+fn read_credentials(header: &CControlHeader, reader: &mut VmReader) -> Result<CUserCred> {
+    if header.payload_len() != size_of::<CUserCred>() {
+        return Err(errno!(EINVAL, "the SCM_CREDENTIALS message is invalid"));
+    }
+    Ok(reader.read_val()?)
+}
+
+/// Writes an `SCM_CREDENTIALS` control message.
+fn write_credentials(
+    cred: &CUserCred,
+    writer: &mut VmWriter,
+) -> Result<(CControlHeader, RecvFlags)> {
+    let credential_len = size_of::<CUserCred>();
+    let payload_len = credential_len.min(CControlHeader::payload_len_from_total(writer.avail())?);
+    let output_flags = if payload_len != credential_len {
+        RecvFlags::MSG_CTRUNC
+    } else {
+        RecvFlags::empty()
+    };
+
+    let header = CControlHeader::new(
+        CSocketOptionLevel::SOL_SOCKET,
+        CControlType::SCM_CREDENTIALS as i32,
+        payload_len,
+    );
+    writer.write_val(&header)?;
+    writer.write_fallible(&mut VmReader::from(&cred.as_bytes()[..payload_len]))?;
+
+    Ok((header, output_flags))
+}
+
+/// Control message types at the socket level.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.13/source/include/linux/socket.h#L178>.
+#[expect(non_camel_case_types)]
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
+pub(in crate::net::socket) enum CControlType {
+    SCM_RIGHTS = 1,
+    SCM_CREDENTIALS = 2,
+    SCM_SECURITY = 3,
+    SCM_PIDFD = 4,
 }
 
 /// `cmsghdr` in Linux.

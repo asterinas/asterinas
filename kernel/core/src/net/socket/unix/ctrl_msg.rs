@@ -6,73 +6,27 @@ use aster_bigtcp::socket::ReceiveBehavior;
 use aster_rights::ReadOp;
 use ostd::task::Task;
 
-use super::{CUserCred, UnixStreamSocket, cred::SocketCred};
+use super::{UnixStreamSocket, cred::SocketCred};
 use crate::{
     fs::file::{
         FileLike,
         file_table::{FdFlags, FileTableInsert, get_file_fast},
     },
-    net::socket::util::{CControlHeader, ControlMessage, RecvFlags},
+    net::socket::util::{CControlHeader, CControlType, CUserCred, ControlMessage, RecvFlags},
     prelude::*,
     process::{UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
     security::lsm::hooks as lsm_hooks,
     util::net::CSocketOptionLevel,
 };
 
-#[derive(Debug)]
-pub(crate) struct UnixControlMessage(Message);
-
-#[derive(Debug)]
-enum Message {
-    Files(FileMessage),
-    Cred(CredMessage),
-}
-
-impl UnixControlMessage {
-    pub(crate) fn read_from(
-        header: &CControlHeader,
-        reader: &mut VmReader,
-    ) -> Result<Option<Self>> {
-        debug_assert_eq!(header.level(), Some(CSocketOptionLevel::SOL_SOCKET));
-
-        let Ok(type_) = CControlType::try_from(header.type_()) else {
-            warn!("unsupported control message type in {:?}", header);
-            reader.skip(header.payload_len());
-            return Ok(None);
-        };
-
-        match type_ {
-            CControlType::SCM_RIGHTS => {
-                let msg = FileMessage::read_from(header, reader)?;
-                Ok(Some(Self(Message::Files(msg))))
-            }
-            CControlType::SCM_CREDENTIALS => {
-                let msg = CredMessage::read_from(header, reader)?;
-                Ok(Some(Self(Message::Cred(msg))))
-            }
-            _ => {
-                warn!("unsupported control message type in {:?}", header);
-                reader.skip(header.payload_len());
-                Ok(None)
-            }
-        }
-    }
-
-    pub(crate) fn write_to(&self, writer: &mut VmWriter) -> Result<(CControlHeader, RecvFlags)> {
-        match &self.0 {
-            Message::Files(msg) => msg.write_to(writer),
-            Message::Cred(msg) => msg.write_to(writer),
-        }
-    }
-}
-
-struct FileMessage {
+/// The `SCM_RIGHTS` control message.
+pub(crate) struct ScmRights {
     files: Vec<Arc<dyn FileLike>>,
 }
 
-impl Debug for FileMessage {
+impl Debug for ScmRights {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FileMessage")
+        f.debug_struct("ScmRights")
             .field("len", &self.files.len())
             .finish_non_exhaustive()
     }
@@ -83,8 +37,11 @@ impl Debug for FileMessage {
 /// Reference: <https://elixir.bootlin.com/linux/v6.15/source/include/net/scm.h#L18>.
 const MAX_NR_FILES: usize = 253;
 
-impl FileMessage {
-    fn read_from(header: &CControlHeader, reader: &mut VmReader) -> Result<Self> {
+impl ScmRights {
+    pub(in crate::net::socket) fn read_from(
+        header: &CControlHeader,
+        reader: &mut VmReader,
+    ) -> Result<Self> {
         let payload_len = header.payload_len();
         if !payload_len.is_multiple_of(size_of::<i32>()) {
             return Err(errno!(EINVAL, "the SCM_RIGHTS message is invalid"));
@@ -110,10 +67,13 @@ impl FileMessage {
             files.push(file);
         }
 
-        Ok(FileMessage { files })
+        Ok(Self { files })
     }
 
-    fn write_to(&self, writer: &mut VmWriter) -> Result<(CControlHeader, RecvFlags)> {
+    pub(in crate::net::socket) fn write_to(
+        &self,
+        writer: &mut VmWriter,
+    ) -> Result<(CControlHeader, RecvFlags)> {
         let nfiles = self
             .files
             .len()
@@ -150,56 +110,6 @@ impl FileMessage {
     }
 }
 
-#[derive(Debug)]
-struct CredMessage {
-    cred: CUserCred,
-}
-
-impl CredMessage {
-    fn read_from(header: &CControlHeader, reader: &mut VmReader) -> Result<Self> {
-        if header.payload_len() != size_of::<CUserCred>() {
-            return Err(errno!(EINVAL, "the SCM_CREDENTIALS message is invalid"));
-        }
-
-        let cred = reader.read_val()?;
-
-        Ok(Self { cred })
-    }
-
-    fn write_to(&self, writer: &mut VmWriter) -> Result<(CControlHeader, RecvFlags)> {
-        let payload_len =
-            size_of::<CUserCred>().min(CControlHeader::payload_len_from_total(writer.avail())?);
-        let output_flags = if payload_len != size_of::<CUserCred>() {
-            RecvFlags::MSG_CTRUNC
-        } else {
-            RecvFlags::empty()
-        };
-
-        let header = CControlHeader::new(
-            CSocketOptionLevel::SOL_SOCKET,
-            CControlType::SCM_CREDENTIALS as i32,
-            payload_len,
-        );
-        writer.write_val(&header)?;
-        writer.write_fallible(&mut VmReader::from(self.cred.as_bytes()))?;
-
-        Ok((header, output_flags))
-    }
-}
-
-/// Control message types.
-///
-/// Reference: <https://elixir.bootlin.com/linux/v6.13/source/include/linux/socket.h#L178>.
-#[expect(non_camel_case_types)]
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
-enum CControlType {
-    SCM_RIGHTS = 1,
-    SCM_CREDENTIALS = 2,
-    SCM_SECURITY = 3,
-    SCM_PIDFD = 4,
-}
-
 /// Auxiliary data associated with UNIX messages.
 ///
 /// In UNIX sockets, one can send payload bytes with multiple control messages. If these control
@@ -222,11 +132,8 @@ impl AuxiliaryData {
         let mut cred = None;
 
         for ctrl_msg in ctrl_msgs.into_iter() {
-            let ControlMessage::Unix(unix_ctrl_msg) = ctrl_msg;
-            // TODO: What should we do if there are control messages of other protocols?
-
-            match unix_ctrl_msg.0 {
-                Message::Files(FileMessage {
+            match ctrl_msg {
+                ControlMessage::Rights(ScmRights {
                     files: mut msg_files,
                 }) => {
                     if msg_files.len() > MAX_NR_FILES - files.len() {
@@ -234,7 +141,7 @@ impl AuxiliaryData {
                     }
                     files.append(&mut msg_files);
                 }
-                Message::Cred(CredMessage { cred: msg_cred }) => {
+                ControlMessage::Credentials(msg_cred) => {
                     let cur_cred = SocketCred::<ReadOp>::new_current();
                     if cur_cred.to_real_c_cred() != msg_cred {
                         // FIXME: Allow this if we're root or have the CAP_SYS_ADMIN capability.
@@ -284,13 +191,11 @@ impl AuxiliaryData {
         let Self { files, cred } = self;
 
         if is_pass_cred {
-            let unix_ctrl_msg = UnixControlMessage(Message::Cred(CredMessage {
-                cred: cred
-                    .as_ref()
-                    .map(SocketCred::to_real_c_cred)
-                    .unwrap_or_else(CUserCred::new_overflow),
-            }));
-            ctrl_msgs.push(ControlMessage::Unix(unix_ctrl_msg));
+            let cred = cred
+                .as_ref()
+                .map(SocketCred::to_real_c_cred)
+                .unwrap_or_else(CUserCred::new_overflow);
+            ctrl_msgs.push(ControlMessage::Credentials(cred));
         }
 
         if !files.is_empty() {
@@ -298,8 +203,7 @@ impl AuxiliaryData {
                 ReceiveBehavior::Recv => mem::take(files),
                 ReceiveBehavior::Peek => files.clone(),
             };
-            let unix_ctrl_msg = UnixControlMessage(Message::Files(FileMessage { files }));
-            ctrl_msgs.push(ControlMessage::Unix(unix_ctrl_msg));
+            ctrl_msgs.push(ControlMessage::Rights(ScmRights { files }));
         }
 
         ctrl_msgs
