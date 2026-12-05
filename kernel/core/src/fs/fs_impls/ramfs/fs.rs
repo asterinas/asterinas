@@ -387,6 +387,8 @@ impl InodeMeta {
 
 /// Represents a directory entry within a `RamInode`.
 struct DirEntry {
+    // Set by rmdir while holding the same lock used to insert rename targets.
+    removed: bool,
     children: SlotVec<(CStr256, Arc<RamInode>)>,
     idx_map: HashMap<CStr256, usize>, // Used to accelerate indexing in `children`
     this: Weak<RamInode>,
@@ -399,6 +401,7 @@ const NUM_SPECIAL_ENTRIES: usize = 2;
 impl DirEntry {
     fn new(this: Weak<RamInode>, parent: Weak<RamInode>) -> Self {
         Self {
+            removed: false,
             children: SlotVec::new(),
             idx_map: HashMap::new(),
             this,
@@ -444,11 +447,35 @@ impl DirEntry {
         idx
     }
 
-    fn remove_entry(&mut self, idx: usize) -> Option<(CStr256, Arc<RamInode>)> {
+    /// Detaches a name without changing the inode's directory lifetime.
+    fn take_entry(&mut self, idx: usize) -> Option<(CStr256, Arc<RamInode>)> {
         assert!(idx >= NUM_SPECIAL_ENTRIES);
         let removed = self.children.remove(idx - NUM_SPECIAL_ENTRIES)?;
         self.idx_map.remove(&removed.0);
         Some(removed)
+    }
+
+    /// Permanently removes a name. For a directory, the caller must hold its write lock.
+    fn remove_entry(&mut self, idx: usize, child_dir: Option<&mut DirEntry>) -> Result<()> {
+        assert!(idx >= NUM_SPECIAL_ENTRIES);
+        let (_, inode) = self
+            .children
+            .get(idx - NUM_SPECIAL_ENTRIES)
+            .ok_or(errno!(ENOENT))?;
+        if inode.typ == InodeType::Dir {
+            let child = child_dir.ok_or(errno!(EAGAIN))?;
+            if child.this.as_ptr() != Arc::as_ptr(inode) {
+                return Err(errno!(EAGAIN));
+            }
+            if !child.is_empty_children() {
+                return Err(errno!(ENOTEMPTY, "dir not empty"));
+            }
+            self.take_entry(idx).unwrap();
+            child.removed = true;
+        } else {
+            self.take_entry(idx).unwrap();
+        }
+        Ok(())
     }
 
     fn substitute_entry(
@@ -802,7 +829,7 @@ impl RamInode {
         if !predicate(&target) {
             return Ok(false);
         }
-        self_dir.remove_entry(idx);
+        self_dir.remove_entry(idx, None)?;
         drop(self_dir);
 
         let now = now();
@@ -853,10 +880,9 @@ impl RamInode {
         }
 
         // When we got the lock, the directory may have been modified by another thread.
-        let (mut self_dir, target_dir) = write_lock_two_direntries_by_ino(
-            (self.ino, self.inner.as_direntry().unwrap()),
-            (target.ino, target.inner.as_direntry().unwrap()),
-        );
+        let [parent, child] = lock_dirs_by_ino([Some(self), Some(target)]);
+        let mut self_dir = parent.unwrap();
+        let mut target_dir = child.unwrap();
         if !target_dir.is_empty_children() {
             return Err(errno!(ENOTEMPTY, "dir not empty"));
         }
@@ -869,7 +895,7 @@ impl RamInode {
         if !predicate(target) {
             return Ok(false);
         }
-        self_dir.remove_entry(idx);
+        self_dir.remove_entry(idx, Some(&mut target_dir))?;
         drop(self_dir);
         drop(target_dir);
 
@@ -1325,16 +1351,6 @@ impl Inode for RamInode {
                 }
 
                 match (src_inode.typ, dst_inode.typ) {
-                    (InodeType::Dir, InodeType::Dir)
-                        if !dst_inode
-                            .inner
-                            .as_direntry()
-                            .unwrap()
-                            .read()
-                            .is_empty_children() =>
-                    {
-                        return Err(errno!(ENOTEMPTY, "dir not empty"));
-                    }
                     (InodeType::Dir, InodeType::Dir) => {}
                     (InodeType::Dir, _) => {
                         return Err(errno!(ENOTDIR, "old is not dir"));
@@ -1349,9 +1365,36 @@ impl Inode for RamInode {
 
         let new_dir_inode = new_dir_dentry.inode().downcast_ref::<RamInode>().unwrap();
 
+        let same_parent = self.ino == new_dir_inode.ino;
+        // Discover the overwritten directory before taking the write locks so that
+        // its lock can participate in inode order. remove_entry rechecks its identity.
+        let victim = if mode == RenameMode::Replace && old_child_dentry.type_() == InodeType::Dir {
+            new_dir_inode
+                .inner
+                .as_direntry()
+                .unwrap()
+                .read()
+                .get_entry(new_name)
+                .map(|(_, inode)| inode)
+                .filter(|inode| inode.typ == InodeType::Dir)
+        } else {
+            None
+        };
+        if victim
+            .as_ref()
+            .is_some_and(|inode| inode.ino == self.ino || inode.ino == new_dir_inode.ino)
+        {
+            return Err(errno!(ENOTEMPTY));
+        }
+        let [source, destination, mut victim_dir] = lock_dirs_by_ino([
+            Some(self),
+            (!same_parent).then_some(new_dir_inode),
+            victim.as_deref(),
+        ]);
+        let mut self_dir = source.unwrap();
+
         // Rename in the same directory
-        if self.ino == new_dir_inode.ino {
-            let mut self_dir = self.inner.as_direntry().unwrap().write();
+        if same_parent {
             // The source is guaranteed to exist (checked by VFS layer).
             let (src_idx, src_inode) = self_dir.get_entry(&old_name).unwrap();
 
@@ -1367,7 +1410,11 @@ impl Inode for RamInode {
                 dst_inode.metadata.lock().set_ctime(now);
             } else if let Some((dst_idx, dst_inode)) = self_dir.get_entry(new_name) {
                 check_replace_inode(&src_inode, &dst_inode)?;
-                self_dir.remove_entry(dst_idx);
+                if Arc::ptr_eq(&src_inode, &dst_inode) {
+                    return Ok(());
+                }
+                self_dir.remove_entry(dst_idx, victim_dir.as_deref_mut())?;
+                drop(victim_dir);
                 self_dir.substitute_entry(
                     src_idx,
                     (CStr256::from_str_truncated(new_name), src_inode.clone()),
@@ -1392,13 +1439,10 @@ impl Inode for RamInode {
         }
         // Or rename across different directories
         else {
-            let (mut self_dir, mut target_dir) = write_lock_two_direntries_by_ino(
-                (self.ino, self.inner.as_direntry().unwrap()),
-                (
-                    new_dir_inode.ino,
-                    new_dir_inode.inner.as_direntry().unwrap(),
-                ),
-            );
+            let mut target_dir = destination.unwrap();
+            if target_dir.removed {
+                return Err(errno!(ENOENT, "destination directory was removed"));
+            }
             let self_inode_arc = self.this.upgrade().unwrap();
             // The source is guaranteed to exist (checked by VFS layer).
             let (src_idx, src_inode) = self_dir.get_entry(&old_name).unwrap();
@@ -1407,8 +1451,8 @@ impl Inode for RamInode {
                 // The destination is guaranteed to exist for `RenameMode::Exchange` (checked by VFS layer).
                 let (dst_idx, dst_inode) = target_dir.get_entry(new_name).unwrap();
 
-                self_dir.remove_entry(src_idx);
-                target_dir.remove_entry(dst_idx);
+                self_dir.take_entry(src_idx);
+                target_dir.take_entry(dst_idx);
                 self_dir.append_entry(&old_name, dst_inode.clone());
                 target_dir.append_entry(new_name, src_inode.clone());
                 drop(self_dir);
@@ -1427,8 +1471,12 @@ impl Inode for RamInode {
                     return Err(errno!(ENOTEMPTY));
                 }
                 check_replace_inode(&src_inode, &dst_inode)?;
-                self_dir.remove_entry(src_idx);
-                target_dir.remove_entry(dst_idx);
+                if Arc::ptr_eq(&src_inode, &dst_inode) {
+                    return Ok(());
+                }
+                target_dir.remove_entry(dst_idx, victim_dir.as_deref_mut())?;
+                drop(victim_dir);
+                self_dir.take_entry(src_idx);
                 target_dir.append_entry(new_name, src_inode.clone());
                 drop(self_dir);
                 drop(target_dir);
@@ -1439,7 +1487,8 @@ impl Inode for RamInode {
                 dst_inode.metadata.lock().set_ctime(now);
                 src_inode.metadata.lock().set_ctime(now);
             } else {
-                self_dir.remove_entry(src_idx);
+                drop(victim_dir);
+                self_dir.take_entry(src_idx);
                 target_dir.append_entry(new_name, src_inode.clone());
                 drop(self_dir);
                 drop(target_dir);
@@ -1635,22 +1684,19 @@ impl DirChange {
     }
 }
 
-fn write_lock_two_direntries_by_ino<'a>(
-    this: (u64, &'a RwMutex<DirEntry>),
-    other: (u64, &'a RwMutex<DirEntry>),
-) -> (
-    RwMutexWriteGuard<'a, DirEntry>,
-    RwMutexWriteGuard<'a, DirEntry>,
-) {
-    if this.0 < other.0 {
-        let this = this.1.write();
-        let other = other.1.write();
-        (this, other)
-    } else {
-        let other = other.1.write();
-        let this = this.1.write();
-        (this, other)
+/// Locks distinct directory inodes in ascending inode order, returning guards in caller order.
+fn lock_dirs_by_ino<const N: usize>(
+    dirs: [Option<&RamInode>; N],
+) -> [Option<RwMutexWriteGuard<'_, DirEntry>>; N] {
+    let mut order: [usize; N] = core::array::from_fn(|i| i);
+    order.sort_unstable_by_key(|&i| dirs[i].map(|dir| dir.ino));
+    let mut guards = core::array::from_fn(|_| None);
+    for i in order {
+        if let Some(dir) = dirs[i] {
+            guards[i] = Some(dir.inner.as_direntry().unwrap().write());
+        }
     }
+    guards
 }
 
 fn now() -> Duration {
