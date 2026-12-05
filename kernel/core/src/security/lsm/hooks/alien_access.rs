@@ -22,7 +22,7 @@ pub(crate) fn on_alien_access(context: AlienAccessContext) -> Result<()> {
 }
 
 /// The inputs for an alien access check through the LSM stack.
-pub(crate) struct AlienAccessContext<'a> {
+pub struct AlienAccessContext<'a> {
     accessor: &'a PosixThread,
     target: &'a PosixThread,
     mode: AlienAccessMode,
@@ -43,17 +43,17 @@ impl<'a> AlienAccessContext<'a> {
     }
 
     /// Returns the thread requesting access.
-    pub(crate) const fn accessor(&self) -> &PosixThread {
+    pub const fn accessor(&self) -> &PosixThread {
         self.accessor
     }
 
     /// Returns the thread being accessed.
-    pub(crate) const fn target(&self) -> &PosixThread {
+    pub const fn target(&self) -> &PosixThread {
         self.target
     }
 
     /// Returns the requested access mode.
-    pub(crate) const fn mode(&self) -> AlienAccessMode {
+    pub const fn mode(&self) -> AlienAccessMode {
         self.mode
     }
 }

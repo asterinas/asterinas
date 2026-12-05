@@ -355,6 +355,14 @@ pub trait FileOps {
         status_flags: StatusFlags,
     ) -> Result<usize>;
 
+    /// Returns whether successful sequential writes advance the file-description offset.
+    ///
+    /// Transactional control files can retain the current position while still
+    /// validating offsets supplied by seeking or positional I/O.
+    fn should_advance_write_offset(&self) -> bool {
+        true
+    }
+
     /// Reads directory entries from the given offset.
     fn readdir_at(&self, _offset: usize, _visitor: &mut dyn DirentVisitor) -> Result<usize> {
         Err(errno!(ENOTDIR, "readdir is not supported"))
@@ -640,6 +648,7 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
     /// Similar to Linux, using "fsuid" here allows setting filesystem permissions
     /// without changing the "normal" uids for other tasks.
     fn check_permission(&self, mut perm: Permission) -> Result<()> {
+        self.check_access()?;
         let Some(task) = Task::current() else {
             return Ok(());
         };
@@ -699,6 +708,11 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
             return Err(errno!(EACCES, "other permission check failed"));
         }
 
+        Ok(())
+    }
+
+    /// Checks filesystem-specific access restrictions in addition to DAC.
+    fn check_access(&self) -> Result<()> {
         Ok(())
     }
 }

@@ -567,12 +567,13 @@ impl DirDentry<'_> {
     /// system and inserts it into the cache before returning the resulting
     /// child dentry.
     ///
-    /// This method does not interpret `"."` or `".."`, does not check search
+    /// This method does not interpret `"."` or `".."`, does not check DAC search
     /// permission, and does not resolve overmounted children. Callers that need
     /// full path-component semantics should use
     /// [`super::PathResolver::lookup_at_path`].
     pub(in crate::fs) fn lookup_child(&self, name: &str) -> Result<Arc<Dentry>> {
         debug_assert!(!is_dot_or_dotdot(name));
+        self.inode.check_access()?;
         self.validate_name_len(name)?;
 
         let mut children = self.children.upread();
