@@ -140,6 +140,9 @@ impl Inode {
         // The VFS dentry layer has already validated that `name` is absent.
         let fs = self.fs()?;
         let mut parent_inner = self.inner.write();
+        if type_ == InodeType::Dir && parent_inner.link_count() >= MAX_LINK_COUNT {
+            return Err(errno!(EMLINK, "too many subdirectories"));
+        }
         let slot = match parent_inner.find_dir_slot(name.len())? {
             Some(slot) => slot,
             None => parent_inner.grow_dir_block(&fs)?,
@@ -255,7 +258,7 @@ impl Inode {
         let mut guards = MultiInodeInnerGuards::lock(&lock_targets);
 
         // Step 3: validate invariants under lock.
-        self.validate_rename_invariants(&guards, old_inode, replaced_inode)?;
+        self.validate_rename_invariants(&guards, new_dir_inode, old_inode, replaced_inode)?;
 
         // Step 4: apply directory mutations and metadata updates.
         self.apply_dir_mutations(
@@ -273,9 +276,17 @@ impl Inode {
     fn validate_rename_invariants(
         &self,
         guards: &MultiInodeInnerGuards,
+        new_dir_inode: &Inode,
         old_inode: &Inode,
         replaced_inode: Option<&Inode>,
     ) -> Result<()> {
+        if self.ino != new_dir_inode.ino
+            && old_inode.type_ == InodeType::Dir
+            && replaced_inode.is_none()
+            && guards.inner(new_dir_inode.ino()).link_count() >= MAX_LINK_COUNT
+        {
+            return Err(errno!(EMLINK, "too many subdirectories"));
+        }
         // Step 3.1: sanity-check that the moved directory's `..` still
         // points to the source parent. A mismatch indicates on-disk
         // corruption; bail out before we silently write a wrong `..` update.
