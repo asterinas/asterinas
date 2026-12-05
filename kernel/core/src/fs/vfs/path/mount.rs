@@ -582,6 +582,8 @@ impl Mount {
         mut pending_changes: PendingPropagationChanges,
         topology: &MountTopology,
     ) -> Result<PendingMountTreeAttachment> {
+        target_path.dentry().check_mountable()?;
+
         let mut copies = Vec::new();
         let mut propagation_layers = Vec::new();
         if let Some(peer_group_id) = target_path.mount_node().propagation().peer_group_id() {
@@ -656,10 +658,26 @@ impl Mount {
             }
         }
 
+        let mountpoint = target_path.dentry();
+        let mut propagation_grafts = Vec::with_capacity(copies.len());
+        for (receiver, copy) in copies {
+            debug_assert!(Arc::ptr_eq(&receiver.fs, &mountpoint.inode().fs()));
+            // Commit first detaches the moving mount. Only other mounts at
+            // the receiver need to be stacked on the top path of this copy.
+            if let Some(existing) = receiver.get(mountpoint)
+                && !Arc::ptr_eq(&existing, self)
+            {
+                let top = Path::new_root(copy.clone()).get_top_path();
+                top.dentry().check_mountable()?;
+                propagation_grafts.push((existing, top));
+            }
+            propagation_grafts.push((copy, Path::new(receiver, mountpoint.clone())));
+        }
+
         Ok(PendingMountTreeAttachment {
             mount: self.clone(),
             target_path,
-            copies,
+            propagation_grafts,
             pending_changes,
         })
     }
@@ -859,7 +877,8 @@ impl Drop for Mount {
 pub(super) struct PendingMountTreeAttachment {
     mount: Arc<Mount>,
     target_path: Path,
-    copies: Vec<(Arc<Mount>, Arc<Mount>)>,
+    /// Ordered grafts with their validated destinations, including any stacked mounts.
+    propagation_grafts: Vec<(Arc<Mount>, Path)>,
     pending_changes: PendingPropagationChanges,
 }
 
@@ -870,19 +889,8 @@ impl PendingMountTreeAttachment {
     pub(super) fn attach(self, topology: &mut MountTopology) {
         self.mount.detach_from_parent(topology);
 
-        for (receiver, copy) in self.copies {
-            let mount_point = self.target_path.dentry.clone();
-            debug_assert!(Arc::ptr_eq(&receiver.fs, &mount_point.inode().fs()));
-            // Propagation stacks the new copy below an existing mount at this
-            // dentry. Preserve the existing mount so it can be uncovered again
-            // when the propagated copy is unmounted, as on Linux.
-            if let Some(existing_mount) = receiver.get(&mount_point) {
-                let copy_root = Path::new(copy.clone(), copy.root_dentry().clone()).get_top_path();
-                existing_mount.graft_mount_tree(copy_root, topology);
-            }
-            let target_path = Path::new(receiver, mount_point);
-
-            copy.attach_to_path(target_path, topology);
+        for (mount, target) in self.propagation_grafts {
+            mount.graft_mount_tree(target, topology);
         }
         self.mount.attach_to_path(self.target_path, topology);
         self.pending_changes.commit(topology);
