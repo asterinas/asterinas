@@ -270,7 +270,9 @@ impl ExfatFs {
             return Err(errno!(EINVAL, "bogus sector size bits"));
         }
 
-        if boot_sector.sector_per_cluster_bits + boot_sector.sector_size_bits > 25 {
+        if u32::from(boot_sector.sector_per_cluster_bits) + u32::from(boot_sector.sector_size_bits)
+            > 25
+        {
             return Err(errno!(EINVAL, "bogus sector size bits per cluster"));
         }
 
@@ -515,5 +517,114 @@ impl FsType for ExfatType {
 
     fn sysnode(&self) -> Option<Arc<dyn aster_systree::SysNode>> {
         None
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use core::fmt;
+
+    use aster_block::{
+        BLOCK_SIZE, BlockDeviceMeta, SECTOR_SIZE,
+        bio::{BioEnqueueError, BioStatus, SubmittedBio},
+    };
+    use device_id::{MajorId, MinorId};
+    use ostd::{
+        mm::{FrameAllocOptions, HasSize, Segment, io::util::HasVmReaderWriter},
+        prelude::ktest,
+    };
+
+    use super::*;
+
+    /// A read-only in-memory block device that only serves the boot sector.
+    struct BootSectorDisk {
+        segment: Segment<()>,
+    }
+
+    impl BootSectorDisk {
+        fn new(boot_sector: &ExfatBootSector) -> Self {
+            let segment = FrameAllocOptions::new()
+                .zeroed(true)
+                .alloc_segment(BLOCK_SIZE.div_ceil(PAGE_SIZE))
+                .unwrap();
+            segment.write_val(0, boot_sector).unwrap();
+            Self { segment }
+        }
+    }
+
+    impl Debug for BootSectorDisk {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("BootSectorDisk").finish()
+        }
+    }
+
+    impl BlockDevice for BootSectorDisk {
+        fn enqueue(&self, bio: SubmittedBio) -> core::result::Result<(), BioEnqueueError> {
+            let mut cur_device_ofs = bio.sid_range().start.to_raw() as usize * SECTOR_SIZE;
+            for seg in bio.segments() {
+                let io_size = seg
+                    .dma_slice()
+                    .writer()
+                    .unwrap()
+                    .write(self.segment.reader().skip(cur_device_ofs));
+                cur_device_ofs += io_size;
+            }
+            bio.complete(BioStatus::Complete);
+            Ok(())
+        }
+
+        fn metadata(&self) -> BlockDeviceMeta {
+            BlockDeviceMeta {
+                max_nr_segments_per_bio: usize::MAX,
+                nr_sectors: self.segment.size() / SECTOR_SIZE,
+            }
+        }
+
+        fn name(&self) -> &str {
+            "exfat-boot-sector-disk"
+        }
+
+        fn id(&self) -> DeviceId {
+            DeviceId::new(MajorId::new(1), MinorId::new(0))
+        }
+    }
+
+    fn valid_boot_sector() -> ExfatBootSector {
+        let mut boot_sector = ExfatBootSector::new_zeroed();
+        boot_sector.fs_name.copy_from_slice(STR_EXFAT.as_bytes());
+        boot_sector.fat_offset = 32;
+        boot_sector.fat_length = 8;
+        boot_sector.cluster_offset = 64;
+        boot_sector.cluster_count = 100;
+        boot_sector.root_cluster = 4;
+        boot_sector.sector_size_bits = EXFAT_MIN_SECT_SIZE_BITS;
+        boot_sector.sector_per_cluster_bits = 0;
+        boot_sector.num_fats = 1;
+        boot_sector.signature = BOOT_SIGNATURE;
+        boot_sector
+    }
+
+    #[ktest]
+    fn sector_per_cluster_bits_overflow_is_rejected() {
+        // `sector_per_cluster_bits` is unvalidated, so the sum may exceed `u8::MAX`.
+        let mut boot_sector = valid_boot_sector();
+        boot_sector.sector_per_cluster_bits = u8::MAX;
+
+        let disk = BootSectorDisk::new(&boot_sector);
+        let err = ExfatFs::read_super_block(&disk).unwrap_err();
+        assert_eq!(err.error(), Errno::EINVAL);
+    }
+
+    #[ktest]
+    fn sector_per_cluster_bits_limit_is_enforced() {
+        let mut boot_sector = valid_boot_sector();
+        boot_sector.sector_per_cluster_bits = 25 - EXFAT_MIN_SECT_SIZE_BITS;
+        let disk = BootSectorDisk::new(&boot_sector);
+        assert!(ExfatFs::read_super_block(&disk).is_ok());
+
+        boot_sector.sector_per_cluster_bits += 1;
+        let disk = BootSectorDisk::new(&boot_sector);
+        let err = ExfatFs::read_super_block(&disk).unwrap_err();
+        assert_eq!(err.error(), Errno::EINVAL);
     }
 }
