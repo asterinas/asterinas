@@ -807,7 +807,12 @@ impl Mount {
         let mut current = self.this();
         while let Some(weak_parent) = current.parent() {
             ancestors.push_front(current.clone());
-            current = weak_parent.upgrade().unwrap();
+            current = weak_parent.upgrade()?;
+        }
+
+        let src_ns = current.mnt_ns().upgrade()?;
+        if !Arc::ptr_eq(&current, src_ns.root()) {
+            return None;
         }
 
         let mut target_mount = mnt_ns.root().clone();
