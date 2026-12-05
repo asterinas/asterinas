@@ -20,7 +20,7 @@ fn truncate_after_commit() {
     backend.set_persisted_page_bytes(1, &[0x9b; PAGE_SIZE]);
 
     let page_cache = base::new_locked_backend_page_cache(&backend, 2);
-    let vmo = page_cache.read().as_vmo().clone();
+    let vmo = page_cache.read().as_vmo().clone_handle();
     let commit_second_page_result = Arc::new(Mutex::new(None::<Result<()>>));
     let resize_result = Arc::new(Mutex::new(None::<Result<()>>));
     let resize_finished = Arc::new(Mutex::new(false));
@@ -28,7 +28,7 @@ fn truncate_after_commit() {
     // Commit page 1 and pause its backend read so truncate can shrink the VMO
     // while that commit is still waiting for initialization to finish.
     let commit_thread = {
-        let vmo = vmo.clone();
+        let vmo = vmo.clone_handle();
         let commit_second_page_result = commit_second_page_result.clone();
         ThreadOptions::new(move || {
             *commit_second_page_result.lock() =

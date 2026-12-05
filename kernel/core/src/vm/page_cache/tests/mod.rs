@@ -9,4 +9,5 @@ mod buffered_io;
 mod commit;
 mod evict;
 mod flush;
+mod reclaim;
 mod resize;

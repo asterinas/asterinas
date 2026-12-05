@@ -30,7 +30,7 @@ use crate::{
     },
     security::lsm::hooks as lsm_hooks,
     time::clocks::RealTimeCoarseClock,
-    vm::page_cache::Vmo,
+    vm::page_cache::VmoHandle,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -435,7 +435,7 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
     fn set_ctime(&self, self_dentry: &Dentry, time: Duration);
 
     /// Returns the inode's page cache, if it has one.
-    fn page_cache(&self) -> Option<Arc<Vmo>> {
+    fn page_cache(&self) -> Option<VmoHandle> {
         None
     }
 

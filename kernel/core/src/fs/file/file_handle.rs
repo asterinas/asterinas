@@ -17,7 +17,7 @@ use crate::{
     process::{Process, signal::Pollable},
     util::ioctl::RawIoctl,
     vm::{
-        page_cache::Vmo,
+        page_cache::VmoHandle,
         vmar::{FileMmapRequest, MapHandle},
     },
 };
@@ -347,7 +347,7 @@ impl StatusFlagsUpdate {
 /// An object that may be memory mapped into the user address space.
 pub enum MappableObject<'a> {
     /// A VMO (i.e., page cache).
-    Vmo(Arc<Vmo>),
+    Vmo(VmoHandle),
     /// A device mapping.
     Device(&'a dyn Mappable),
 }

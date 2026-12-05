@@ -88,7 +88,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::page_cache::Vmo,
+    vm::page_cache::VmoHandle,
 };
 
 pub(super) struct OverlayInode {
@@ -382,7 +382,7 @@ impl Inode for OverlayInode {
         self.read_link_impl()
     }
 
-    fn page_cache(&self) -> Option<Arc<Vmo>> {
+    fn page_cache(&self) -> Option<VmoHandle> {
         self.page_cache_impl()
     }
 
