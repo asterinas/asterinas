@@ -713,6 +713,10 @@ impl Path {
         recursive: bool,
         ctx: &Context,
     ) -> Result<()> {
+        // Check the target before comparing file types or cloning
+        // the source mount tree to preserve Linux's error precedence.
+        dst_path.dentry().check_mountable()?;
+
         let can_bind = {
             let src_is_dir = self.type_() == InodeType::Dir;
             let dst_is_dir = dst_path.type_() == InodeType::Dir;
@@ -880,6 +884,8 @@ impl Path {
                 Ok(())
             })?;
         }
+
+        dst_path.dentry().check_mountable()?;
 
         let pending_changes = PendingPropagationChanges::default();
         let attachment =

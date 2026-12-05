@@ -582,6 +582,9 @@ impl Mount {
         mut pending_changes: PendingPropagationChanges,
         topology: &MountTopology,
     ) -> Result<PendingMountTreeAttachment> {
+        // Propagation may stack an existing mount on the root of a new copy.
+        self.root_dentry().check_mountable()?;
+
         let mut copies = Vec::new();
         let mut propagation_layers = Vec::new();
         if let Some(peer_group_id) = target_path.mount_node().propagation().peer_group_id() {
