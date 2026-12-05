@@ -434,6 +434,7 @@ dependencies = [
  "inherit-methods-macro",
  "ostd",
  "spin",
+ "uart_16550",
 ]
 
 [[package]]
@@ -1431,6 +1432,7 @@ dependencies = [
  "smallvec",
  "spin",
  "tdx-guest",
+ "uart_16550",
  "unwinding",
  "volatile 0.6.1",
  "x86",

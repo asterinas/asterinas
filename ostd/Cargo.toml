@@ -30,6 +30,7 @@ ostd-pod.workspace = true
 ostd-test.workspace = true
 smallvec.workspace = true
 spin.workspace = true
+uart_16550.workspace = true
 zerocopy.workspace = true
 
 # The targets are chosen to prevent the generated machine code from using any
