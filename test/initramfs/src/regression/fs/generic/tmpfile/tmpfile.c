@@ -5,12 +5,13 @@
 #include "../../common/env.h"
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
-#define TEST_DIR "./aster_tmpfile_test"
+#define TEST_DIR "aster_tmpfile_test"
 #define CROSS_LINK_DIR getenv("FS_AUX_DIR")
 #define CROSS_LINK_NAME "cross_mount_tmpfile"
 #define LINKED_NAME "linked_file"
@@ -112,7 +113,10 @@ END_TEST()
 
 FN_TEST(tmpfile_open_symlink_with_o_nofollow_returns_enotdir)
 {
-	TEST_SUCC(symlink(TEST_DIR, TEST_DIR "/" SYMLINK_NAME));
+	char absolute_target[PATH_MAX];
+	fs_absolute_test_path(absolute_target, sizeof(absolute_target),
+			      TEST_DIR);
+	TEST_SUCC(symlink(absolute_target, TEST_DIR "/" SYMLINK_NAME));
 
 	TEST_ERRNO(open(TEST_DIR "/" SYMLINK_NAME,
 			O_TMPFILE | O_RDWR | O_NOFOLLOW, 0666),

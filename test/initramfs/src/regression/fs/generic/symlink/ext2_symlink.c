@@ -9,7 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define BASE_DIR "./ext2_symlink_test"
+#define BASE_DIR "ext2_symlink_test"
 
 static void ensure_dir(const char *path)
 {
@@ -43,13 +43,16 @@ FN_TEST(symlink_short_roundtrip)
 	TEST_SUCC(write(fd, data, strlen(data)));
 	TEST_SUCC(close(fd));
 
-	TEST_SUCC(symlink(file, link));
+	char absolute_target[PATH_MAX];
+	fs_absolute_test_path(absolute_target, sizeof(absolute_target), file);
+	CHECK_WITH(strlen(absolute_target), _ret <= 60);
+	TEST_SUCC(symlink(absolute_target, link));
 
 	char buf[PATH_MAX];
 	TEST_RES(readlink(link, buf, sizeof(buf)),
-		 _ret == (ssize_t)strlen(file));
-	buf[strlen(file)] = '\0';
-	TEST_RES(strcmp(buf, file), _ret == 0);
+		 _ret == (ssize_t)strlen(absolute_target));
+	buf[strlen(absolute_target)] = '\0';
+	TEST_RES(strcmp(buf, absolute_target), _ret == 0);
 
 	// Open via symlink and verify content
 	char rbuf[64];
@@ -86,16 +89,18 @@ FN_TEST(symlink_long_roundtrip)
 	int fd = TEST_SUCC(open(target, O_CREAT | O_WRONLY, 0644));
 	TEST_SUCC(close(fd));
 
-	// Verify the target path is indeed > 60 chars
-	CHECK_WITH(strlen(target), _ret > 60);
+	char absolute_target[PATH_MAX];
+	fs_absolute_test_path(absolute_target, sizeof(absolute_target), target);
+	// Verify the stored target exceeds the fast symlink limit.
+	CHECK_WITH(strlen(absolute_target), _ret > 60);
 
-	TEST_SUCC(symlink(target, link));
+	TEST_SUCC(symlink(absolute_target, link));
 
 	char buf[PATH_MAX];
 	TEST_RES(readlink(link, buf, sizeof(buf)),
-		 _ret == (ssize_t)strlen(target));
-	buf[strlen(target)] = '\0';
-	TEST_RES(strcmp(buf, target), _ret == 0);
+		 _ret == (ssize_t)strlen(absolute_target));
+	buf[strlen(absolute_target)] = '\0';
+	TEST_RES(strcmp(buf, absolute_target), _ret == 0);
 
 	unlink_if_exists(link);
 	unlink_if_exists(target);
@@ -138,7 +143,9 @@ FN_TEST(dangling_symlink_enoent)
 	const char *link = BASE_DIR "/dangling_link";
 	const char *target = BASE_DIR "/nonexistent_target";
 
-	TEST_SUCC(symlink(target, link));
+	char absolute_target[PATH_MAX];
+	fs_absolute_test_path(absolute_target, sizeof(absolute_target), target);
+	TEST_SUCC(symlink(absolute_target, link));
 
 	// Opening through a dangling symlink should fail with ENOENT
 	TEST_ERRNO(open(link, O_RDONLY), ENOENT);
