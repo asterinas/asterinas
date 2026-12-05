@@ -98,7 +98,7 @@ chroot04
 # clock_adjtime01
 # clock_adjtime02
 
-# clock_getres01
+clock_getres01
 clock_nanosleep01
 # clock_nanosleep02
 # clock_nanosleep03
@@ -818,7 +818,7 @@ memcpy01
 # mlockall02
 # mlockall03
 
-# mkdir02
+mkdir02
 # mkdir03
 mkdir04
 # mkdir05
@@ -1340,7 +1340,7 @@ semctl07
 # semctl09
 
 semget01
-# semget02
+semget02
 # semget05
 
 # semop01

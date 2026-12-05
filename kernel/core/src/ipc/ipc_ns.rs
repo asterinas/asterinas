@@ -164,8 +164,8 @@ impl IpcNamespace {
                     return Err(errno!(ENOENT, "the key does not exist"));
                 }
 
-                Self::validate_sem_set(sem_set, PermissionMode::ALTER | PermissionMode::READ)?;
-
+                // Linux reports these two failures before it checks the
+                // permission of the existing set.
                 if flags.contains(IpcFlags::IPC_CREAT | IpcFlags::IPC_EXCL) {
                     return Err(errno!(
                         EEXIST,
@@ -176,6 +176,9 @@ impl IpcNamespace {
                 if sem_set.num_sems() < num_sems {
                     return Err(errno!(EINVAL, "the semaphore set is too small"));
                 }
+
+                sem_set
+                    .check_permission(PermissionMode::ALTER | PermissionMode::READ, &credentials)?;
 
                 Ok(semid)
             }) {
