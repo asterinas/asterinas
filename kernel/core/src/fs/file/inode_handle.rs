@@ -334,7 +334,9 @@ impl FileLike for InodeHandle {
         }
 
         let len = file_ops.write_at(*offset, reader, status_flags)?;
-        *offset += len;
+        if file_ops.should_advance_write_offset() {
+            *offset += len;
+        }
 
         Ok(len)
     }

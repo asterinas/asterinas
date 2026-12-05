@@ -332,6 +332,7 @@ impl<KInode: SysTreeInodeTy + Send + Sync + 'static> FileOps for KInode {
     }
 
     default fn readdir_at(&self, offset: usize, visitor: &mut dyn DirentVisitor) -> Result<usize> {
+        self.check_access()?;
         // Why interpreting the `offset` argument as an inode number?
         //
         // It may take multiple `getdents` system calls
@@ -397,6 +398,10 @@ impl<KInode: SysTreeInodeTy + Send + Sync + 'static> FileOps for KInode {
 }
 
 impl<KInode: SysTreeInodeTy + Send + Sync + 'static> Inode for KInode {
+    default fn check_access(&self) -> Result<()> {
+        Ok(())
+    }
+
     default fn type_(&self) -> InodeType {
         self.metadata().type_
     }
