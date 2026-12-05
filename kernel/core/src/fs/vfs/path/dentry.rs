@@ -265,6 +265,14 @@ impl Dentry {
         matches!(self.name_and_parent, NameAndParent::Pseudo(_))
     }
 
+    /// A mountpoint must have a unique key in its parent mount's child table.
+    pub(super) fn check_mountable(&self) -> Result<()> {
+        if matches!(self.name_and_parent, NameAndParent::Anonymous(_)) {
+            return Err(errno!(ENOENT, "an anonymous dentry cannot be a mountpoint"));
+        }
+        Ok(())
+    }
+
     /// Gets the type of the `Dentry`.
     pub(in crate::fs) fn type_(&self) -> InodeType {
         self.type_
