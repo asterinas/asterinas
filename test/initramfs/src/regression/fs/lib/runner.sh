@@ -94,10 +94,6 @@ fs_valid_row() {
         default:-|path-arg:-|buffered:TEST_DIRECT=0|direct:TEST_DIRECT=1) ;;
         *) echo "ERROR: incompatible variant/options: $fs_variant $fs_options" >&2; return 1 ;;
     esac
-    [ "$fs_group" = default ] || {
-        echo "ERROR: invalid group: $fs_group" >&2
-        return 1
-    }
     case "$fs_guard" in
         -|arch_x86_64|arch_x86_64_non_tdx|yama_not_3|cross_tmp_ext2) ;;
         *) echo "ERROR: invalid prerequisite: $fs_guard" >&2; return 1 ;;
@@ -113,7 +109,7 @@ fs_process_plan() {
     fs_seen='|'
     fs_seen_combinations='|'
     fs_selected=0
-    while IFS='|' read -r fs_id fs_target fs_profile fs_variant fs_options fs_group fs_guard fs_extra || [ -n "$fs_id" ]; do
+    while IFS='|' read -r fs_id fs_target fs_profile fs_variant fs_options fs_guard fs_extra || [ -n "$fs_id" ]; do
         case "$fs_id" in ''|'#'*) continue ;; esac
         fs_valid_row || return 1
         case "$fs_seen" in
@@ -240,8 +236,8 @@ fs_main() {
         echo "ERROR: missing tests.list" >&2
         return 1
     fi
-    if ! awk -F '|' '/^#/ || /^$/ { next } NF != 7 { exit 1 }' "$FS_SUITE_DIR/tests.list"; then
-        echo "ERROR: each manifest row must have seven fields" >&2
+    if ! awk -F '|' '/^#/ || /^$/ { next } NF != 6 { exit 1 }' "$FS_SUITE_DIR/tests.list"; then
+        echo "ERROR: each manifest row must have six fields" >&2
         return 1
     fi
     fs_process_plan validate || return 1

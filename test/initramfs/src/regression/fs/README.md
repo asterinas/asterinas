@@ -10,7 +10,7 @@ filesystem suite runs serially and stops at the first failed invocation.
 * `common/` contains helpers shared by filesystem tests, and `lib/` contains
   the runner's resource helpers.
 
-The manifest format is `id|target|profile|variant|options|group|optional_if`.
+The manifest format is `id|target|profile|variant|options|optional_if`.
 `options` currently permits `-`, `TEST_DIRECT=0`, or `TEST_DIRECT=1`; it is not
 shell code. The `path-arg` variant passes the profile directory as the first
 argument. A guard belongs to one invocation and does not turn an unexpected
