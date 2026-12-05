@@ -1,5 +1,4 @@
 # The following tests will fail.
-clone10
 mmap06
 mmap21_01
 mmap21_02
