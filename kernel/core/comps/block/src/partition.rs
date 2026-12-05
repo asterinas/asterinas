@@ -149,6 +149,12 @@ impl GptEntry {
     fn is_valid(&self) -> bool {
         self.type_guid != [0; 16]
     }
+
+    /// Returns whether the entry describes a non-empty extent that ends
+    /// within the disk of `nr_sectors` sectors.
+    fn is_extent_valid(&self, nr_sectors: usize) -> bool {
+        self.start_lba <= self.end_lba && self.end_lba < nr_sectors as u64
+    }
 }
 
 pub(super) fn parse(device: &Arc<dyn BlockDevice>) -> Option<Vec<Option<PartitionInfo>>> {
@@ -212,16 +218,24 @@ fn parse_ebr(
 }
 
 fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
-    let mut partitions = Vec::new();
-
     // The primary GPT Header must be located in LBA 1.
     let gpt = device.read_val::<GptHeader>(SECTOR_SIZE).unwrap();
 
     if !gpt.check_signature() {
-        return partitions;
+        return Vec::new();
     }
 
     // TODO: Check the CRC32 of the header and the partition entries, check the backup GPT header.
+
+    read_gpt_entries(device.as_ref(), device.metadata().nr_sectors, &gpt)
+}
+
+fn read_gpt_entries(
+    device: &(impl VmIo + ?Sized),
+    nr_sectors: usize,
+    gpt: &GptHeader,
+) -> Vec<Option<PartitionInfo>> {
+    let mut partitions = Vec::new();
 
     let entry_size = gpt.size_of_partition_entry as usize;
     let entries_per_sector = SECTOR_SIZE / entry_size;
@@ -234,7 +248,7 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
         for j in 0..entries_per_sector {
             let entry_offset = j * gpt.size_of_partition_entry as usize;
             let entry = GptEntry::from_first_bytes(&buf[entry_offset..entry_offset + entry_size]);
-            if entry.is_valid() {
+            if entry.is_valid() && entry.is_extent_valid(nr_sectors) {
                 partitions.push(Some(PartitionInfo::Gpt(entry)));
             } else {
                 partitions.push(None);
@@ -365,5 +379,84 @@ fn partition_name(disk_name: &str, partno: u32) -> String {
         format!("{}p{}", disk_name, partno)
     } else {
         format!("{}{}", disk_name, partno)
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::{
+        mm::{FrameAllocOptions, Segment},
+        prelude::ktest,
+    };
+    use ostd_pod::FromZeros;
+
+    use super::*;
+
+    const ENTRY_LBA: u64 = 2;
+    // The disk allocated by `gpt_disk` has two pages, i.e., sixteen sectors.
+    const NR_DISK_SECTORS: usize = 16;
+
+    /// Creates a two-page disk holding `entry` as the only GPT partition entry.
+    fn gpt_disk(entry: &GptEntry) -> Segment<()> {
+        let disk = FrameAllocOptions::new()
+            .zeroed(true)
+            .alloc_segment(2)
+            .unwrap();
+        disk.write_val(ENTRY_LBA as usize * SECTOR_SIZE, entry)
+            .unwrap();
+        disk
+    }
+
+    fn gpt_header() -> GptHeader {
+        GptHeader {
+            partition_entry_lba: ENTRY_LBA,
+            // One full sector of entries, so the table covers exactly one sector.
+            nr_partition_entries: 4,
+            size_of_partition_entry: size_of::<GptEntry>() as u32,
+            ..GptHeader::new_zeroed()
+        }
+    }
+
+    /// Returns the sizes of the partitions reported for `entry`.
+    fn partition_sizes(entry: &GptEntry) -> Vec<u64> {
+        let disk = gpt_disk(entry);
+        read_gpt_entries(&disk, NR_DISK_SECTORS, &gpt_header())
+            .into_iter()
+            .flatten()
+            .map(|partition| partition.total_sectors())
+            .collect()
+    }
+
+    fn gpt_entry(start_lba: u64, end_lba: u64) -> GptEntry {
+        GptEntry {
+            type_guid: [1; 16],
+            start_lba,
+            end_lba,
+            ..GptEntry::new_zeroed()
+        }
+    }
+
+    #[ktest]
+    fn gpt_skips_entry_with_end_before_start() {
+        assert!(partition_sizes(&gpt_entry(100, 50)).is_empty());
+    }
+
+    #[ktest]
+    fn gpt_skips_entry_with_overflowing_size() {
+        assert!(partition_sizes(&gpt_entry(0, u64::MAX)).is_empty());
+    }
+
+    #[ktest]
+    fn gpt_skips_entry_ending_beyond_disk() {
+        assert!(partition_sizes(&gpt_entry(1, NR_DISK_SECTORS as u64)).is_empty());
+    }
+
+    #[ktest]
+    fn gpt_keeps_entry_ending_at_last_sector() {
+        let last_sector = NR_DISK_SECTORS as u64 - 1;
+        assert_eq!(
+            partition_sizes(&gpt_entry(0, last_sector)),
+            [NR_DISK_SECTORS as u64]
+        );
     }
 }
