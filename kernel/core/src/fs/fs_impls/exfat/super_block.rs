@@ -48,6 +48,12 @@ impl TryFrom<ExfatBootSector> for ExfatSuperBlock {
     fn try_from(sector: ExfatBootSector) -> Result<ExfatSuperBlock> {
         const EXFAT_CLUSTERS_UNTRACKED: u32 = !0;
 
+        // The FAT can describe at most 2^32 - 11 clusters (exFAT specification, 3.1.9).
+        const MAX_CLUSTER_COUNT: u32 = 0xFFFF_FFF5;
+        if sector.cluster_count > MAX_CLUSTER_COUNT {
+            return Err(Errno::EINVAL.into());
+        }
+
         let mut block = ExfatSuperBlock {
             num_sectors: sector.vol_length,
             num_clusters: sector.cluster_count + EXFAT_RESERVED_CLUSTERS,
@@ -115,4 +121,29 @@ pub(super) struct ExfatBootSector {
     pub reserved: [u8; 7],
     pub boot_code: [u8; 390],
     pub signature: u16,
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn cluster_count_respects_fat_limit() {
+        // The exFAT specification allows up to 2^32 - 11 clusters in the heap.
+        let max_count = u32::MAX - 10;
+        let mut sector = ExfatBootSector {
+            cluster_count: max_count,
+            sector_size_bits: 9,
+            ..ExfatBootSector::new_zeroed()
+        };
+
+        let num_clusters = ExfatSuperBlock::try_from(sector).unwrap().num_clusters;
+        assert_eq!(num_clusters, max_count + EXFAT_RESERVED_CLUSTERS);
+
+        sector.cluster_count += 1;
+        let err = ExfatSuperBlock::try_from(sector).unwrap_err();
+        assert_eq!(err.error(), Errno::EINVAL);
+    }
 }
