@@ -53,6 +53,12 @@ impl GuestMode {
         })
     }
 
+    /// Returns the guest's architectural mode.
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn arch(&self) -> &ArchGuestMode {
+        &self.arch
+    }
+
     /// Runs the guest until a VM exit or kernel event needs handling by the kernel client.
     ///
     /// The `hooks` inspect and update guest state before and after each guest-entry attempt.
