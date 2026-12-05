@@ -396,6 +396,13 @@ pub(super) fn init_in_first_kthread() {
 ///
 /// This function will return `None` if vDSO does not exist (e.g., if it has not been initialized).
 pub(crate) fn vdso_vmo() -> Option<Arc<Vmo>> {
+    // Omit the x86-64 vDSO when the CPU field cannot represent every CPU ID.
+    // Libc can then fall back to getcpu(2).
+    #[cfg(target_arch = "x86_64")]
+    if ostd::cpu::num_cpus() > ostd::arch::trap::VDSO_GETCPU_MAX_CPUS {
+        return None;
+    }
+
     VDSO.get().map(|vdso| vdso.vmo.clone())
 }
 
