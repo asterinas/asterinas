@@ -1,25 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 
-SUBDIRS := \
-	empty_write \
-	exfat \
-	ext2 \
-	fdatasync \
-	getcwd \
-	inotify \
-	isolation \
-	mount \
-	name_max \
-	overlayfs \
-	procfs \
-	pseudofs \
-	ramfs \
-	rename \
-	statx \
-	symlink \
-	sync \
-	sysfs \
-	tmpfile \
-	utimensat \
+SUBDIRS := generic lib profiles specific
 
 include ../common/Makefile
+
+all: $(OBJ_OUTPUT_DIR)/tests.list
+
+$(OBJ_OUTPUT_DIR)/tests.list: tests.list | $(OBJ_OUTPUT_DIR)
+	@cp $< $@
