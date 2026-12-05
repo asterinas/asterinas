@@ -11,17 +11,21 @@ use crate::{
     vm::vmar::is_userspace_vaddr,
 };
 
-// The order of arguments for clone differs in different architecture.
-// This order we use here is the order for x86_64. See https://man7.org/linux/man-pages/man2/clone.2.html.
 pub(super) fn sys_clone(
     clone_flags: u64,
     new_sp: u64,
     parent_tidptr: Vaddr,
-    child_tidptr: Vaddr,
-    tls: u64,
+    arg4: u64,
+    arg5: u64,
     ctx: &Context,
     parent_context: &UserContext,
 ) -> Result<SyscallReturn> {
+    // Linux passes the TLS pointer before the child TID pointer on RISC-V and AArch64.
+    #[cfg(any(target_arch = "riscv64", target_arch = "aarch64"))]
+    let (child_tidptr, tls) = (arg5 as Vaddr, arg4);
+    #[cfg(any(target_arch = "x86_64", target_arch = "loongarch64"))]
+    let (child_tidptr, tls) = (arg4 as Vaddr, arg5);
+
     let args = CloneArgs::for_clone(clone_flags, parent_tidptr, child_tidptr, tls, new_sp)?;
     debug!("clone args = {:x?}", args);
 
