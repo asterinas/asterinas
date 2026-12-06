@@ -5,23 +5,15 @@
 use bitflags::bitflags;
 use spin::Once;
 
-use crate::arch::boot::DEVICE_TREE;
+use crate::arch::boot::smp::usable_harts;
 
 /// Detects available RISC-V ISA extensions.
 pub(in crate::arch) fn init() {
     let mut global_isa_extensions = IsaExtensions::all();
 
-    let device_tree = DEVICE_TREE.get().expect("Device tree not initialized");
     let mut cpu_count = 0;
 
-    for cpu in device_tree.cpus() {
-        // FIXME: We should find a robust method to identify the management
-        // harts. Here we simply skip those harts without MMU, which is supposed
-        // to work in most cases.
-        if cpu.property("mmu-type").is_none() {
-            continue;
-        }
-
+    for cpu in usable_harts() {
         cpu_count += 1;
 
         let cpu_isa_extensions = if let Some(isa_extensions) = cpu.property("riscv,isa-extensions")
