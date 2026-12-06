@@ -4,6 +4,8 @@
 
 use core::arch::global_asm;
 
+use fdt::standard_nodes::Cpu;
+
 use crate::{
     boot::smp::{PerApRawInfo, ap_early_entry},
     cpu_local_cell,
@@ -62,23 +64,41 @@ pub(crate) unsafe fn bringup_all_aps(info_ptr: *const PerApRawInfo, pt_ptr: Padd
     });
 }
 
-fn for_each_hart_id(mut f: impl FnMut(u32)) {
-    let Some(device_tree) = super::DEVICE_TREE.get() else {
-        f(get_bootstrap_hart_id());
-        return;
-    };
+/// Returns the device tree nodes of the harts that can run the kernel.
+///
+/// The device tree may also describe harts that cannot run the kernel, such as
+/// the management harts (e.g., the E51/S7 monitor cores on SiFive SoCs). Such
+/// harts are skipped if their nodes are disabled or if they have no MMU, since
+/// the kernel requires virtual memory.
+///
+/// Reference: <https://www.kernel.org/doc/Documentation/devicetree/bindings/riscv/cpus.yaml>
+pub(in crate::arch) fn usable_harts() -> impl Iterator<Item = Cpu<'static, 'static>> {
+    super::DEVICE_TREE
+        .get()
+        .unwrap()
+        .cpus()
+        .filter(|cpu| is_hart_available(cpu) && hart_has_mmu(cpu))
+}
 
-    device_tree.cpus().for_each(|cpu_node| {
-        if let Some(device_type) = cpu_node.property("device_type") {
-            // FIXME: We should find a robust method to identify the management
-            // harts. Here we simply skip those harts without MMU, which is
-            // supposed to work in most cases.
-            if device_type.as_str() == Some("cpu")
-                && cpu_node.property("mmu-type").is_some()
-                && let Some(reg) = cpu_node.property("reg")
-            {
-                f(reg.as_usize().unwrap() as u32);
-            }
+fn is_hart_available(cpu: &Cpu) -> bool {
+    match cpu.property("status") {
+        None => true,
+        Some(status) => matches!(status.as_str(), Some("okay" | "ok")),
+    }
+}
+
+fn hart_has_mmu(cpu: &Cpu) -> bool {
+    cpu.property("mmu-type")
+        .is_some_and(|mmu_type| mmu_type.as_str() != Some("riscv,none"))
+}
+
+fn for_each_hart_id(mut f: impl FnMut(u32)) {
+    usable_harts().for_each(|cpu_node| {
+        if let Some(device_type) = cpu_node.property("device_type")
+            && device_type.as_str() == Some("cpu")
+            && let Some(reg) = cpu_node.property("reg")
+        {
+            f(reg.as_usize().unwrap() as u32);
         }
     })
 }

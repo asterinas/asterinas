@@ -9,7 +9,7 @@ pub(crate) use util::{
 
 use crate::{
     arch::{
-        boot::DEVICE_TREE,
+        boot::smp::usable_harts,
         cpu::extension::{IsaExtensions, has_extensions},
     },
     mm::{
@@ -126,11 +126,8 @@ pub(crate) unsafe fn sync_dma_range(mut range: Range<Vaddr>, is_from_device: boo
 
     static CMO_MANAGEMENT_BLOCK_SIZE: Once<usize> = Once::new();
     let cmo_management_block_size = *CMO_MANAGEMENT_BLOCK_SIZE.call_once(|| {
-        let block_size = DEVICE_TREE
-            .get()
-            .unwrap()
-            .cpus()
-            .find(|cpu| cpu.property("mmu-type").is_some())
+        let block_size = usable_harts()
+            .next()
             .expect("Failed to find an application CPU node in device tree")
             .property("riscv,cbom-block-size")
             .expect("Failed to find `riscv,cbom-block-size` property of the CPU node")
