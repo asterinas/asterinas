@@ -212,6 +212,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster-dm"
+version = "0.1.0"
+dependencies = [
+ "aster-block",
+ "component",
+ "ostd",
+ "spin",
+]
+
+[[package]]
 name = "aster-drm"
 version = "0.1.0"
 dependencies = [
@@ -488,6 +498,7 @@ name = "asterinas"
 version = "0.1.0"
 dependencies = [
  "aster-core",
+ "aster-dm",
  "aster-drm",
  "aster-i8042",
  "aster-simpledrm",
