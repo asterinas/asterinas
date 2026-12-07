@@ -41,6 +41,12 @@ use crate::{
 /// The caller must ensure that no preemption can occur during the method, otherwise we may
 /// accidentally load a wrong GDT and TSS that actually belongs to another CPU.
 pub(super) unsafe fn init_on_cpu() {
+    const VDSO_GETCPU_CPU_MASK: u32 = (VDSO_GETCPU_CPU_CAPACITY - 1) as u32;
+
+    // A byte-granular ring-3 expand-down data segment. Its 20-bit limit is
+    // retrieved by the Linux vDSO's LSL instruction; bit 54 sets 32-bit mode.
+    const CPUNODE_DESCRIPTOR_FLAGS: u64 = 0x0040_F500_0000_0000;
+
     // No races because the caller guarantees that no preemption can occur.
     let gdt = GDT.get_on_cpu(CpuId::current_racy());
 
@@ -185,13 +191,10 @@ const UDATA: u64 = 0x00CF_F300_0000_FFFF;
 
 const VDSO_GETCPU_CPU_BITS: u32 = 12;
 
-/// Maximum number of logical CPUs representable by the Linux x86-64 vDSO's CPU field.
-pub const VDSO_GETCPU_MAX_CPUS: usize = 1 << VDSO_GETCPU_CPU_BITS;
-const VDSO_GETCPU_CPU_MASK: u32 = (VDSO_GETCPU_MAX_CPUS - 1) as u32;
-
-// A byte-granular ring-3 expand-down data segment. Its 20-bit limit is
-// retrieved by the Linux vDSO's LSL instruction; bit 54 sets 32-bit mode.
-const CPUNODE_DESCRIPTOR_FLAGS: u64 = 0x0040_F500_0000_0000;
+/// Number of distinct CPU IDs representable by the Linux x86-64 vDSO's CPU field.
+///
+/// CPU IDs are in `0..VDSO_GETCPU_CPU_CAPACITY`, so the largest representable ID is 4095.
+pub const VDSO_GETCPU_CPU_CAPACITY: usize = 1 << VDSO_GETCPU_CPU_BITS;
 
 // ========== Selectors ==========
 
