@@ -10,6 +10,10 @@
   pkgs ? import ../nixpkgs.nix { },
 }:
 let
+  nixpkgs = builtins.storePath pkgs.path;
+  # `nixos-install --channel` installs this directory as the guest's root `channels` profile;
+  # placing `nixpkgs` at `nixos/` provides the `nixos` channel (used by `nix-env -iA nixos.*`).
+  channel = pkgs.linkFarm "aster-nixos-channel" { nixos = nixpkgs; };
   asterinas = builtins.path {
     name = "asterinas-osdk-bin";
     path = ../../target/osdk/iso_root/boot/asterinas-osdk-bin;
@@ -34,7 +38,8 @@ let
     replacements = {
       aster-configuration = aster_configuration;
       aster-etc-nixos = etc-nixos;
-      aster-nixpkgs = builtins.storePath pkgs.path;
+      aster-nixpkgs = nixpkgs;
+      aster-channel = channel;
       aster-target-platform = target_platform;
       aster-substituters = extra-substituters;
       aster-trusted-public-keys = extra-trusted-public-keys;
