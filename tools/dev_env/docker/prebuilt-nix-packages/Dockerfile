@@ -17,7 +17,8 @@ COPY distro/nixpkgs.nix /tmp/asterinas/distro/nixpkgs.nix
 #
 # - The named `aster-nixpkgs` root keeps the source alive for `<nixpkgs>` lookups across garbage collection.
 # - Turning off `keep-derivations` for this single GC drops build-only `.drv` files from the layer.
-RUN nixpkgs_path="$(nix-instantiate --eval --strict --raw --read-write-mode --expr \
+RUN --mount=type=cache,target=/root/.cache/nix \
+    nixpkgs_path="$(nix-instantiate --eval --strict --raw --read-write-mode --expr \
         'toString (import /tmp/asterinas/distro/nixpkgs.nix {}).path')" \
     && ln -sfn "${nixpkgs_path}" /nix/var/nix/gcroots/aster-nixpkgs \
     && printf 'nix-path = nixpkgs=%s\n' "${nixpkgs_path}" >> /etc/nix/nix.conf \
@@ -33,26 +34,31 @@ COPY flake.nix /tmp/asterinas/
 WORKDIR /tmp/asterinas/test/initramfs
 
 # Build aarch64 packages
-RUN make aarch64_pkgs VERBOSE=0 \
+RUN --mount=type=cache,target=/root/.cache/nix \
+    make aarch64_pkgs VERBOSE=0 \
     && make nix_gc
 
 # Build riscv64 packages
-RUN make riscv64_pkgs VERBOSE=0 \
+RUN --mount=type=cache,target=/root/.cache/nix \
+    make riscv64_pkgs VERBOSE=0 \
     && make nix_gc
 
 # Build x86_64 packages
-RUN make x86_64_pkgs VERBOSE=0 \
+RUN --mount=type=cache,target=/root/.cache/nix \
+    make x86_64_pkgs VERBOSE=0 \
     && make nix_gc
 
 # Install host required packages
-RUN make install_host_pkgs \
+RUN --mount=type=cache,target=/root/.cache/nix \
+    make install_host_pkgs \
     && make nix_gc
 
 # Build initramfs packages to accelerate CI workflows
 #
 # It could also cache `stdenvNoCC`, a fundamental and predefined build environment.
 # Therefore, `make nix_gc` MUST NOT be run after this.
-RUN make initramfs_pkgs VERBOSE=0
+RUN --mount=type=cache,target=/root/.cache/nix \
+    make initramfs_pkgs VERBOSE=0
 
 # Clean source files
 RUN rm -rf /tmp/asterinas
