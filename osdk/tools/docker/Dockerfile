@@ -220,26 +220,9 @@ RUN cargo install klint --git https://github.com/Rust-for-Linux/klint --rev 3b09
 RUN bash -c 'sh <(curl -L https://nixos.org/nix/install) --daemon --yes --no-channel-add' \
     && echo 'experimental-features = nix-command flakes' >> /etc/nix/nix.conf
 ENV PATH="/nix/var/nix/profiles/default/bin:${PATH}"
-COPY flake.lock /usr/local/share/aster-nix/
-RUN <<'EOF'
-set -eu
-nixpkgs_url="$(python3 - <<'PYTHON'
-import json
-
-with open("/usr/local/share/aster-nix/flake.lock") as f:
-    lock = json.load(f)
-node = lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]
-source = lock["nodes"][node]["locked"]
-print(f"https://github.com/{source['owner']}/{source['repo']}/archive/{source['rev']}.tar.gz")
-PYTHON
-)"
-nix-channel --add "$nixpkgs_url" nixpkgs
-nix-channel --add "$nixpkgs_url" nixos
-nix-channel --update
-EOF
 
 # Install `install-aster-nix-pkg`.
-COPY flake.nix /usr/local/share/aster-nix/
+COPY flake.nix flake.lock /usr/local/share/aster-nix/
 COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg

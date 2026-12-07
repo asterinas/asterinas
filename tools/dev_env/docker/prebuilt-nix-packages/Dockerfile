@@ -10,18 +10,26 @@ SHELL ["/bin/bash", "-c"]
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-# Install Nix utilities.
-RUN nix-env -iA nixpkgs.nixfmt \
-    && nix-env -iA nixpkgs.nixos-install-tools \
-    && nix-env -iA cachix -f https://cachix.org/api/v1/install \
+COPY flake.lock /tmp/asterinas/
+COPY distro/nixpkgs.nix /tmp/asterinas/distro/nixpkgs.nix
+
+# Pin the `nixpkgs` source locked by `flake.lock` and install Nix utilities.
+#
+# - The named `aster-nixpkgs` root keeps the source alive for `<nixpkgs>` lookups across garbage collection.
+# - Turning off `keep-derivations` for this single GC drops build-only `.drv` files from the layer.
+RUN nixpkgs_path="$(nix-instantiate --eval --strict --raw --read-write-mode --expr \
+        'toString (import /tmp/asterinas/distro/nixpkgs.nix {}).path')" \
+    && ln -sfn "${nixpkgs_path}" /nix/var/nix/gcroots/aster-nixpkgs \
+    && printf 'nix-path = nixpkgs=%s\n' "${nixpkgs_path}" >> /etc/nix/nix.conf \
+    # Install Nix utilities
+    && nix-env -f /tmp/asterinas/distro/nixpkgs.nix -iA nixfmt nixos-install-tools cachix \
     && rm -f /nix/var/nix/gcroots/auto/* \
-    && nix-collect-garbage -d
+    && nix-collect-garbage -d --option keep-derivations false
 
 #= Build Nix packages ======================================================
 
 COPY test/initramfs /tmp/asterinas/test/initramfs
-COPY distro/nixpkgs.nix /tmp/asterinas/distro/nixpkgs.nix
-COPY flake.nix flake.lock /tmp/asterinas/
+COPY flake.nix /tmp/asterinas/
 WORKDIR /tmp/asterinas/test/initramfs
 
 # Build aarch64 packages
