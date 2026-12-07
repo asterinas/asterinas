@@ -1993,9 +1993,9 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uart_16550"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a97f2587e2352cdee51c1f55c3eef6ddd4bcb08a9119bfbce800dd4a198fc42a"
+checksum = "c8ae51cd3e1478f97e290bda32a9ddc9512407182c5f3ded60dd6b90b74bf21d"
 dependencies = [
  "bitflags 2.13.0",
 ]
