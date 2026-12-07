@@ -227,8 +227,8 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Install QEMU.
-RUN install-aster-nix-pkg --gc qemu /usr/local/qemu
+# Install QEMU, keeping Nix's build-time caches out of the Docker image.
+RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg --gc qemu /usr/local/qemu
 ENV PATH="/usr/local/qemu/bin:${PATH}"
 
 # Install RustSBI for RISC-V tests that need to propagate SBI shutdown failure.

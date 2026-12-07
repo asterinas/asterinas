@@ -19,7 +19,7 @@ RUN wget https://raw.githubusercontent.com/asterinas/linux_binary_cache/8e6e8ad3
 
 #= Download VDSO files =====================================================
 
-RUN install-aster-nix-pkg vdso /root/linux_vdso
+RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg vdso /root/linux_vdso
 
 ENV VDSO_LIBRARY_DIR="/root/linux_vdso"
 
