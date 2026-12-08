@@ -11,7 +11,7 @@ use crate::{
 
 mod gstage;
 
-pub(crate) use gstage::{PageTableEntry, PagingConsts};
+pub(crate) use gstage::{PageTableEntry, PagingConsts, PAGE_SIZE};
 
 /// Architecture-specific state of a guest physical memory space.
 pub(crate) struct ArchGuestPhysMemSpace {}

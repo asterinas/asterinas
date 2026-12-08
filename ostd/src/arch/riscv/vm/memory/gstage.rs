@@ -6,11 +6,13 @@ use crate::mm::{
     page_table::{PteScalar, PteTrait},
 };
 
+pub(crate) const PAGE_SIZE: usize = 4096;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PagingConsts {}
 
 impl PagingConstsTrait for PagingConsts {
-    const BASE_PAGE_SIZE: usize = 4096;
+    const BASE_PAGE_SIZE: usize = PAGE_SIZE;
     const NR_LEVELS: PagingLevel = 4;
     const ADDRESS_WIDTH: usize = 48;
     const VA_SIGN_EXT: bool = false;
