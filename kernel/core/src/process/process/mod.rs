@@ -814,14 +814,26 @@ impl Process {
 /// This is the asynchronous version of [`Process::enqueue_signal`]. By asynchronous, this method
 /// submits a work item and returns, so this method doesn't sleep and can be used in atomic mode.
 pub(crate) fn enqueue_signal_async(process: Weak<Process>, signum: SigNum) {
+    enqueue_signal_async_if(process, signum, |_| true);
+}
+
+/// Enqueues a process-directed kernel signal asynchronously if `can_send_fn` permits it.
+pub(crate) fn enqueue_signal_async_if<F>(process: Weak<Process>, signum: SigNum, can_send_fn: F)
+where
+    F: Fn(&Process) -> bool + Send + Sync + 'static,
+{
     use super::signal::signals::kernel::KernelSignal;
     use crate::thread::work_queue;
 
     work_queue::submit_work_func(
         move || {
-            if let Some(process) = process.upgrade() {
-                process.enqueue_signal(Box::new(KernelSignal::new(signum)));
+            let Some(process) = process.upgrade() else {
+                return;
+            };
+            if !can_send_fn(&process) {
+                return;
             }
+            process.enqueue_signal(Box::new(KernelSignal::new(signum)));
         },
         work_queue::WorkPriority::High,
     );
