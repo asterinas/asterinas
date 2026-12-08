@@ -15,6 +15,13 @@ use crate::{fs::exfat::fat::FatChainFlags, prelude::*};
 
 const UPCASE_MANDATORY_SIZE: usize = 128;
 
+// Each of the 65,536 UTF-16 code units has one two-byte mapping.
+fn valid_upcase_size(size: u64) -> bool {
+    let min = (UPCASE_MANDATORY_SIZE * UNICODE_SIZE) as u64;
+    let max = (u16::MAX as u64 + 1) * UNICODE_SIZE as u64;
+    (min..=max).contains(&size) && size.is_multiple_of(UNICODE_SIZE as u64)
+}
+
 #[derive(Debug)]
 pub(super) struct ExfatUpcaseTable {
     upcase_table: [u16; UPCASE_MANDATORY_SIZE],
@@ -33,8 +40,8 @@ impl ExfatUpcaseTable {
         fs_weak: Weak<ExfatFs>,
         dentry: &ExfatUpcaseDentry,
     ) -> Result<Self> {
-        if (dentry.size as usize) < UPCASE_MANDATORY_SIZE * UNICODE_SIZE {
-            return Err(errno!(EINVAL, "upcase table too small"));
+        if !valid_upcase_size(dentry.size) {
+            return Err(errno!(EINVAL, "invalid upcase table size"));
         }
 
         let fs = fs_weak.upgrade().unwrap();
