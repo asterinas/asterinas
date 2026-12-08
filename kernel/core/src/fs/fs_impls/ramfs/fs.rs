@@ -978,7 +978,12 @@ impl RamInode {
         self_dir.append_entry(name, new_inode.clone());
         drop(self_dir);
 
-        self.metadata.lock().inc_size();
+        let now = now();
+        let mut inode_meta = self.metadata.lock();
+        inode_meta.set_mtime(now);
+        inode_meta.set_ctime(now);
+        inode_meta.inc_size();
+
         Ok(new_inode)
     }
 
