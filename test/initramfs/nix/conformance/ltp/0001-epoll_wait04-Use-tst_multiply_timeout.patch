@@ -1,0 +1,34 @@
+From 78e6353fdff663b2fc2f77704ceec6c3ca786b96 Mon Sep 17 00:00:00 2001
+From: Florian Schmaus via ltp <ltp@lists.linux.it>
+Date: Mon, 28 Sep 2026 17:30:58 +0200
+Subject: [PATCH] epoll_wait04: Use tst_multiply_timeout()
+
+On slow or emulated systems, epoll_wait04 can produce false positives
+like:
+
+epoll_wait04.c:36: TFAIL: epoll_wait() waited for 1106us with a timeout equal to zero
+
+Avoid this by scaling the scheduling delay threshold with
+tst_multiply_timeout(), which respects LTP_TIMEOUT_MUL and slow kernel
+configurations.
+
+Signed-off-by: Florian Schmaus <florian.schmaus@codasip.com>
+Reviewed-by: Andrea Cervesato <andrea.cervesato@suse.com>
+Link: https://lore.kernel.org/20260928153059.1624905-1-florian.schmaus@codasip.com
+---
+ testcases/kernel/syscalls/epoll_wait/epoll_wait04.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/testcases/kernel/syscalls/epoll_wait/epoll_wait04.c b/testcases/kernel/syscalls/epoll_wait/epoll_wait04.c
+index 5c4a545471b..74af77a6fb1 100644
+--- a/testcases/kernel/syscalls/epoll_wait/epoll_wait04.c
++++ b/testcases/kernel/syscalls/epoll_wait/epoll_wait04.c
+@@ -29,7 +29,7 @@ static void run(void)
+ 	if (TST_RET != 0)
+ 		tst_res(TFAIL | TTERRNO, "epoll_wait() returned %li", TST_RET);
+ 
+-	if (tst_timer_elapsed_us() <= USEC_PRECISION)
++	if (tst_timer_elapsed_us() <= tst_multiply_timeout(USEC_PRECISION))
+ 		tst_res(TPASS, "epoll_wait() returns immediately with a timeout equal to zero");
+ 	else
+ 		tst_res(TFAIL, "epoll_wait() waited for %llius with a timeout equal to zero",

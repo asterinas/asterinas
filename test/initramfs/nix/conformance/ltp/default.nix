@@ -15,6 +15,24 @@ stdenv.mkDerivation rec {
     rev = "${version}";
     hash = "sha256-h4cIK0sDbyGiGwvba3jkJ+W28oNzvQAfGu1RbGAFljA=";
   };
+  # Backport upstream LTP commit 78e6353fdff6 (merged 2026-10-05, after the
+  # 20260930 release) so `epoll_wait04` scales its 1 ms threshold with
+  # `LTP_TIMEOUT_MUL`. Remove this patch and guard once LTP is updated past
+  # 20260930.
+  patches =
+    if
+      builtins.elem version [
+        "20260529"
+        "20260930"
+      ]
+    then
+      [ ./0001-epoll_wait04-Use-tst_multiply_timeout.patch ]
+    else
+      throw (
+        "LTP ${version} should already include upstream commit 78e6353fdff6 "
+        + "(epoll_wait04: Use tst_multiply_timeout()); remove "
+        + "0001-epoll_wait04-Use-tst_multiply_timeout.patch and this guard."
+      );
   # Kirk is the official LTP tests executor.
   kirkSrc = fetchFromGitHub {
     owner = "linux-test-project";

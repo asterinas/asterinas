@@ -12,7 +12,7 @@ rec {
   inherit testSuite;
   gvisor = callPackage ./gvisor { };
   kselftest = callPackage ./kselftest.nix { };
-  ltp = callPackage ./ltp.nix { };
+  ltp = callPackage ./ltp { };
 
   conformanceSrc = lib.fileset.toSource {
     root = ./../../src/conformance;
