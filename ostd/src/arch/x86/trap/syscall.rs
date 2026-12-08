@@ -65,11 +65,24 @@ pub(in crate::arch) fn configure_msrs(_irq_guard: &DisabledLocalIrqGuard) {
 }
 
 fn configure_msrs_racy() {
-    // Flags to clear on syscall.
+    // Flags to clear on syscall entry.
     //
-    // Linux 5.0 uses TF|DF|IF|IOPL|AC|NT. Reference:
-    // <https://github.com/torvalds/linux/blob/v5.0/arch/x86/kernel/cpu/common.c#L1559-L1562>
-    const RFLAGS_MASK: u64 = 0x47700;
+    // Reference: <https://elixir.bootlin.com/linux/v7.1/source/arch/x86/kernel/cpu/common.c#L2291>.
+    const RFLAGS_MASK: u64 = RFlags::CARRY_FLAG.bits()
+        | RFlags::PARITY_FLAG.bits()
+        | RFlags::AUXILIARY_CARRY_FLAG.bits()
+        | RFlags::ZERO_FLAG.bits()
+        | RFlags::SIGN_FLAG.bits()
+        | RFlags::TRAP_FLAG.bits()
+        | RFlags::INTERRUPT_FLAG.bits()
+        | RFlags::DIRECTION_FLAG.bits()
+        | RFlags::OVERFLOW_FLAG.bits()
+        | RFlags::IOPL_LOW.bits()
+        | RFlags::IOPL_HIGH.bits()
+        | RFlags::NESTED_TASK.bits()
+        | RFlags::RESUME_FLAG.bits()
+        | RFlags::ALIGNMENT_CHECK.bits()
+        | RFlags::ID.bits();
 
     // SAFETY: The syscall selectors, entry point, and flags mask are set
     // correctly according to the kernel implementation.
