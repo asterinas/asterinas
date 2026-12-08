@@ -10,7 +10,8 @@ use crate::{
     fs::vfs::{notify, path::Path},
     prelude::*,
     process::{
-        Pid, Process,
+        self, Pid, Process, Uid,
+        posix_thread::AsPosixThread,
         signal::{PollAdaptor, constants::SIGIO},
     },
 };
@@ -112,7 +113,7 @@ impl FileOwner {
         self.inner.lock().as_ref().map(|owner| owner.pid)
     }
 
-    pub(super) fn set(&self, file: &dyn FileLike, owner: Option<&Arc<Process>>) {
+    pub(super) fn set(&self, file: &dyn FileLike, owner: Option<&Arc<Process>>, ctx: &Context) {
         let mut owner_guard = self.inner.lock();
         *owner_guard = None;
 
@@ -120,7 +121,7 @@ impl FileOwner {
             return;
         };
 
-        let mut owner = Owner::new(process);
+        let mut owner = Owner::new(process, ctx);
         if file.status_flags().contains(StatusFlags::O_ASYNC) {
             owner.register_observer(file);
         }
@@ -137,14 +138,20 @@ impl Default for FileOwner {
 struct Owner {
     pid: Pid,
     process: Weak<Process>,
+    setter_cred: SetterCred,
     poller: Option<PollAdaptor<OwnerObserver>>,
 }
 
 impl Owner {
-    fn new(process: &Arc<Process>) -> Self {
+    fn new(process: &Arc<Process>, ctx: &Context) -> Self {
+        let setter_credentials = ctx.posix_thread.credentials();
         Self {
             pid: process.pid(),
             process: Arc::downgrade(process),
+            setter_cred: SetterCred {
+                ruid: setter_credentials.ruid(),
+                euid: setter_credentials.euid(),
+            },
             poller: None,
         }
     }
@@ -154,7 +161,8 @@ impl Owner {
             return;
         }
 
-        let mut poller = PollAdaptor::with_observer(OwnerObserver::new(self.process.clone()));
+        let mut poller =
+            PollAdaptor::with_observer(OwnerObserver::new(self.process.clone(), self.setter_cred));
         file.poll(IoEvents::IN | IoEvents::OUT, Some(poller.as_handle_mut()));
         self.poller = Some(poller);
     }
@@ -166,16 +174,46 @@ impl Owner {
 
 struct OwnerObserver {
     owner: Weak<Process>,
+    setter_cred: SetterCred,
 }
 
 impl OwnerObserver {
-    fn new(owner: Weak<Process>) -> Self {
-        Self { owner }
+    fn new(owner: Weak<Process>, setter_cred: SetterCred) -> Self {
+        Self { owner, setter_cred }
     }
 }
 
 impl Observer<IoEvents> for OwnerObserver {
     fn on_events(&self, _events: &IoEvents) {
-        crate::process::enqueue_signal_async(self.owner.clone(), SIGIO);
+        let setter_cred = self.setter_cred;
+        process::enqueue_signal_async_if(self.owner.clone(), SIGIO, move |owner| {
+            setter_cred.can_signal(owner)
+        });
+    }
+}
+
+/// The UIDs of the thread that called `F_SETOWN`, captured at that time.
+///
+/// These are not necessarily the credentials of the owner process receiving `SIGIO`:
+/// a thread can designate another process as the owner.
+#[derive(Clone, Copy)]
+struct SetterCred {
+    ruid: Uid,
+    euid: Uid,
+}
+
+impl SetterCred {
+    fn can_signal(&self, target: &Process) -> bool {
+        let main_thread = target.main_thread();
+        let target_credentials = main_thread.as_posix_thread().unwrap().credentials();
+        let target_ruid = target_credentials.ruid();
+        let target_suid = target_credentials.suid();
+
+        // Reference: <https://elixir.bootlin.com/linux/v6.17/source/fs/fcntl.c#L836>.
+        self.euid.is_root()
+            || self.euid == target_ruid
+            || self.euid == target_suid
+            || self.ruid == target_ruid
+            || self.ruid == target_suid
     }
 }
