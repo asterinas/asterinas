@@ -283,10 +283,13 @@ impl CmosData {
     const HOUR_IS_AFTERNOON: u8 = 0x80;
 
     /// Converts the 12-hour clock to the 24-hour clock.
+    ///
+    /// In the 12-hour mode, the hour is `1..=12` and the PM flag is set in the afternoon,
+    /// so 12 AM (midnight) is hour 0 and 12 PM (noon) is hour 12.
     fn convert_12_hour_to_24_hour(&mut self) {
-        if self.hour & Self::HOUR_IS_AFTERNOON != 0 {
-            self.hour = (self.hour & !Self::HOUR_IS_AFTERNOON) + 12;
-        }
+        let is_afternoon = self.hour & Self::HOUR_IS_AFTERNOON != 0;
+        let hour = (self.hour & !Self::HOUR_IS_AFTERNOON) % 12;
+        self.hour = if is_afternoon { hour + 12 } else { hour };
     }
 
     /// Converts the year without the century (e.g., 10) to the year with the century (e.g., 2010).
