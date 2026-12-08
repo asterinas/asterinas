@@ -1024,11 +1024,10 @@ impl RamInode {
         let mut page_cache = self.inner.as_file().unwrap().lock();
         let mut inode_meta = self.metadata.lock();
         let file_size = inode_meta.size;
+        inode_meta.set_mtime_ctime(now());
         if file_size == new_size {
             return Ok(());
         }
-        let now = now();
-        inode_meta.set_mtime_ctime(now);
 
         if new_size > file_size {
             inode_meta.resize(new_size);
