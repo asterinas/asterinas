@@ -157,6 +157,7 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./procfs/dentry_cache
 ./procfs/fd
 ./procfs/getdents
+./procfs/mounts
 ./procfs/mountstats
 ./procfs/pid_mem
 ./procfs/proc_fd_open_fifo_after_setid

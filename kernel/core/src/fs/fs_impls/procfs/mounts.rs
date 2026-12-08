@@ -21,8 +21,14 @@ impl MountsSymOps {
     }
 }
 
+const MOUNTS_LINK_TARGET: &str = "self/mounts";
+
 impl ProcSymOps for MountsSymOps {
+    fn inode_size(&self) -> usize {
+        MOUNTS_LINK_TARGET.len()
+    }
+
     fn read_link(&self) -> Result<SymbolicLink> {
-        Ok(SymbolicLink::Plain("self/mounts".to_string()))
+        Ok(SymbolicLink::Plain(MOUNTS_LINK_TARGET.to_string()))
     }
 }
