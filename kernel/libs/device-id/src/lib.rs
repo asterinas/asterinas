@@ -65,7 +65,7 @@ impl DeviceId {
     /// Returns `None` if the major or minor device number is not falling in the valid range.
     pub fn from_encoded_u64(raw: u64) -> Option<Self> {
         let (major, minor) = decode_device_numbers(raw);
-        let major = MajorId::try_from(major as u16).ok()?;
+        let major = MajorId::try_from(u16::try_from(major).ok()?).ok()?;
         let minor = MinorId::try_from(minor).ok()?;
         Some(Self::new(major, minor))
     }
