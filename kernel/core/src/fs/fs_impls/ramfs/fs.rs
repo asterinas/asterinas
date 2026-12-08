@@ -1619,7 +1619,9 @@ impl Inode for RamInode {
         flags: XattrSetFlags,
     ) -> Result<()> {
         RamXattr::check_file_type_for_xattr(self.typ)?;
-        self.xattr.set(name, value_reader, flags)
+        self.xattr.set(name, value_reader, flags)?;
+        self.metadata.lock().set_ctime(now());
+        Ok(())
     }
 
     fn get_xattr(&self, name: XattrName, value_writer: &mut VmWriter) -> Result<usize> {
@@ -1637,7 +1639,9 @@ impl Inode for RamInode {
 
     fn remove_xattr(&self, _self_dentry: &Dentry, name: XattrName) -> Result<()> {
         RamXattr::check_file_type_for_xattr(self.typ)?;
-        self.xattr.remove(name)
+        self.xattr.remove(name)?;
+        self.metadata.lock().set_ctime(now());
+        Ok(())
     }
 }
 
