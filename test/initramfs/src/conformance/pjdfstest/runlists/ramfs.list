@@ -106,7 +106,7 @@ mkdir/09.t
 mkdir/10.t
 mkdir/11.t
 mkdir/12.t
-# mkfifo/00.t
+mkfifo/00.t
 mkfifo/01.t
 mkfifo/02.t
 mkfifo/03.t
@@ -119,7 +119,7 @@ mkfifo/09.t
 mkfifo/10.t
 mkfifo/11.t
 mkfifo/12.t
-# mknod/00.t
+mknod/00.t
 mknod/01.t
 mknod/02.t
 mknod/03.t
@@ -130,7 +130,7 @@ mknod/07.t
 mknod/08.t
 mknod/09.t
 mknod/10.t
-# mknod/11.t
+mknod/11.t
 open/00.t
 open/01.t
 open/02.t
