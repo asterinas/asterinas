@@ -42,8 +42,8 @@ FN_TEST(sched_attr)
 	TEST_ERRNO(sched_getattr(0, &attr.sched, PAGE_SIZE + 1, 0), EINVAL);
 
 	// Test `sched_getattr` with valid sizes.
-	TEST_ERRNO(sched_getattr(0, &attr.sched, SCHED_ATTR_SIZE_VER0, 0),
-		   attr.sched.size == SCHED_ATTR_SIZE_VER1);
+	TEST_RES(sched_getattr(0, &attr.sched, SCHED_ATTR_SIZE_VER0, 0),
+		 _ret == 0 && attr.sched.size == SCHED_ATTR_SIZE_VER0);
 	TEST_RES(sched_getattr(0, &attr.sched, sizeof(attr.sched), 0),
 		 attr.sched.size == SCHED_ATTR_SIZE_VER1);
 	TEST_RES(sched_getattr(0, &attr.sched, sizeof(attr.buf), 0),
