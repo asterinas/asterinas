@@ -61,8 +61,9 @@ FN_TEST(unshare_newns)
 		exit(unshare_child_fn());
 	} else {
 		int status;
-		TEST_SUCC(waitpid(pid, &status, 0));
-		TEST_RES(WIFEXITED(status) && WEXITSTATUS(status), _ret == 0);
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFEXITED(status) &&
+				 WEXITSTATUS(status) == 0);
 		// Verify that the child's mount operations were not visible to the parent.
 		TEST_ERRNO(access(UNSHARE_FILE, F_OK), ENOENT);
 	}
@@ -116,8 +117,8 @@ FN_TEST(clone_newns)
 		clone(clone_child_fn, stack_top, CLONE_NEWNS | SIGCHLD, NULL));
 
 	int status;
-	TEST_SUCC(waitpid(pid, &status, 0));
-	TEST_RES(WIFEXITED(status) && WEXITSTATUS(status), _ret == 0);
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	// Parent's mount should be unaffected by child's umount.
 	TEST_SUCC(access(PARENT_FILE, F_OK));
@@ -471,8 +472,9 @@ FN_TEST(complex_mount_tree_unshare)
 		exit(0);
 	} else {
 		int status;
-		TEST_SUCC(waitpid(pid, &status, 0));
-		TEST_RES(WIFEXITED(status) && WEXITSTATUS(status), _ret == 0);
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFEXITED(status) &&
+				 WEXITSTATUS(status) == 0);
 
 		// Verify parent's mount tree is unchanged
 		TEST_SUCC(access(COMPLEX_FILE, F_OK));
