@@ -486,23 +486,23 @@ END_TEST()
 // Below are tests for ET_DYN
 // ==========================
 
-FN_SETUP(init_dyn)
-{
-	elf.ehdr.e_type = ET_DYN;
-}
-END_SETUP()
-
 FN_TEST(good_dyn)
 {
+	Elf64_Half old_type = elf.ehdr.e_type;
+
 	// First of all, verify that `elf` is a good ELF.
+	elf.ehdr.e_type = ET_DYN;
 	TEST_RES(do_execve_good(), _ret == 0);
+	elf.ehdr.e_type = old_type;
 }
 END_TEST()
 
 FN_TEST(bad_align)
 {
+	Elf64_Half old_type = elf.ehdr.e_type;
 	long old;
 
+	elf.ehdr.e_type = ET_DYN;
 	old = elf.phdr[0].p_align;
 
 	// 2048 is smaller than PAGE_SIZE.
@@ -514,13 +514,16 @@ FN_TEST(bad_align)
 	TEST_RES(do_execve_good(), _ret == 0);
 
 	elf.phdr[0].p_align = old;
+	elf.ehdr.e_type = old_type;
 }
 END_TEST()
 
 FN_TEST(large_align)
 {
+	Elf64_Half old_type = elf.ehdr.e_type;
 	long old;
 
+	elf.ehdr.e_type = ET_DYN;
 	old = elf.phdr[0].p_align;
 
 	elf.phdr[0].p_align = 1ul << 21;
@@ -544,6 +547,7 @@ FN_TEST(large_align)
 #endif
 
 	elf.phdr[0].p_align = old;
+	elf.ehdr.e_type = old_type;
 }
 END_TEST()
 

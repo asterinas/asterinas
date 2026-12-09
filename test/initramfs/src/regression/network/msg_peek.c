@@ -15,12 +15,6 @@
 #define APPEND_SETTLE_USEC 100000
 #define SHORT_LEN 3
 
-static int tcp_listener;
-static struct sockaddr_in tcp_addr = { .sin_family = AF_INET };
-static socklen_t tcp_addr_len = sizeof(tcp_addr);
-
-#define TCP_CONNECT() refresh_connection(&send_fd, &recv_fd)
-
 #define TCP_WAIT_APPENDED_READABLE()                        \
 	do {                                                \
 		/*                                        \
@@ -84,44 +78,31 @@ static ssize_t peek_message(int fd, char *buf, size_t len, int *msg_flags)
 	return ret;
 }
 
-FN_SETUP(create_tcp_listener)
+static void create_tcp_pair(int *send_fd, int *recv_fd)
 {
-	tcp_listener = CHECK(socket(AF_INET, SOCK_STREAM, 0));
-	tcp_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	struct sockaddr_in addr = { .sin_family = AF_INET };
+	socklen_t addr_len = sizeof(addr);
+	int listener = CHECK(socket(AF_INET, SOCK_STREAM, 0));
 
-	CHECK(bind(tcp_listener, (struct sockaddr *)&tcp_addr, tcp_addr_len));
-	CHECK(getsockname(tcp_listener, (struct sockaddr *)&tcp_addr,
-			  &tcp_addr_len));
-	CHECK(listen(tcp_listener, 1));
-}
-END_SETUP()
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(listener, (struct sockaddr *)&addr, addr_len));
+	CHECK(getsockname(listener, (struct sockaddr *)&addr, &addr_len));
+	CHECK(listen(listener, 1));
 
-static void refresh_connection(int *send_fd, int *recv_fd)
-{
-	int connected_fd = CHECK(socket(AF_INET, SOCK_STREAM, 0));
-	int accepted_fd;
+	*send_fd = CHECK(socket(AF_INET, SOCK_STREAM, 0));
+	CHECK(connect(*send_fd, (struct sockaddr *)&addr, addr_len));
+	*recv_fd = CHECK(accept(listener, NULL, NULL));
 
-	CHECK(connect(connected_fd, (struct sockaddr *)&tcp_addr,
-		      tcp_addr_len));
-	accepted_fd = CHECK(accept(tcp_listener, NULL, NULL));
-
-	*send_fd = connected_fd;
-	*recv_fd = accepted_fd;
+	CHECK(close(listener));
 }
 
 #define PREFIX tcp_
-#define CONNECT() TCP_CONNECT()
+#define CONNECT() create_tcp_pair(&send_fd, &recv_fd)
 #define WAIT_APPENDED_READABLE() TCP_WAIT_APPENDED_READABLE()
 #include "msg_peek_stream.h"
 #undef PREFIX
 #undef CONNECT
 #undef WAIT_APPENDED_READABLE
-
-FN_SETUP(close_tcp_listener)
-{
-	CHECK(close(tcp_listener));
-}
-END_SETUP()
 
 FN_TEST(udp_msg_peek)
 {

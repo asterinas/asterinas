@@ -15,28 +15,18 @@ static int sk_unbound;
 static int sk_bound;
 static int sk_connected;
 
-FN_SETUP(unbound)
+FN_SETUP(setup)
 {
 	sk_unbound = CHECK(
 		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
-}
-END_SETUP()
 
-FN_SETUP(bound)
-{
 	sk_bound = CHECK(
 		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
-
 	sk_addr.nl_pid = C_PORT;
 	CHECK(bind(sk_bound, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
-}
-END_SETUP()
 
-FN_SETUP(connected)
-{
 	sk_connected = CHECK(
 		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
-
 	sk_addr.nl_pid = S_PORT;
 	CHECK(connect(sk_connected, (struct sockaddr *)&sk_addr,
 		      sizeof(sk_addr)));

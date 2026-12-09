@@ -8,14 +8,10 @@
 static pid_t current;
 static pid_t child1, child2;
 
-FN_SETUP(setpgrp)
+FN_SETUP(setup)
 {
 	CHECK(setpgid(0, 0));
-}
-END_SETUP()
 
-FN_SETUP(spawn_child)
-{
 	current = CHECK(getpid());
 
 	if ((child1 = CHECK(fork())) == 0) {

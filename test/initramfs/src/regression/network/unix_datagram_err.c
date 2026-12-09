@@ -26,24 +26,14 @@ static int sk_connected;
 #define BOUND_ADDR UNIX_ADDR("//tmp/B0")
 #define BOUND_ADDRLEN (PATH_OFFSET + 9)
 
-FN_SETUP(unbound)
+FN_SETUP(setup)
 {
 	sk_unbound = CHECK(socket(PF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0));
-}
-END_SETUP()
 
-FN_SETUP(bound)
-{
 	sk_bound = CHECK(socket(PF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0));
-
 	CHECK(bind(sk_bound, (struct sockaddr *)&BOUND_ADDR, BOUND_ADDRLEN));
-}
-END_SETUP()
 
-FN_SETUP(connected)
-{
 	sk_connected = CHECK(socket(PF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0));
-
 	CHECK(connect(sk_connected, (struct sockaddr *)&BOUND_ADDR,
 		      BOUND_ADDRLEN));
 }
