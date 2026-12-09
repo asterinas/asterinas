@@ -4,5 +4,6 @@ SUBDIRS := \
 	capability \
 	lsm \
 	namespace \
+	securityfs \
 
 include ../common/Makefile
