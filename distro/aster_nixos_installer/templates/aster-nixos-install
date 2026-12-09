@@ -166,19 +166,25 @@ NIXPKGS_PATH="@aster-nixpkgs@"
 SYSTEM_CLOSURE=$(nix-build "${NIXPKGS_PATH}/nixos" -A system \
     --option extra-platforms "${NIX_SYSTEM}" \
     --argstr system "${NIX_SYSTEM}" \
+    -I "nixpkgs=${NIXPKGS_PATH}" \
     -I "nixos-config=${BUILD_DIR}/etc/nixos/configuration.nix" \
     "${COMMON_NIX_ARGS[@]}" \
     --no-out-link)
 
 export PATH=${PATH}:/run/current-system/sw/bin
 nixos-install --root ${BUILD_DIR} --no-root-passwd \
+    --channel "@aster-channel@" \
     --system "${SYSTEM_CLOSURE}" \
     "${COMMON_NIX_ARGS[@]}"
 
-# Retain only the current system generation. Reusing the disk image otherwise
-# preserves old system closures in its Nix store after every installation.
+# Retain only the current system and channel generations.
+# Reusing the disk image otherwise preserves old system closures
+# and `nixpkgs` source trees in its Nix store after each install.
 nix-env --store "${BUILD_DIR}" \
     -p "${BUILD_DIR}/nix/var/nix/profiles/system" \
+    --delete-generations old
+nix-env --store "${BUILD_DIR}" \
+    -p "${BUILD_DIR}/nix/var/nix/profiles/per-user/root/channels" \
     --delete-generations old
 nix-store --store "${BUILD_DIR}" --gc
 echo "Congratulations! Asterinas NixOS has been installed successfully!"
