@@ -309,57 +309,61 @@ cpu_context_impl_getter_setter!(
 );
 
 /// The FPU context of a user task.
+///
+/// The context is laid out as the floating-point area of the Linux signal frame,
+/// i.e., `union __riscv_fp_state` followed by an END extension header. So
+/// [`Self::as_bytes`] can be copied directly into a signal frame.
 #[derive(Clone, Debug)]
 pub struct FpuContext {
-    inner: FpuContextInner,
+    area: Box<FpArea>,
+    kind: FpKind,
 }
 
-#[derive(Clone, Debug)]
-enum FpuContextInner {
-    /// FPU context for F extension (32-bit floating point).
-    F(Box<FFpuContext>),
-    /// FPU context for D extension (64-bit floating point).
-    D(Box<DFpuContext>),
-    /// FPU context for Q extension (128-bit floating point).
-    Q(Box<QFpuContext>),
-    /// No FPU context (no FPU extensions enabled).
+/// The floating-point extension whose registers are saved in an [`FpuContext`].
+#[derive(Clone, Copy, Debug)]
+enum FpKind {
+    /// F extension (32-bit floating point).
+    F,
+    /// D extension (64-bit floating point).
+    D,
+    /// Q extension (128-bit floating point).
+    Q,
+    /// No floating-point extension.
     None,
 }
 
 impl FpuContext {
-    /// The maximum size of an FPU context in bytes.
-    ///
-    /// [`Self::as_bytes`] and [`Self::as_bytes_mut`] are guaranteed to return
-    /// a slice of a length that is equal to or less than this value.
-    pub const MAX_SIZE: usize = size_of::<QFpuContext>();
-
     /// Creates a new FPU context.
     pub fn new() -> Self {
-        let inner = if has_extensions(IsaExtensions::Q) {
-            FpuContextInner::Q(Box::default())
+        let kind = if has_extensions(IsaExtensions::Q) {
+            FpKind::Q
         } else if has_extensions(IsaExtensions::D) {
-            FpuContextInner::D(Box::default())
+            FpKind::D
         } else if has_extensions(IsaExtensions::F) {
-            FpuContextInner::F(Box::default())
+            FpKind::F
         } else {
-            FpuContextInner::None
+            FpKind::None
         };
-        Self { inner }
+        Self {
+            area: Box::new(FpArea::new()),
+            kind,
+        }
     }
 
     /// Saves CPU's current FPU context to this instance.
     pub fn save(&mut self) {
         let _irq_guard = crate::irq::disable_local();
 
+        let area = self.area.as_mut();
         // SAFETY:
         // 1. Local IRQs are disabled while `_irq_guard` is alive.
         // 2. The FPU extension is available, as was checked when constructing `self`.
         unsafe {
-            match &mut self.inner {
-                FpuContextInner::F(ctx) => save_fpu_context_f(ctx.as_mut()),
-                FpuContextInner::D(ctx) => save_fpu_context_d(ctx.as_mut()),
-                FpuContextInner::Q(ctx) => save_fpu_context_q(ctx.as_mut()),
-                FpuContextInner::None => {}
+            match self.kind {
+                FpKind::F => save_fpu_context_f(area),
+                FpKind::D => save_fpu_context_d(area),
+                FpKind::Q => save_fpu_context_q(area),
+                FpKind::None => {}
             }
         }
     }
@@ -368,37 +372,28 @@ impl FpuContext {
     pub fn load(&self) {
         let _irq_guard = crate::irq::disable_local();
 
+        let area = self.area.as_ref();
         // SAFETY:
         // 1. Local IRQs are disabled while `_irq_guard` is alive.
         // 2. The FPU extension is available, as was checked when constructing `self`.
         unsafe {
-            match &self.inner {
-                FpuContextInner::F(ctx) => load_fpu_context_f(ctx.as_ref()),
-                FpuContextInner::D(ctx) => load_fpu_context_d(ctx.as_ref()),
-                FpuContextInner::Q(ctx) => load_fpu_context_q(ctx.as_ref()),
-                FpuContextInner::None => {}
+            match self.kind {
+                FpKind::F => load_fpu_context_f(area),
+                FpKind::D => load_fpu_context_d(area),
+                FpKind::Q => load_fpu_context_q(area),
+                FpKind::None => {}
             }
         }
     }
 
     /// Returns the FPU context as a byte slice.
     pub fn as_bytes(&self) -> &[u8] {
-        match &self.inner {
-            FpuContextInner::F(ctx) => ctx.as_bytes(),
-            FpuContextInner::D(ctx) => ctx.as_bytes(),
-            FpuContextInner::Q(ctx) => ctx.as_bytes(),
-            FpuContextInner::None => &[],
-        }
+        self.area.as_bytes()
     }
 
     /// Returns the FPU context as a mutable byte slice.
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        match &mut self.inner {
-            FpuContextInner::F(ctx) => ctx.as_mut_bytes(),
-            FpuContextInner::D(ctx) => ctx.as_mut_bytes(),
-            FpuContextInner::Q(ctx) => ctx.as_mut_bytes(),
-            FpuContextInner::None => &mut [],
-        }
+        self.area.as_mut_bytes()
     }
 }
 
@@ -408,46 +403,55 @@ impl Default for FpuContext {
     }
 }
 
-/// FPU context for F extension (32-bit floating point).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Pod)]
-struct FFpuContext {
-    f: [u32; 32],
-    fcsr: u32,
-}
+// TODO: The layouts below are for Linux compatibility and are Linux-specific.
+// They should be defined outside of OSTD.
 
-/// FPU context for D extension (64-bit floating point).
-#[padding_struct]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Pod)]
-struct DFpuContext {
-    f: [u64; 32],
-    fcsr: u32,
-}
-
-/// FPU context for Q extension (128-bit floating point).
-#[padding_struct]
-#[repr(C)]
+/// The floating-point area of the Linux signal frame.
+///
+/// The register state at the beginning of the area is laid out as
+/// `__riscv_f_ext_state`, `__riscv_d_ext_state`, or `__riscv_q_ext_state`,
+/// depending on the floating-point extension.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L84-L98>.
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Pod)]
-struct QFpuContext {
-    f: [u64; 64],
-    fcsr: u32,
+struct FpArea {
+    regs: [u8; 516],
+    /// Reserved for expansion. It must be zero.
+    reserved: u32,
+    /// The first extension header, which is always the END header for now.
+    hdr: CtxHdr,
 }
 
-// FIXME: Currently Rust generates array impls for every size up to 32 manually
-// and there is ongoing work on refactoring with const generics. We can just
-// derive the `Default` implementation once that is done.
-//
-// See <https://github.com/rust-lang/rust/issues/61415>.
-impl Default for QFpuContext {
-    fn default() -> Self {
+const _: () = assert!(size_of::<FpArea>() == 528);
+const _: () = assert!(core::mem::offset_of!(FpArea, reserved) == 516);
+const _: () = assert!(core::mem::offset_of!(FpArea, hdr) == 520);
+
+impl FpArea {
+    const fn new() -> Self {
         Self {
-            f: [0; 64],
-            __pad1: [0; _],
-            fcsr: 0,
-            __pad2: [0; _],
+            regs: [0; _],
+            reserved: 0,
+            hdr: CtxHdr::END,
         }
     }
+}
+
+/// A signal-frame extension header.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L79-L82>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+struct CtxHdr {
+    magic: u32,
+    size: u32,
+}
+
+impl CtxHdr {
+    /// The header that ends the extension list.
+    ///
+    /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L13-L16>.
+    const END: Self = Self { magic: 0, size: 0 };
 }
 
 global_asm!(include_str!("fpu.S"), SSTATUS_FS_MASK = const SSTATUS_FS_MASK);
@@ -464,40 +468,67 @@ unsafe extern "C" {
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support F extension.
-    unsafe fn save_fpu_context_f(ctx: &mut FFpuContext);
+    unsafe fn save_fpu_context_f(area: &mut FpArea);
 
     /// Restores the single-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support F extension.
-    unsafe fn load_fpu_context_f(ctx: &FFpuContext);
+    unsafe fn load_fpu_context_f(area: &FpArea);
 
     /// Saves the current double-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support D extension.
-    unsafe fn save_fpu_context_d(ctx: &mut DFpuContext);
+    unsafe fn save_fpu_context_d(area: &mut FpArea);
 
     /// Restores the double-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support D extension.
-    unsafe fn load_fpu_context_d(ctx: &DFpuContext);
+    unsafe fn load_fpu_context_d(area: &FpArea);
 
     /// Saves the current quad-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support Q extension.
-    unsafe fn save_fpu_context_q(ctx: &mut QFpuContext);
+    unsafe fn save_fpu_context_q(area: &mut FpArea);
 
     /// Restores the quad-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support Q extension.
-    unsafe fn load_fpu_context_q(ctx: &QFpuContext);
+    unsafe fn load_fpu_context_q(area: &FpArea);
+}
+
+#[cfg(ktest)]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    #[ktest]
+    fn fpu_context_has_linux_fp_area_layout() {
+        let context = FpuContext::new();
+        let bytes = context.as_bytes();
+
+        assert_eq!(bytes.len(), 528);
+        // `reserved` is zero.
+        assert_eq!(&bytes[516..520], &[0; 4]);
+        // The END header follows.
+        assert_eq!(&bytes[520..528], &[0; 8]);
+    }
+
+    #[ktest]
+    fn fpu_context_save_keeps_trailer() {
+        let mut context = FpuContext::new();
+        context.save();
+        let bytes = context.as_bytes();
+
+        assert_eq!(&bytes[516..528], &[0; 12]);
+    }
 }

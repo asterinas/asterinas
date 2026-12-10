@@ -393,14 +393,12 @@ pub(crate) fn handle_user_signal(
             ucontext.uc_flags = UC_FP_XSTATE;
         }
         target_arch = "riscv64" => {
-            // Reference:
-            // <https://elixir.bootlin.com/linux/v6.17.5/source/arch/riscv/include/uapi/asm/ptrace.h#L94-L98>,
-            // <https://elixir.bootlin.com/linux/v6.17.5/source/arch/riscv/include/uapi/asm/ptrace.h#L69-L77>.
-            const FP_STATE_SIZE: usize = FpuContext::MAX_SIZE + 3 * size_of::<u32>();
-
+            // The FPU context is already laid out as the floating-point area of
+            // the signal frame.
+            // Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L30-L36>.
             let ucontext_addr = alloc_aligned_in_user_stack(
                 stack_pointer,
-                size_of::<ucontext_t>() + FP_STATE_SIZE,
+                size_of::<ucontext_t>() + fpu_context_bytes.len(),
                 align_of::<ucontext_t>(),
             );
             let fpu_context_addr = (ucontext_addr as usize) + size_of::<ucontext_t>();
