@@ -192,6 +192,29 @@ FN_TEST(socket_type)
 }
 END_TEST()
 
+FN_TEST(socket_protocol)
+{
+	int protocol = -1;
+	socklen_t protocol_len = sizeof(protocol);
+
+	TEST_ERRNO(setsockopt(sk_unbound, SOL_SOCKET, SO_PROTOCOL, &protocol,
+			      protocol_len),
+		   ENOPROTOOPT);
+
+	TEST_RES(getsockopt(sk_unbound, SOL_SOCKET, SO_PROTOCOL, &protocol,
+			    &protocol_len),
+		 protocol == 0 && protocol_len == sizeof(protocol));
+
+	int sk_dgram =
+		TEST_SUCC(socket(PF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0));
+	protocol = -1;
+	TEST_RES(getsockopt(sk_dgram, SOL_SOCKET, SO_PROTOCOL, &protocol,
+			    &protocol_len),
+		 protocol == 0 && protocol_len == sizeof(protocol));
+	TEST_SUCC(close(sk_dgram));
+}
+END_TEST()
+
 FN_TEST(pass_cred)
 {
 	int val = 0;

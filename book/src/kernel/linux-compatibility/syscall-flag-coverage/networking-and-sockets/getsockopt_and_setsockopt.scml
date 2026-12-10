@@ -17,7 +17,7 @@ netlink_options = NETLINK_ADD_MEMBERSHIP | NETLINK_DROP_MEMBERSHIP |
 // Get options at socket level
 getsockopt(
     sockfd, level = SOL_SOCKET,
-    optname = <socket_options>,
+    optname = <socket_options> | SO_PROTOCOL,
     optval, optlen
 );
 

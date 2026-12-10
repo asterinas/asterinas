@@ -17,6 +17,7 @@ pub(crate) trait SocketOption: Any + Send + Sync + Debug {
 impl_socket_options!(
     pub(crate) struct ReuseAddr(bool);
     pub(crate) struct SocketType(SockType);
+    pub(crate) struct SocketProtocol(i32);
     pub(crate) struct Error(Option<crate::error::Error>);
     pub(crate) struct Broadcast(bool);
     pub(crate) struct SendBuf(u32);

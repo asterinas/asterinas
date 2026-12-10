@@ -316,6 +316,10 @@ impl GetSocketLevelOption for (&Inner<UnboundDatagram, BoundDatagram>, &SocketTi
         SockType::SOCK_DGRAM
     }
 
+    fn socket_protocol(&self) -> i32 {
+        crate::util::net::Protocol::IPPROTO_UDP as i32
+    }
+
     fn is_listening(&self) -> bool {
         false
     }
