@@ -2,7 +2,7 @@
 
 #![short_vis_path::add(route)]
 
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use zerocopy::Immutable;
 
@@ -44,15 +44,12 @@ pub(in route) enum AddrAttrClass {
 #[derive(Clone, Copy, Debug, Immutable, IntoBytes)]
 pub(crate) enum AddrProtocol {
     /// An unspecified address source.
-    #[expect(dead_code)]
     Unspecified = 0,
     /// A loopback address configured by the kernel.
     KernelLoopback = 1,
     /// An address configured by the kernel from a Router Advertisement.
-    #[expect(dead_code)]
     KernelRouterAdvertisement = 2,
     /// A link-local address configured by the kernel.
-    #[expect(dead_code)]
     KernelLinkLocal = 3,
 }
 
@@ -100,34 +97,112 @@ impl Attribute for AddrAttr {
         Self: Sized,
     {
         let payload_len = header.payload_len();
-        reader.skip_some(payload_len);
-
-        // We currently support only GETADDR dump requests.
-        // Attributes are ignored unless strict checking is enabled,
-        // but we still need to inspect them to reject malformed or unsupported attributes
-        // when strict checking is enabled.
-        // TODO: Parse and validate the remaining attributes.
 
         let Ok(class) = AddrAttrClass::try_from(header.type_()) else {
             // Unknown attributes should be ignored.
             // Reference: <https://docs.kernel.org/userspace-api/netlink/intro.html#unknown-attributes>.
+            reader.skip_some(payload_len);
             return Ok(ContinueAttrRead::SkippedUnsupported);
         };
 
         match (class, payload_len) {
+            (AddrAttrClass::ADDRESS | AddrAttrClass::LOCAL, 4) => {
+                let mut bytes = [0u8; 4];
+                let mut writer = VmWriter::from(&mut bytes[..]);
+                reader.read(&mut writer)?;
+                let addr = IpAddr::V4(Ipv4Addr::from(bytes));
+                Ok(ContinueAttrRead::Parsed(
+                    if class == AddrAttrClass::ADDRESS {
+                        AddrAttr::Address(addr)
+                    } else {
+                        AddrAttr::Local(addr)
+                    },
+                ))
+            }
+            (AddrAttrClass::ADDRESS | AddrAttrClass::LOCAL, 16) => {
+                let mut bytes = [0u8; 16];
+                let mut writer = VmWriter::from(&mut bytes[..]);
+                reader.read(&mut writer)?;
+                let addr = IpAddr::V6(Ipv6Addr::from(bytes));
+                Ok(ContinueAttrRead::Parsed(
+                    if class == AddrAttrClass::ADDRESS {
+                        AddrAttr::Address(addr)
+                    } else {
+                        AddrAttr::Local(addr)
+                    },
+                ))
+            }
+            (AddrAttrClass::BROADCAST, 4) => {
+                let mut bytes = [0u8; 4];
+                let mut writer = VmWriter::from(&mut bytes[..]);
+                reader.read(&mut writer)?;
+                Ok(ContinueAttrRead::Parsed(AddrAttr::Broadcast(
+                    Ipv4Addr::from(bytes),
+                )))
+            }
+            (AddrAttrClass::LABEL, 1..=32) => {
+                let mut bytes = Vec::new();
+                bytes.resize(payload_len, 0);
+                let mut writer = VmWriter::from(&mut bytes[..]);
+                reader.read(&mut writer)?;
+                if !bytes.contains(&0) {
+                    return Ok(ContinueAttrRead::SkippedInvalid(errno!(
+                        ERANGE,
+                        "the address attribute is invalid",
+                    )));
+                }
+                while bytes.last() == Some(&0) {
+                    bytes.pop();
+                }
+                match CString::new(bytes) {
+                    Ok(name) => Ok(ContinueAttrRead::Parsed(AddrAttr::Label(name))),
+                    Err(_) => Ok(ContinueAttrRead::SkippedInvalid(errno!(
+                        ERANGE,
+                        "the address attribute is invalid",
+                    ))),
+                }
+            }
+            (AddrAttrClass::PROTO, 1) => {
+                let value = reader.read_val_opt::<u8>()?.unwrap();
+                let protocol = match value {
+                    0 => AddrProtocol::Unspecified,
+                    1 => AddrProtocol::KernelLoopback,
+                    2 => AddrProtocol::KernelRouterAdvertisement,
+                    3 => AddrProtocol::KernelLinkLocal,
+                    _ => return Ok(ContinueAttrRead::SkippedUnsupported),
+                };
+                Ok(ContinueAttrRead::Parsed(AddrAttr::Protocol(protocol)))
+            }
+            (
+                AddrAttrClass::ADDRESS
+                | AddrAttrClass::LOCAL
+                | AddrAttrClass::BROADCAST
+                | AddrAttrClass::LABEL,
+                _,
+            ) => {
+                warn!("address attribute {:?} contains invalid payload", class);
+                reader.skip_some(payload_len);
+                Ok(ContinueAttrRead::SkippedInvalid(errno!(
+                    ERANGE,
+                    "the address attribute is invalid",
+                )))
+            }
             (AddrAttrClass::TARGET_NETNSID, 4) => {
+                reader.skip_some(payload_len);
                 // TODO: Parse the network namespace ID once we support network namespaces.
                 Ok(ContinueAttrRead::SkippedUnsupported)
             }
             (AddrAttrClass::TARGET_NETNSID, _) => {
-                warn!("address attribute `{:?}` contains invalid payload", class);
+                warn!("address attribute {:?} contains invalid payload", class);
+                reader.skip_some(payload_len);
                 Ok(ContinueAttrRead::SkippedInvalid(errno!(
                     ERANGE,
                     "the address attribute is invalid",
                 )))
             }
             _ => {
-                warn!("address attribute `{:?}` is not supported", class);
+                warn!("address attribute {:?} is not supported", class);
+                reader.skip_some(payload_len);
                 Ok(ContinueAttrRead::SkippedUnsupported)
             }
         }
