@@ -34,7 +34,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Metadata {
+pub struct Metadata {
     /// The inode number, which uniquely identifies the file within the filesystem.
     ///
     /// Corresponds to `st_ino`.
@@ -139,7 +139,7 @@ pub(crate) struct Metadata {
 /// whose target is a pathname string, so creating one does not link the target
 /// inode directly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HardLinkability {
+pub enum HardLinkability {
     /// Allows creating hard links to the inode.
     Linkable,
     /// Prevents creating hard links to the inode.
@@ -254,7 +254,7 @@ impl Metadata {
     }
 }
 
-pub(crate) enum MknodType {
+pub enum MknodType {
     NamedPipe,
     CharDevice(u64),
     BlockDevice(u64),
@@ -309,7 +309,7 @@ bitflags! {
     /// The revalidation callbacks run on every matching cache hit, so
     /// filesystems should keep them cheap.
     #[derive(Clone, Copy, Debug)]
-    pub(crate) struct RevalidationPolicy: u8 {
+    pub struct RevalidationPolicy: u8 {
         /// Revalidate positive cache entries (cached child inodes).
         ///
         /// Set this when the directory may spontaneously
@@ -367,7 +367,7 @@ pub trait FileOps {
 /// When a method accepts `self_dentry`, it should be the [`Dentry`] corresponding to this inode;
 /// it provides additional VFS context, such as the parent of the dentry from which the operation
 /// originated, which can be useful to some filesystem implementations such as overlayfs.
-pub(crate) trait Inode: Any + FileOps + Send + Sync {
+pub trait Inode: Any + FileOps + Send + Sync {
     /// Returns the current size of the inode.
     fn size(&self) -> usize;
 
@@ -748,7 +748,7 @@ impl Debug for dyn Inode {
 /// FS types (e.g., [`Inode`]) independent of the kernel types. This allows the file system
 /// implementation to exist outside the kernel.
 #[derive(Debug)]
-pub(crate) struct Extension {
+pub struct Extension {
     group1: Once<ThinBox<dyn Any + Send + Sync>>,
     group2: Once<ThinBox<dyn Any + Send + Sync>>,
     group3: Once<ThinBox<dyn Any + Send + Sync>>,
@@ -782,7 +782,7 @@ impl Extension {
 
 /// A symbolic link.
 #[derive(Clone, Debug)]
-pub(crate) enum SymbolicLink {
+pub enum SymbolicLink {
     /// A plain text.
     ///
     /// This is the most common type of symbolic link.
@@ -800,7 +800,7 @@ pub(crate) enum SymbolicLink {
 /// Each mode determines whether the target disk space within a file
 /// will be allocated, deallocated, or zeroed, among other operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FallocMode {
+pub enum FallocMode {
     /// Allocates disk space within the range specified.
     Allocate,
     /// Like `Allocate`, but does not change the file size.
@@ -821,7 +821,7 @@ pub(crate) enum FallocMode {
 
 /// The behavior of rename operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RenameMode {
+pub enum RenameMode {
     /// Replaces the destination if it already exists.
     Replace,
     /// Fails with `EEXIST` if the destination already exists.

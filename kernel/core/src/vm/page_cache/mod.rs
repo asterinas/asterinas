@@ -125,9 +125,10 @@ mod cache_page;
 mod tests;
 mod vmo;
 
-pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
-pub use vmo::Vmo;
-pub(crate) use vmo::{VmoCommitError, VmoFlags, VmoMapMode, VmoOptions};
+pub use cache_page::{CachePage, CachePageMeta};
+pub(crate) use cache_page::{CachePageExt, LockedCachePage};
+pub(crate) use vmo::VmoFlags;
+pub use vmo::{Vmo, VmoCommitError, VmoMapMode, VmoOptions};
 
 /// The page cache for a file-like object.
 ///

@@ -16,7 +16,7 @@ use crate::{
 
 /// A signal dequeued from either the thread or the process queue,
 /// carrying its origin so it can be correctly re-enqueued later.
-pub(crate) enum DequeuedSignal {
+pub enum DequeuedSignal {
     FromProcess(Box<dyn Signal>),
     FromThread(Box<dyn Signal>),
 }
@@ -50,7 +50,7 @@ impl DequeuedSignal {
 }
 
 /// Trait for handling pending signals.
-pub(crate) trait HandlePendingSignal {
+pub trait HandlePendingSignal {
     /// Returns the thread's pending signal set.
     ///
     /// This includes signals that are currently blocked or ignored.

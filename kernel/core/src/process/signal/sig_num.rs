@@ -8,7 +8,7 @@ use super::constants::*;
 use crate::prelude::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SigNum {
+pub struct SigNum {
     sig_num: u8,
 }
 

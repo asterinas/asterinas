@@ -19,7 +19,7 @@ use crate::{
 ///
 /// This type is intended to collect state that belongs to the file description rather than to a
 /// specific file descriptor.
-pub(crate) struct FileCommon {
+pub struct FileCommon {
     path: Path,
     access_mode: AccessMode,
     status_flags: AtomicStatusFlags,
@@ -28,7 +28,7 @@ pub(crate) struct FileCommon {
 
 impl FileCommon {
     /// Creates common state for a file description.
-    pub(crate) fn new(path: Path, access_mode: AccessMode, status_flags: StatusFlags) -> Self {
+    pub fn new(path: Path, access_mode: AccessMode, status_flags: StatusFlags) -> Self {
         Self {
             path,
             access_mode,
