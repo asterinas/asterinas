@@ -14,6 +14,10 @@ use crate::{
 
 /// A slot that will become or has been turned from a heap allocation.
 ///
+/// The slot size can be obtained from [`Self::size`].
+/// The address of a slot from a [`Slab`] is guaranteed to be aligned to its size.
+/// The address of a slot from a [`Segment`] is guaranteed to be aligned to [`PAGE_SIZE`].
+///
 /// Heap slots can come from [`Slab`] or directly from a typed [`Segment`].
 ///
 /// Heap slots can be used to fulfill heap allocations requested by the allocator.
