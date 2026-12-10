@@ -408,7 +408,7 @@ impl<R: TRights> Credentials<R> {
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(in crate::process) fn apply_exec_cred(&self, exec_cred: ExecCred) -> Result<()> {
-        self.0.apply_exec_cred(exec_cred)
+    pub(in crate::process) fn apply_exec_cred(&self, exec_cred: ExecCred) {
+        self.0.apply_exec_cred(exec_cred);
     }
 }

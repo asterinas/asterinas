@@ -209,7 +209,7 @@ fn do_execve_no_return(
     // This prevents race conditions when checking access permissions while opening
     // `/proc/[pid]/mem` or `/proc/[pid]/maps`.
     let (vmar_guard, old_vmar) = activate_vmar(ctx, new_vmar);
-    apply_exec_cred(process, &ctx.credentials_mut(), exec_cred)?;
+    apply_exec_cred(process, &ctx.credentials_mut(), exec_cred);
     drop(vmar_guard);
     drop(old_vmar);
 
@@ -344,17 +344,11 @@ fn set_cpu_context(
 }
 
 /// Applies prepared credentials.
-fn apply_exec_cred(
-    process: &Process,
-    credentials: &Credentials<ReadWriteOp>,
-    exec_cred: ExecCred,
-) -> Result<()> {
+fn apply_exec_cred(process: &Process, credentials: &Credentials<ReadWriteOp>, exec_cred: ExecCred) {
     if exec_cred.honors_setid() {
         process.clear_parent_death_signal();
     }
-    credentials.apply_exec_cred(exec_cred)?;
-
-    Ok(())
+    credentials.apply_exec_cred(exec_cred);
 }
 
 fn reset_vfork_child(process: &Process) {
