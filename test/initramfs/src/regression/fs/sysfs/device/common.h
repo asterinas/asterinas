@@ -4,6 +4,7 @@
 #define DEVICE_MODEL_TEST_COMMON_H
 
 #include <errno.h>
+#include <glob.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +30,7 @@ struct device_node {
 };
 
 struct device_spec {
-	/* Canonical absolute path to the device directory under `/sys/devices`. */
+	/* Absolute path under `/sys/devices`. Glob patterns must match exactly one device. */
 	const char *path;
 	/*
 	 * Canonical `subsystem` link target under `/sys/bus` or `/sys/class`.
@@ -42,7 +43,8 @@ struct device_spec {
 	 */
 	const char *driver;
 	/*
-	 * Canonical target of a class device's `device` link to its parent.
+	 * Expected parent path for a class device's `device` link.
+	 * Glob patterns must match exactly one parent.
 	 * `NULL` requires the link to be absent. Only checked for class devices.
 	 */
 	const char *device_link;
@@ -172,6 +174,30 @@ static inline int check_device_link(const struct device_spec *spec)
 	return check_link(path, spec->device_link);
 }
 
+/* Only whole disks have a top-level link under `/sys/block`. */
+static inline int check_block_link(const struct device_spec *spec)
+{
+	if (!spec->subsystem ||
+	    strcmp(spec->subsystem, "/sys/class/block") != 0)
+		return 0;
+
+	char path[PATH_MAX], partition[PATH_MAX];
+	struct stat st;
+
+	snprintf(path, sizeof(path), "/sys/block/%s",
+		 strrchr(spec->path, '/') + 1);
+	snprintf(partition, sizeof(partition), "%s/partition", spec->path);
+
+	/* Only partitions expose the `partition` attribute. */
+	if (lstat(partition, &st) == 0)
+		return check_absent(path);
+	if (errno != ENOENT)
+		return device_error(partition, "lstat failed: %s",
+				    strerror(errno));
+
+	return check_link(path, spec->path);
+}
+
 /*
  * Checks the type and permissions of `spec->node->path`,
  * and that its device number matches `<spec->path>/dev`.
@@ -230,6 +256,27 @@ static inline int check_node(const struct device_spec *spec)
 	return 0;
 }
 
+/* Resolves a path pattern to exactly one device. */
+static inline int resolve_device_path(const char *pattern, char path[PATH_MAX])
+{
+	glob_t paths = { 0 };
+	int found = glob(pattern, 0, NULL, &paths);
+	if (found || paths.gl_pathc != 1) {
+		globfree(&paths);
+		return device_error(pattern,
+				    "expected exactly one matching device");
+	}
+
+	size_t len = strlen(paths.gl_pathv[0]);
+	if (len >= PATH_MAX) {
+		globfree(&paths);
+		return device_error(pattern, "device path is too long");
+	}
+	memcpy(path, paths.gl_pathv[0], len + 1);
+	globfree(&paths);
+	return 0;
+}
+
 /*
  * Checks a device's canonical path, membership links, attributes, and node.
  * Returns `-1` with a diagnostic and sets `errno` on failure for `TEST_SUCC()`.
@@ -238,6 +285,20 @@ static inline int check_device(const struct device_spec *spec)
 {
 	char path[PATH_MAX], resolved[PATH_MAX];
 	struct stat st;
+
+	/* Resolve the pattern so all checks use the unique matching device path. */
+	char device_path[PATH_MAX];
+	if (resolve_device_path(spec->path, device_path) < 0)
+		return -1;
+	struct device_spec matched = *spec;
+	matched.path = device_path;
+	char parent_path[PATH_MAX];
+	if (spec->device_link) {
+		if (resolve_device_path(spec->device_link, parent_path) < 0)
+			return -1;
+		matched.device_link = parent_path;
+	}
+	spec = &matched;
 
 	/* Require an existing directory at its canonical path under `/sys/devices`. */
 	if (strncmp(spec->path, "/sys/devices/", strlen("/sys/devices/")))
@@ -261,6 +322,10 @@ static inline int check_device(const struct device_spec *spec)
 
 	/* Check the class device's parent link, or its absence. */
 	if (check_device_link(spec) < 0)
+		return -1;
+
+	/* Check that only whole disks appear under `/sys/block`. */
+	if (check_block_link(spec) < 0)
 		return -1;
 
 	/*
