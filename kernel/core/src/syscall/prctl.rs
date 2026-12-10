@@ -10,6 +10,7 @@ use crate::{
         posix_thread::{ContextPthreadAdminApi, ThreadName},
         signal::sig_num::SigNum,
     },
+    security::lsm::hooks as lsm_hooks,
 };
 
 pub(super) fn sys_prctl(
@@ -79,8 +80,12 @@ pub(super) fn sys_prctl(
             return Ok(SyscallReturn::Return(is_in_bounding_set as _));
         }
         PrctlCmd::PR_CAPBSET_DROP(capability) => {
-            let credentials = ctx.credentials_mut();
-            credentials.drop_bounding_capability(capability)?;
+            lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+                ctx.thread_local.borrow_user_ns().as_ref(),
+                ctx.posix_thread,
+                CapSet::SETPCAP,
+            ))?;
+            ctx.credentials_mut().drop_bounding_capability(capability);
         }
         PrctlCmd::PR_GET_SECUREBITS => {
             let credentials = ctx.posix_thread.credentials();
@@ -88,8 +93,12 @@ pub(super) fn sys_prctl(
             return Ok(SyscallReturn::Return(securebits.bits() as _));
         }
         PrctlCmd::PR_SET_SECUREBITS(securebits) => {
-            let credentials = ctx.credentials_mut();
-            credentials.set_securebits(securebits)?;
+            lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+                ctx.thread_local.borrow_user_ns().as_ref(),
+                ctx.posix_thread,
+                CapSet::SETPCAP,
+            ))?;
+            ctx.credentials_mut().set_securebits(securebits)?;
         }
         PrctlCmd::PR_SET_TIMERSLACK(slack_ns) => {
             // Negative values are invalid.
