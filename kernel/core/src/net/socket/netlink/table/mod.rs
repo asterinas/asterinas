@@ -39,6 +39,9 @@ impl NetlinkSocketTable {
 pub(crate) trait SupportedNetlinkProtocol {
     type Message: 'static + Send;
 
+    /// The netlink protocol number, as reported by `SO_PROTOCOL`.
+    const PROTOCOL_ID: NetlinkProtocolId;
+
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>>;
 
     fn bind(
@@ -71,6 +74,8 @@ pub(crate) enum NetlinkRouteProtocol {}
 impl SupportedNetlinkProtocol for NetlinkRouteProtocol {
     type Message = RtnlMessage;
 
+    const PROTOCOL_ID: NetlinkProtocolId = StandardNetlinkProtocol::ROUTE as NetlinkProtocolId;
+
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>> {
         &NETLINK_SOCKET_TABLE.get().unwrap().route
     }
@@ -80,6 +85,9 @@ pub(crate) enum NetlinkUeventProtocol {}
 
 impl SupportedNetlinkProtocol for NetlinkUeventProtocol {
     type Message = UeventMessage;
+
+    const PROTOCOL_ID: NetlinkProtocolId =
+        StandardNetlinkProtocol::KOBJECT_UEVENT as NetlinkProtocolId;
 
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>> {
         &NETLINK_SOCKET_TABLE.get().unwrap().uevent

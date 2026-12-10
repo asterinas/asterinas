@@ -343,6 +343,10 @@ impl GetSocketLevelOption for (&MessageReceiver, &SocketTimeouts) {
         SockType::SOCK_DGRAM
     }
 
+    fn socket_protocol(&self) -> i32 {
+        0
+    }
+
     fn is_listening(&self) -> bool {
         false
     }
