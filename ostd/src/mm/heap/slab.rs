@@ -17,8 +17,7 @@ use crate::mm::{
 /// slab. The slab is densely divided into slots of this size.
 ///
 /// The `SLOT_SIZE` is the size of the slots in bytes. The size of the slots
-/// cannot be smaller than the size of [`usize`]. It must be smaller than or
-/// equal to [`PAGE_SIZE`].
+/// cannot be smaller than the size of [`usize`]. It must divide [`PAGE_SIZE`].
 ///
 /// A slab should have the size of one basic page. This restriction may be
 /// lifted in the future.
@@ -91,7 +90,7 @@ impl<const SLOT_SIZE: usize> Slab<SLOT_SIZE> {
         const { assert!(SLOT_SIZE >= size_of::<usize>()) };
         // To ensure `nr_allocated` can be stored in a `u16`.
         const { assert!(PAGE_SIZE / SLOT_SIZE <= u16::MAX as usize) };
-        // To prevent the last slot exceeding the boundary.
+        // Ensure that the address of every slot is naturally aligned to `SLOT_SIZE`.
         const { assert!(PAGE_SIZE.is_multiple_of(SLOT_SIZE)) };
 
         let mut slab: Slab<SLOT_SIZE> = FrameAllocOptions::new()
@@ -107,7 +106,7 @@ impl<const SLOT_SIZE: usize> Slab<SLOT_SIZE> {
         let head_vaddr = paddr_to_vaddr(head_paddr);
 
         // Push each slot to the free list.
-        for slot_offset in (0..PAGE_SIZE).step_by(SLOT_SIZE) {
+        for slot_offset in (0..=PAGE_SIZE - SLOT_SIZE).step_by(SLOT_SIZE) {
             // SAFETY: The slot is within the slab so it can't be NULL.
             let slot_ptr = unsafe { NonNull::new_unchecked((head_vaddr + slot_offset) as *mut u8) };
             // SAFETY: The slot is newly allocated in the slab.
