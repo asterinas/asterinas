@@ -18,6 +18,7 @@ set -e
 ./pty/pty_blocking
 ./pty/pty_packet_mode
 ./pty/signal_char
+./pty/tcflush
 ./pty/termios2
 
 ./vt/vt_font
