@@ -30,7 +30,7 @@ bitflags! {
         /// If set, the kernel preserves permitted capabilities across UID changes,
         /// specifically when all UIDs transition from root (0) to non-root values.
         const KEEP_CAPS                   = 1 << 4;
-        /// Make `KEEP_CAPS` bit immutable (irreversible).
+        /// Locks explicit changes to `KEEP_CAPS`; `execve()` still clears `KEEP_CAPS`.
         const KEEP_CAPS_LOCKED            = 1 << 5;
 
         /// If set, the kernel will not permit raising ambient capabilities via the
@@ -113,6 +113,14 @@ impl AtomicSecureBits {
     /// Loads the current `SecureBits` atomically.
     pub(super) fn load(&self, ordering: Ordering) -> SecureBits {
         self.inner.load(ordering)
+    }
+
+    /// Clears only `KEEP_CAPS` on `execve()`, even when `KEEP_CAPS_LOCKED` is set.
+    pub(super) fn clear_keep_caps_on_exec(&self) {
+        self.inner
+            .update(Ordering::Relaxed, Ordering::Relaxed, |bits| {
+                bits - SecureBits::KEEP_CAPS
+            });
     }
 
     /// Attempts to store `SecureBits` atomically.

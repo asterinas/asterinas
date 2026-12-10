@@ -696,7 +696,7 @@ impl Credentials_ {
     }
 
     /// Applies previously computed credentials for `execve()`.
-    pub(super) fn apply_exec_cred(&self, exec_cred: ExecCred) -> Result<()> {
+    pub(super) fn apply_exec_cred(&self, exec_cred: ExecCred) {
         self.set_resuid_unchecked(None, Some(exec_cred.new_euid), Some(exec_cred.new_euid));
         self.set_resgid_unchecked(None, Some(exec_cred.new_egid), Some(exec_cred.new_egid));
 
@@ -704,9 +704,7 @@ impl Credentials_ {
         self.set_effective_capset(exec_cred.effective);
         self.ambient_capset
             .store(exec_cred.ambient, Ordering::Relaxed);
-        self.set_keep_capabilities(false)?;
-
-        Ok(())
+        self.securebits.clear_keep_caps_on_exec();
     }
 
     fn calculate_capsets_for_exec(
