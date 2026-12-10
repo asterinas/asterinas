@@ -22,7 +22,8 @@ use ostd::{
 use spin::Once;
 
 use crate::{
-    controller::{I8042_CONTROLLER, I8042Controller, I8042ControllerError},
+    controller::{I8042Controller, I8042ControllerError},
+    platform,
     ps2::{Command, CommandCtx},
 };
 
@@ -243,7 +244,7 @@ struct ScancodeInfo {
 impl ScancodeInfo {
     /// Reads the keyboard scancode from the i8042 controller.
     fn read() -> Option<Self> {
-        let Some(data) = I8042_CONTROLLER.get()?.receive_data() else {
+        let Some(data) = platform::controller()?.receive_data() else {
             ostd::warn!("PS/2 keyboard has no input data");
             return None;
         };

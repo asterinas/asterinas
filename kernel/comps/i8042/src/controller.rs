@@ -13,126 +13,8 @@ use ostd::{
     io::IoPort,
     sync::{LocalIrqDisabled, SpinLock},
 };
-use spin::Once;
 
-/// The `I8042Controller` singleton.
-pub(super) static I8042_CONTROLLER: Once<I8042Controller> = Once::new();
-
-pub(super) fn init() -> Result<(), I8042ControllerError> {
-    const SELF_TEST_OK: u8 = 0x55;
-    const PORT_TEST_OK: u8 = 0x00;
-
-    let controller = I8042Controller::new()?;
-
-    // The steps to initialize the i8042 controller are from:
-    // <https://wiki.osdev.org/I8042_PS/2_Controller#Initialising_the_PS/2_Controller>.
-
-    // Disable devices so that they won't send data at the wrong time and mess up initialization.
-    controller.wait_and_send_command(Command::DisableFirstPort)?;
-    controller.wait_and_send_command(Command::DisableSecondPort)?;
-
-    // Flush the output buffer by reading from the data port and discarding the data.
-    controller.flush_output_buffer();
-
-    // Get the controller configuration byte.
-    let mut config = controller.read_configuration()?;
-    let translation_mode = if config.contains(Configuration::FIRST_PORT_TRANSLATION_ENABLED) {
-        super::keyboard::TranslationMode::Hardware
-    } else {
-        // Some controllers do not support translation. Therefore, we will not attempt to enable
-        // translation if it is not initially enabled.
-        super::keyboard::TranslationMode::Software
-    };
-
-    // Set the controller configuration byte.
-    config.remove(
-        Configuration::FIRST_PORT_INTERRUPT_ENABLED
-            | Configuration::FIRST_PORT_TRANSLATION_ENABLED
-            | Configuration::SECOND_PORT_INTERRUPT_ENABLED,
-    );
-    controller.write_configuration(&config)?;
-
-    if I8042_RESET.load(Ordering::Relaxed) {
-        // Perform controller self-test.
-        controller.wait_and_send_command(Command::TestController)?;
-        let result = controller.wait_and_recv_data()?;
-        if result != SELF_TEST_OK {
-            // Any value other than `SELF_TEST_OK` indicates a self-test fail.
-            return Err(I8042ControllerError::ControllerTestFailed);
-        }
-        // The self-test may reset the controller. Restore the original configuration.
-        controller.write_configuration(&config)?;
-        // The ports may have been enabled if the controller was reset. Flush the output buffer.
-        controller.flush_output_buffer();
-    }
-
-    // Determine if there are two channels.
-    controller.wait_and_send_command(Command::EnableSecondPort)?;
-    let has_second_port = config.contains(Configuration::SECOND_PORT_CLOCK_DISABLED)
-        && !controller
-            .read_configuration()?
-            .contains(Configuration::SECOND_PORT_CLOCK_DISABLED);
-    controller.wait_and_send_command(Command::DisableSecondPort)?;
-    // Flush the output buffer again since we may have enabled the second port.
-    controller.flush_output_buffer();
-
-    // Per the OSDev wiki, we should perform interface tests to the first PS/2 port. But the
-    // command is unreliable. Many chipsets return error codes even when the interface is
-    // perfectly functional.
-    //
-    // We skip it following the common practice. Linux defines the command but never calls it,
-    // and EDK II skips it by default.
-    //
-    // Reference:
-    // <https://elixir.bootlin.com/linux/v7.0/source/include/linux/i8042.h#L19>
-    // <https://github.com/tianocore/edk2/blob/edk2-stable202605/MdeModulePkg/Bus/Isa/Ps2KeyboardDxe/Ps2KbdCtrller.c#L1690>
-
-    // Perform interface tests to the second PS/2 port (if it exists).
-    if has_second_port {
-        controller.wait_and_send_command(Command::TestSecondPort)?;
-        let result = controller.wait_and_recv_data()?;
-        if result != PORT_TEST_OK {
-            return Err(I8042ControllerError::SecondPortTestFailed);
-        }
-    }
-
-    // Enable the first PS/2 port (keyboard).
-    controller.wait_and_send_command(Command::EnableFirstPort)?;
-    if let Err(err) = super::keyboard::init(&controller, translation_mode) {
-        ostd::warn!("i8042 keyboard initialization failed: {:?}", err);
-    } else {
-        config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
-        config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
-        if translation_mode == super::keyboard::TranslationMode::Hardware {
-            config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
-        }
-    }
-    // Temporarily disable the first PS/2 port to avoid interference.
-    controller.wait_and_send_command(Command::DisableFirstPort)?;
-    controller.flush_output_buffer();
-
-    // Enable the second PS/2 port (mouse) if it exists.
-    if has_second_port {
-        controller.wait_and_send_command(Command::EnableSecondPort)?;
-        if let Err(err) = super::mouse::init(&controller) {
-            ostd::warn!("i8042 mouse initialization failed: {:?}", err);
-        } else {
-            config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
-            config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
-        }
-        // Temporarily disable the second PS/2 port to avoid interference.
-        controller.wait_and_send_command(Command::DisableSecondPort)?;
-        controller.flush_output_buffer();
-    }
-
-    let controller = I8042_CONTROLLER.call_once(|| controller);
-    // Write the new configuration to enable the interrupts after setting up `I8042_CONTROLLER`.
-    controller.write_configuration(&config)?;
-    // Flush the output buffer to ensure that new data can trigger interrupts.
-    controller.flush_output_buffer();
-
-    Ok(())
-}
+use super::keyboard::TranslationMode;
 
 /// An I8042 PS/2 Controller.
 ///
@@ -149,6 +31,158 @@ struct ControllerPorts {
 }
 
 impl I8042Controller {
+    pub(super) fn new() -> Result<Self, I8042ControllerError> {
+        Ok(Self {
+            ports: SpinLock::new(ControllerPorts::new()?),
+        })
+    }
+
+    pub(super) fn is_present() -> bool {
+        if !Self::is_present_acpi() {
+            // The PS/2 controller does not exist. See:
+            // <https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#ia-pc-boot-architecture-flags>.
+            //
+            // However, it may actually be present and enumerable from other sources, such as PnP
+            // devices. See:
+            // <https://elixir.bootlin.com/linux/v6.18/source/drivers/input/serio/i8042-acpipnpio.h#L1578>.
+            //
+            // Currently, we lack the necessary support, so we allow the user to manually override
+            // the ACPI flag by appending "i8042.exist" to the kernel command line.
+            //
+            // TODO: Add support for enumerating PnP devices and remove the command line option.
+            if !Self::is_present_cmdline() {
+                ostd::info!(
+                    "ACPI says i8042 controller is absent; \
+                    if it is incorrect, append 'i8042.exist' in cmdline to override it"
+                );
+                return false;
+            } else {
+                ostd::info!(
+                    "ACPI says i8042 controller is absent; \
+                    however, it is overridden by 'i8042.exist' in cmdline"
+                );
+            }
+        } else {
+            ostd::info!("ACPI says i8042 controller is present");
+        }
+
+        true
+    }
+
+    pub(super) fn init(&self, publish_fn: impl FnOnce()) -> Result<(), I8042ControllerError> {
+        const SELF_TEST_OK: u8 = 0x55;
+        const PORT_TEST_OK: u8 = 0x00;
+
+        // The steps to initialize the i8042 controller are from:
+        // <https://wiki.osdev.org/I8042_PS/2_Controller#Initialising_the_PS/2_Controller>.
+
+        // Disable devices so that they won't send data at the wrong time and mess up initialization.
+        self.wait_and_send_command(Command::DisableFirstPort)?;
+        self.wait_and_send_command(Command::DisableSecondPort)?;
+
+        // Flush the output buffer by reading from the data port and discarding the data.
+        self.flush_output_buffer();
+
+        // Get the controller configuration byte.
+        let mut config = self.read_configuration()?;
+        let translation_mode = if config.contains(Configuration::FIRST_PORT_TRANSLATION_ENABLED) {
+            TranslationMode::Hardware
+        } else {
+            // Some controllers do not support translation. Therefore, we will not attempt to enable
+            // translation if it is not initially enabled.
+            TranslationMode::Software
+        };
+
+        // Set the controller configuration byte.
+        config.remove(
+            Configuration::FIRST_PORT_INTERRUPT_ENABLED
+                | Configuration::FIRST_PORT_TRANSLATION_ENABLED
+                | Configuration::SECOND_PORT_INTERRUPT_ENABLED,
+        );
+        self.write_configuration(&config)?;
+
+        if I8042_RESET.load(Ordering::Relaxed) {
+            // Perform controller self-test.
+            self.wait_and_send_command(Command::TestController)?;
+            let result = self.wait_and_recv_data()?;
+            if result != SELF_TEST_OK {
+                // Any value other than `SELF_TEST_OK` indicates a self-test fail.
+                return Err(I8042ControllerError::ControllerTestFailed);
+            }
+            // The self-test may reset the controller. Restore the original configuration.
+            self.write_configuration(&config)?;
+            // The ports may have been enabled if the controller was reset. Flush the output buffer.
+            self.flush_output_buffer();
+        }
+
+        // Determine if there are two channels.
+        self.wait_and_send_command(Command::EnableSecondPort)?;
+        let has_second_port = config.contains(Configuration::SECOND_PORT_CLOCK_DISABLED)
+            && !self
+                .read_configuration()?
+                .contains(Configuration::SECOND_PORT_CLOCK_DISABLED);
+        self.wait_and_send_command(Command::DisableSecondPort)?;
+        // Flush the output buffer again since we may have enabled the second port.
+        self.flush_output_buffer();
+
+        // Per the OSDev wiki, we should perform interface tests to the first PS/2 port. But the
+        // command is unreliable. Many chipsets return error codes even when the interface is
+        // perfectly functional.
+        //
+        // We skip it following the common practice. Linux defines the command but never calls it,
+        // and EDK II skips it by default.
+        //
+        // Reference:
+        // <https://elixir.bootlin.com/linux/v7.0/source/include/linux/i8042.h#L19>
+        // <https://github.com/tianocore/edk2/blob/edk2-stable202605/MdeModulePkg/Bus/Isa/Ps2KeyboardDxe/Ps2KbdCtrller.c#L1690>
+
+        // Perform interface tests to the second PS/2 port (if it exists).
+        if has_second_port {
+            self.wait_and_send_command(Command::TestSecondPort)?;
+            let result = self.wait_and_recv_data()?;
+            if result != PORT_TEST_OK {
+                return Err(I8042ControllerError::SecondPortTestFailed);
+            }
+        }
+
+        // Enable the first PS/2 port (keyboard).
+        self.wait_and_send_command(Command::EnableFirstPort)?;
+
+        // Publish the controller before either driver installs its IRQ handler.
+        publish_fn();
+        if let Err(err) = super::keyboard::init(self, translation_mode) {
+            ostd::warn!("i8042 keyboard initialization failed: {:?}", err);
+        } else {
+            config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
+            config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
+            if translation_mode == TranslationMode::Hardware {
+                config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
+            }
+        }
+        // Temporarily disable the first PS/2 port to avoid interference.
+        self.wait_and_send_command(Command::DisableFirstPort)?;
+        self.flush_output_buffer();
+
+        // Enable the second PS/2 port (mouse) if it exists.
+        if has_second_port {
+            self.wait_and_send_command(Command::EnableSecondPort)?;
+            if let Err(err) = super::mouse::init(self) {
+                ostd::warn!("i8042 mouse initialization failed: {:?}", err);
+            } else {
+                config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
+                config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
+            }
+            // Temporarily disable the second PS/2 port to avoid interference.
+            self.wait_and_send_command(Command::DisableSecondPort)?;
+            self.flush_output_buffer();
+        }
+
+        self.write_configuration(&config)?;
+        self.flush_output_buffer();
+
+        Ok(())
+    }
+
     pub(super) fn receive_data(&self) -> Option<u8> {
         self.ports.lock().receive_data()
     }
@@ -187,40 +221,6 @@ impl I8042Controller {
             self.receive_data().filter(|val| data.contains(val))
         })
         .ok_or(I8042ControllerError::NoInput)
-    }
-
-    fn new() -> Result<Self, I8042ControllerError> {
-        if !Self::is_present_acpi() {
-            // The PS/2 controller does not exist. See:
-            // <https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#ia-pc-boot-architecture-flags>.
-            //
-            // However, it may actually be present and enumerable from other sources, such as PnP
-            // devices. See:
-            // <https://elixir.bootlin.com/linux/v6.18/source/drivers/input/serio/i8042-acpipnpio.h#L1578>.
-            //
-            // Currently, we lack the necessary support, so we allow the user to manually override
-            // the ACPI flag by appending "i8042.exist" to the kernel command line.
-            //
-            // TODO: Add support for enumerating PnP devices and remove the command line option.
-            if !Self::is_present_cmdline() {
-                ostd::info!(
-                    "ACPI says i8042 controller is absent; \
-                    if it is incorrect, append 'i8042.exist' in cmdline to override it"
-                );
-                return Err(I8042ControllerError::NotPresent);
-            } else {
-                ostd::info!(
-                    "ACPI says i8042 controller is absent; \
-                    however, it is overridden by 'i8042.exist' in cmdline"
-                );
-            }
-        } else {
-            ostd::info!("ACPI says i8042 controller is present");
-        }
-
-        Ok(Self {
-            ports: SpinLock::new(ControllerPorts::new()?),
-        })
     }
 
     fn is_present_acpi() -> bool {
@@ -343,7 +343,6 @@ where
 /// Errors that can occur when initializing the i8042 controller.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum I8042ControllerError {
-    NotPresent,
     IoPortUnavailable,
     ControllerTestFailed,
     SecondPortTestFailed,

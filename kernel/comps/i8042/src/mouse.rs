@@ -23,7 +23,8 @@ use ostd::{
 use spin::Once;
 
 use crate::{
-    controller::{I8042_CONTROLLER, I8042Controller, I8042ControllerError},
+    controller::{I8042Controller, I8042ControllerError},
+    platform,
     ps2::{Command, CommandCtx},
 };
 
@@ -216,7 +217,7 @@ impl InputDevice for I8042Mouse {
 }
 
 fn handle_mouse_input(_trap_frame: &TrapFrame) {
-    let Some(controller) = I8042_CONTROLLER.get() else {
+    let Some(controller) = platform::controller() else {
         return;
     };
     let Some(data) = controller.receive_data() else {

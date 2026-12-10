@@ -262,7 +262,9 @@ version = "0.1.0"
 dependencies = [
  "aster-cmdline",
  "aster-core",
+ "aster-device",
  "aster-input",
+ "aster-platform",
  "bitflags 2.13.0",
  "component",
  "ostd",
