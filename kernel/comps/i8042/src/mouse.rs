@@ -39,7 +39,7 @@ const ISA_INTR_NUM: u8 = 12;
 /// Mouse packet state machine.
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
 
-pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042ControllerError> {
+pub(super) fn init(controller: &I8042Controller) -> Result<(), I8042ControllerError> {
     let mut init_ctx = InitCtx(controller);
 
     let device_id = init_ctx
@@ -84,7 +84,7 @@ pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042Controll
     Ok(())
 }
 
-struct InitCtx<'a>(&'a mut I8042Controller);
+struct InitCtx<'a>(&'a I8042Controller);
 
 impl InitCtx<'_> {
     fn get_device_id(&mut self) -> Result<u8, I8042ControllerError> {
@@ -120,7 +120,7 @@ impl InitCtx<'_> {
 }
 
 impl CommandCtx for InitCtx<'_> {
-    fn controller(&mut self) -> &mut I8042Controller {
+    fn controller(&self) -> &I8042Controller {
         self.0
     }
 
@@ -219,7 +219,7 @@ fn handle_mouse_input(_trap_frame: &TrapFrame) {
     let Some(controller) = I8042_CONTROLLER.get() else {
         return;
     };
-    let Some(data) = controller.lock().receive_data() else {
+    let Some(data) = controller.receive_data() else {
         ostd::warn!("PS/2 mouse has no input data");
         return;
     };

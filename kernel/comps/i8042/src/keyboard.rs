@@ -39,7 +39,7 @@ const ISA_INTR_NUM: u8 = 1;
 static TRANSLATION_MODE: AtomicU8 = AtomicU8::new(TranslationMode::Hardware as u8);
 
 pub(super) fn init(
-    controller: &mut I8042Controller,
+    controller: &I8042Controller,
     translation_mode: TranslationMode,
 ) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
@@ -112,7 +112,7 @@ impl TranslationMode {
     }
 }
 
-struct InitCtx<'a>(&'a mut I8042Controller);
+struct InitCtx<'a>(&'a I8042Controller);
 
 impl InitCtx<'_> {
     fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError> {
@@ -123,7 +123,7 @@ impl InitCtx<'_> {
 }
 
 impl CommandCtx for InitCtx<'_> {
-    fn controller(&mut self) -> &mut I8042Controller {
+    fn controller(&self) -> &I8042Controller {
         self.0
     }
 
@@ -243,7 +243,7 @@ struct ScancodeInfo {
 impl ScancodeInfo {
     /// Reads the keyboard scancode from the i8042 controller.
     fn read() -> Option<Self> {
-        let Some(data) = I8042_CONTROLLER.get()?.lock().receive_data() else {
+        let Some(data) = I8042_CONTROLLER.get()?.receive_data() else {
             ostd::warn!("PS/2 keyboard has no input data");
             return None;
         };

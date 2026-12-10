@@ -37,7 +37,7 @@ fn init() -> Result<(), ComponentInitError> {
 fn try_cpu_reset(_code: ExitCode) {
     // If possible, keep this method panic-free because it may be called by the panic handler.
     if let Some(controller) = I8042_CONTROLLER.get() {
-        controller.lock().reset_cpu();
+        controller.reset_cpu();
     }
 }
 register_restart_handler!(try_cpu_reset, Priority::LOW);

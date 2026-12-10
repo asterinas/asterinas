@@ -16,13 +16,13 @@ use ostd::{
 use spin::Once;
 
 /// The `I8042Controller` singleton.
-pub(super) static I8042_CONTROLLER: Once<SpinLock<I8042Controller, LocalIrqDisabled>> = Once::new();
+pub(super) static I8042_CONTROLLER: Once<I8042Controller> = Once::new();
 
 pub(super) fn init() -> Result<(), I8042ControllerError> {
     const SELF_TEST_OK: u8 = 0x55;
     const PORT_TEST_OK: u8 = 0x00;
 
-    let mut controller = I8042Controller::new()?;
+    let controller = I8042Controller::new()?;
 
     // The steps to initialize the i8042 controller are from:
     // <https://wiki.osdev.org/I8042_PS/2_Controller#Initialising_the_PS/2_Controller>.
@@ -98,7 +98,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
 
     // Enable the first PS/2 port (keyboard).
     controller.wait_and_send_command(Command::EnableFirstPort)?;
-    if let Err(err) = super::keyboard::init(&mut controller, translation_mode) {
+    if let Err(err) = super::keyboard::init(&controller, translation_mode) {
         ostd::warn!("i8042 keyboard initialization failed: {:?}", err);
     } else {
         config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
@@ -114,7 +114,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
     // Enable the second PS/2 port (mouse) if it exists.
     if has_second_port {
         controller.wait_and_send_command(Command::EnableSecondPort)?;
-        if let Err(err) = super::mouse::init(&mut controller) {
+        if let Err(err) = super::mouse::init(&controller) {
             ostd::warn!("i8042 mouse initialization failed: {:?}", err);
         } else {
             config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
@@ -125,8 +125,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
         controller.flush_output_buffer();
     }
 
-    I8042_CONTROLLER.call_once(|| SpinLock::new(controller));
-    let mut controller = I8042_CONTROLLER.get().unwrap().lock();
+    let controller = I8042_CONTROLLER.call_once(|| controller);
     // Write the new configuration to enable the interrupts after setting up `I8042_CONTROLLER`.
     controller.write_configuration(&config)?;
     // Flush the output buffer to ensure that new data can trigger interrupts.
@@ -136,16 +135,61 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
 }
 
 /// An I8042 PS/2 Controller.
+///
+/// It issues controller commands, reads and writes the configuration byte,
+/// handles polling timeouts, and serializes access to the I/O ports.
 pub(super) struct I8042Controller {
+    ports: SpinLock<ControllerPorts, LocalIrqDisabled>,
+}
+
+/// The i8042 I/O ports for low-level register reads, writes, and status checks.
+struct ControllerPorts {
     data_port: IoPort<u8, ReadWriteAccess>,
     status_or_command_port: IoPort<u8, ReadWriteAccess>,
 }
 
 impl I8042Controller {
-    fn new() -> Result<Self, I8042ControllerError> {
-        const DATA_PORT_ADDR: u16 = 0x60;
-        const STATUS_OR_COMMAND_PORT_ADDR: u16 = 0x64;
+    pub(super) fn receive_data(&self) -> Option<u8> {
+        self.ports.lock().receive_data()
+    }
 
+    pub(super) fn reset_cpu(&self) {
+        let _ = self.ports.lock().send_command(Command::CpuReset);
+    }
+
+    pub(super) fn wait_and_send_data(&self, data: u8) -> Result<(), I8042ControllerError> {
+        spin_wait_until(Timeout::Short, || self.ports.lock().send_data(data).ok())
+            .ok_or(I8042ControllerError::OutputBusy)
+    }
+
+    pub(super) fn write_to_second_port(&self, data: u8) -> Result<(), I8042ControllerError> {
+        self.wait_and_send_command(Command::WriteToSecondPort)?;
+        self.wait_and_send_data(data)
+    }
+
+    pub(super) fn wait_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
+        spin_wait_until(Timeout::Short, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
+    }
+
+    /// Waits a long time for the data to be received.
+    ///
+    /// This is usually used when performing a reset that takes a long time to complete.
+    pub(super) fn wait_long_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
+        spin_wait_until(Timeout::Long, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
+    }
+
+    /// Waits for the specified data to be received.
+    ///
+    /// This is typically used when waiting for an acknowledgment of a command. Any garbage data
+    /// before the acknowledgment is ignored.
+    pub(super) fn wait_for_specific_data(&self, data: &[u8]) -> Result<u8, I8042ControllerError> {
+        spin_wait_until(Timeout::Short, || {
+            self.receive_data().filter(|val| data.contains(val))
+        })
+        .ok_or(I8042ControllerError::NoInput)
+    }
+
+    fn new() -> Result<Self, I8042ControllerError> {
         if !Self::is_present_acpi() {
             // The PS/2 controller does not exist. See:
             // <https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#ia-pc-boot-architecture-flags>.
@@ -174,11 +218,9 @@ impl I8042Controller {
             ostd::info!("ACPI says i8042 controller is present");
         }
 
-        let controller = Self {
-            data_port: IoPort::acquire(DATA_PORT_ADDR).unwrap(),
-            status_or_command_port: IoPort::acquire(STATUS_OR_COMMAND_PORT_ADDR).unwrap(),
-        };
-        Ok(controller)
+        Ok(Self {
+            ports: SpinLock::new(ControllerPorts::new()?),
+        })
     }
 
     fn is_present_acpi() -> bool {
@@ -194,107 +236,66 @@ impl I8042Controller {
         I8042_EXIST.load(Ordering::Relaxed)
     }
 
-    fn read_configuration(&mut self) -> Result<Configuration, I8042ControllerError> {
+    fn read_configuration(&self) -> Result<Configuration, I8042ControllerError> {
         self.wait_and_send_command(Command::ReadConfiguration)?;
         self.wait_and_recv_data()
             .map(Configuration::from_bits_retain)
     }
 
-    fn write_configuration(&mut self, config: &Configuration) -> Result<(), I8042ControllerError> {
+    fn write_configuration(&self, config: &Configuration) -> Result<(), I8042ControllerError> {
         self.wait_and_send_command(Command::WriteConfiguration)?;
         self.wait_and_send_data(config.bits())
     }
 
-    fn wait_and_send_command(&mut self, command: Command) -> Result<(), I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || self.send_command(command).ok())
-            .ok_or(I8042ControllerError::OutputBusy)
+    fn wait_and_send_command(&self, command: Command) -> Result<(), I8042ControllerError> {
+        spin_wait_until(Timeout::Short, || {
+            self.ports.lock().send_command(command).ok()
+        })
+        .ok_or(I8042ControllerError::OutputBusy)
+    }
+
+    fn flush_output_buffer(&self) {
+        while self.receive_data().is_some() {}
+    }
+}
+
+impl ControllerPorts {
+    fn new() -> Result<Self, I8042ControllerError> {
+        const DATA_PORT_ADDR: u16 = 0x60;
+        const STATUS_OR_COMMAND_PORT_ADDR: u16 = 0x64;
+
+        Ok(Self {
+            data_port: IoPort::acquire(DATA_PORT_ADDR)
+                .map_err(|_| I8042ControllerError::IoPortUnavailable)?,
+            status_or_command_port: IoPort::acquire(STATUS_OR_COMMAND_PORT_ADDR)
+                .map_err(|_| I8042ControllerError::IoPortUnavailable)?,
+        })
     }
 
     fn send_command(&mut self, command: Command) -> Result<(), I8042ControllerError> {
-        if !self.read_status().contains(Status::INPUT_BUFFER_IS_FULL) {
-            self.write_command(command as u8);
-            Ok(())
-        } else {
-            Err(I8042ControllerError::OutputBusy)
+        if self.read_status().contains(Status::INPUT_BUFFER_IS_FULL) {
+            return Err(I8042ControllerError::OutputBusy);
         }
+        self.status_or_command_port.write(command as u8);
+        Ok(())
+    }
+
+    fn send_data(&mut self, data: u8) -> Result<(), I8042ControllerError> {
+        if self.read_status().contains(Status::INPUT_BUFFER_IS_FULL) {
+            return Err(I8042ControllerError::OutputBusy);
+        }
+        self.data_port.write(data);
+        Ok(())
+    }
+
+    fn receive_data(&mut self) -> Option<u8> {
+        self.read_status()
+            .contains(Status::OUTPUT_BUFFER_IS_FULL)
+            .then(|| self.data_port.read())
     }
 
     fn read_status(&self) -> Status {
         Status::from_bits_retain(self.status_or_command_port.read())
-    }
-
-    fn write_command(&mut self, command: u8) {
-        self.status_or_command_port.write(command);
-    }
-
-    pub(super) fn wait_and_send_data(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || self.send_data(data).ok())
-            .ok_or(I8042ControllerError::OutputBusy)
-    }
-
-    pub(super) fn write_to_second_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.wait_and_send_command(Command::WriteToSecondPort)?;
-        self.wait_and_send_data(data)
-    }
-
-    pub(super) fn send_data(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        if !self.read_status().contains(Status::INPUT_BUFFER_IS_FULL) {
-            self.write_data(data);
-            Ok(())
-        } else {
-            Err(I8042ControllerError::OutputBusy)
-        }
-    }
-
-    fn write_data(&mut self, data: u8) {
-        self.data_port.write(data);
-    }
-
-    pub(super) fn wait_and_recv_data(&mut self) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
-    }
-
-    /// Waits a long time for the data to be received.
-    ///
-    /// This is usually used when performing a reset that takes a long time to complete.
-    pub(super) fn wait_long_and_recv_data(&mut self) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Long, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
-    }
-
-    /// Waits for the specified data to be received.
-    ///
-    /// This is typically used when waiting for an acknowledgment of a command. Any garbage data
-    /// before the acknowledgment is ignored.
-    pub(super) fn wait_for_specific_data(
-        &mut self,
-        data: &[u8],
-    ) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || {
-            self.receive_data().filter(|val| data.contains(val))
-        })
-        .ok_or(I8042ControllerError::NoInput)
-    }
-
-    pub(super) fn receive_data(&mut self) -> Option<u8> {
-        if self.read_status().contains(Status::OUTPUT_BUFFER_IS_FULL) {
-            Some(self.read_data())
-        } else {
-            None
-        }
-    }
-
-    fn read_data(&self) -> u8 {
-        self.data_port.read()
-    }
-
-    fn flush_output_buffer(&mut self) {
-        while self.receive_data().is_some() {}
-    }
-
-    pub(super) fn reset_cpu(&mut self) {
-        if !self.read_status().contains(Status::INPUT_BUFFER_IS_FULL) {
-            self.write_command(Command::CpuReset as u8);
-        }
     }
 }
 
@@ -343,6 +344,7 @@ where
 #[derive(Clone, Copy, Debug)]
 pub(super) enum I8042ControllerError {
     NotPresent,
+    IoPortUnavailable,
     ControllerTestFailed,
     SecondPortTestFailed,
     OutputBusy,

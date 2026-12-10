@@ -39,7 +39,7 @@ pub(super) use define_commands;
 
 /// Context to perform PS/2 commands.
 pub(super) trait CommandCtx {
-    fn controller(&mut self) -> &mut I8042Controller;
+    fn controller(&self) -> &I8042Controller;
 
     fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError>;
 
