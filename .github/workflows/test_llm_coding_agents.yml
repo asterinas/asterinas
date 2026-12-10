@@ -1,0 +1,43 @@
+name: Test LLM Coding Agents
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    # Schedule to run on every day at 23:00 UTC (07:00 Beijing Time)
+    - cron: '0 23 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  llm-coding-agents:
+    runs-on: self-hosted
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and run the Codex suite
+        uses: maus007/docker-run-action-fork@v1
+        with:
+          image: asterinas/kernel-dev:0.19.0-20261012
+          options: --privileged -v /dev:/dev -v ${{ github.workspace }}:/root/asterinas
+          run: >-
+            set -e;
+            test/nixos/tests/llm-coding-agents/codex/build-nextest-archive.sh;
+            rm -rf target/codex/target;
+            make nixos NIXOS_TEST_SUITE=llm-coding-agents NIXOS_DISK_SIZE_IN_MB=40960 RELEASE=1;
+            SMP=4 MEM=16G make run_nixos NIXOS_TEST_SUITE=llm-coding-agents NIXOS_TEST_TIMEOUT=60min
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-coding-agents-logs
+          if-no-files-found: ignore
+          path: |
+            qemu.log
+            test/nixos/tests/llm-coding-agents/*.log
