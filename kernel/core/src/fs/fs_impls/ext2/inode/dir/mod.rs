@@ -255,6 +255,9 @@ impl Inode {
         let mut guards = MultiInodeInnerGuards::lock(&lock_targets);
 
         // Step 3: validate invariants under lock.
+        if guards.inner(new_dir_inode.ino()).link_count() == 0 {
+            return Err(errno!(ENOENT, "destination directory was removed"));
+        }
         self.validate_rename_invariants(&guards, old_inode, replaced_inode)?;
 
         // Step 4: apply directory mutations and metadata updates.
