@@ -84,28 +84,34 @@ impl<R: TRights> Credentials<R> {
 
     /// Sets the user ID.
     ///
-    /// If `self` is privileged, sets the real, effective, saved-set user IDs as `uid`, Otherwise,
-    /// sets the effective user ID as `uid`.
+    /// If the LSMs authorize `CAP_SETUID` in the current user namespace, sets the real,
+    /// effective, saved-set, and filesystem UIDs as `uid`. Otherwise, the target must match the
+    /// real, effective, or saved UID, and only the effective and filesystem UIDs are set.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_uid(&self, uid: Uid) -> Result<()> {
-        self.0.set_uid(uid)
+    pub(crate) fn set_uid(&self, uid: Uid, ctx: &Context) -> Result<()> {
+        self.0.set_uid(uid, ctx)
     }
 
-    /// Sets the real, effective user IDs as `ruid`, `euid` respectively.
+    /// Sets the real and effective UIDs specified by `ruid` and `euid`.
     ///
-    /// If `ruid` or `euid` is `None`, the corresponding user ID will leave unchanged.
+    /// A `None` argument preserves the corresponding UID.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_reuid(&self, ruid: Option<Uid>, euid: Option<Uid>) -> Result<()> {
-        self.0.set_reuid(ruid, euid)
+    pub(crate) fn set_reuid(
+        &self,
+        ruid: Option<Uid>,
+        euid: Option<Uid>,
+        ctx: &Context,
+    ) -> Result<()> {
+        self.0.set_reuid(ruid, euid, ctx)
     }
 
-    /// Sets the real, effective, saved-set user IDs as `ruid`, `euid`, `suid` respectively.
+    /// Sets the real, effective, and saved UIDs specified by `ruid`, `euid`, and `suid`.
     ///
-    /// If `ruid`, `euid`, or `suid` is `None`, the corresponding user ID will leave unchanged.
+    /// A `None` argument preserves the corresponding UID.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
@@ -114,18 +120,19 @@ impl<R: TRights> Credentials<R> {
         ruid: Option<Uid>,
         euid: Option<Uid>,
         suid: Option<Uid>,
+        ctx: &Context,
     ) -> Result<()> {
-        self.0.set_resuid(ruid, euid, suid)
+        self.0.set_resuid(ruid, euid, suid, ctx)
     }
 
     /// Sets the filesystem user ID as `fsuid` and returns the original filesystem user ID.
     ///
-    /// If `fsuid` is `None`, leaves the filesystem user ID unchanged.
+    /// A `None` argument leaves the filesystem UID unchanged.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_fsuid(&self, fsuid: Option<Uid>) -> Result<Uid, Uid> {
-        self.0.set_fsuid(fsuid)
+    pub(crate) fn set_fsuid(&self, fsuid: Option<Uid>, ctx: &Context) -> Result<Uid, Uid> {
+        self.0.set_fsuid(fsuid, ctx)
     }
 
     // *********** GID methods **********
@@ -164,28 +171,34 @@ impl<R: TRights> Credentials<R> {
 
     /// Sets the group ID.
     ///
-    /// If `self` is privileged, sets the real, effective, saved-set group IDs as `gid`, Otherwise,
-    /// sets the effective group ID as `gid`.
+    /// If the LSMs authorize `CAP_SETGID` in the current user namespace, sets the real,
+    /// effective, saved-set, and filesystem GIDs as `gid`. Otherwise, the target must match the
+    /// real, effective, or saved GID, and only the effective and filesystem GIDs are set.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_gid(&self, gid: Gid) -> Result<()> {
-        self.0.set_gid(gid)
+    pub(crate) fn set_gid(&self, gid: Gid, ctx: &Context) -> Result<()> {
+        self.0.set_gid(gid, ctx)
     }
 
-    /// Sets the real, effective group IDs as `rgid`, `egid` respectively.
+    /// Sets the real and effective GIDs specified by `rgid` and `egid`.
     ///
-    /// If `rgid` or `egid` is `None`, the corresponding group ID will leave unchanged.
+    /// A `None` argument preserves the corresponding GID.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_regid(&self, rgid: Option<Gid>, egid: Option<Gid>) -> Result<()> {
-        self.0.set_regid(rgid, egid)
+    pub(crate) fn set_regid(
+        &self,
+        rgid: Option<Gid>,
+        egid: Option<Gid>,
+        ctx: &Context,
+    ) -> Result<()> {
+        self.0.set_regid(rgid, egid, ctx)
     }
 
-    /// Sets the real, effective, saved-set group IDs as `rgid`, `egid`, `sgid` respectively.
+    /// Sets the real, effective, and saved GIDs specified by `rgid`, `egid`, and `sgid`.
     ///
-    /// If `rgid`, `egid`, or `sgid` is `None`, the corresponding group ID will leave unchanged.
+    /// A `None` argument preserves the corresponding GID.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
@@ -194,18 +207,19 @@ impl<R: TRights> Credentials<R> {
         rgid: Option<Gid>,
         egid: Option<Gid>,
         sgid: Option<Gid>,
+        ctx: &Context,
     ) -> Result<()> {
-        self.0.set_resgid(rgid, egid, sgid)
+        self.0.set_resgid(rgid, egid, sgid, ctx)
     }
 
     /// Sets the filesystem group ID as `fsgid` and returns the original filesystem group ID.
     ///
-    /// If `fsgid` is `None`, leaves the filesystem group ID unchanged.
+    /// A `None` argument leaves the filesystem GID unchanged.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_fsgid(&self, fsgid: Option<Gid>) -> Result<Gid, Gid> {
-        self.0.set_fsgid(fsgid)
+    pub(crate) fn set_fsgid(&self, fsgid: Option<Gid>, ctx: &Context) -> Result<Gid, Gid> {
+        self.0.set_fsgid(fsgid, ctx)
     }
 
     // *********** Supplementary Groups methods **********

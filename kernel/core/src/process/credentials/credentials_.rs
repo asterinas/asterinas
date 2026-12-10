@@ -11,6 +11,7 @@ use super::{
 use crate::{
     prelude::*,
     process::credentials::capabilities::{AtomicCapSet, CapSet},
+    security::lsm::hooks as lsm_hooks,
 };
 
 #[derive(Debug)]
@@ -143,17 +144,38 @@ impl Credentials_ {
         self.fsuid.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_uid(&self, uid: Uid) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETUID) {
+    fn check_capable(ctx: &Context, cap: CapSet) -> bool {
+        lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            ctx.thread_local.borrow_user_ns().as_ref(),
+            ctx.posix_thread,
+            cap,
+        ))
+        .is_ok()
+    }
+
+    pub(super) fn set_uid(&self, uid: Uid, ctx: &Context) -> Result<()> {
+        if Self::check_capable(ctx, CapSet::SETUID) {
             self.set_resuid_unchecked(Some(uid), Some(uid), Some(uid));
             Ok(())
         } else {
-            self.set_resuid(None, Some(uid), None)
+            self.check_unprivileged_uid_change(None, Some(&uid), None, true)?;
+            self.set_resuid_unchecked(None, Some(uid), None);
+            Ok(())
         }
     }
 
-    pub(super) fn set_reuid(&self, ruid: Option<Uid>, euid: Option<Uid>) -> Result<()> {
-        self.check_uid_perm(ruid.as_ref(), euid.as_ref(), None, false)?;
+    pub(super) fn set_reuid(
+        &self,
+        ruid: Option<Uid>,
+        euid: Option<Uid>,
+        ctx: &Context,
+    ) -> Result<()> {
+        if let Err(err) =
+            self.check_unprivileged_uid_change(ruid.as_ref(), euid.as_ref(), None, false)
+            && !Self::check_capable(ctx, CapSet::SETUID)
+        {
+            return Err(err);
+        }
 
         let should_set_suid = ruid.is_some() || euid.is_some_and(|euid| euid != self.ruid());
         let suid = if should_set_suid {
@@ -171,27 +193,36 @@ impl Credentials_ {
         ruid: Option<Uid>,
         euid: Option<Uid>,
         suid: Option<Uid>,
+        ctx: &Context,
     ) -> Result<()> {
-        self.check_uid_perm(ruid.as_ref(), euid.as_ref(), suid.as_ref(), true)?;
+        if let Err(err) =
+            self.check_unprivileged_uid_change(ruid.as_ref(), euid.as_ref(), suid.as_ref(), true)
+            && !Self::check_capable(ctx, CapSet::SETUID)
+        {
+            return Err(err);
+        }
 
         self.set_resuid_unchecked(ruid, euid, suid);
 
         Ok(())
     }
 
-    pub(super) fn set_fsuid(&self, fsuid: Option<Uid>) -> Result<Uid, Uid> {
+    pub(super) fn set_fsuid(&self, fsuid: Option<Uid>, ctx: &Context) -> Result<Uid, Uid> {
         let old_fsuid = self.fsuid();
 
         let Some(fsuid) = fsuid else {
             return Ok(old_fsuid);
         };
 
-        if self.effective_capset().contains(CapSet::SETUID) {
-            self.set_fsuid_unchecked(fsuid);
+        if fsuid == old_fsuid {
             return Ok(old_fsuid);
         }
 
-        if fsuid != self.ruid() && fsuid != self.euid() && fsuid != self.suid() {
+        if fsuid != self.ruid()
+            && fsuid != self.euid()
+            && fsuid != self.suid()
+            && !Self::check_capable(ctx, CapSet::SETUID)
+        {
             // The new filesystem UID is not one of the associated UIDs.
             return Err(old_fsuid);
         }
@@ -211,17 +242,13 @@ impl Credentials_ {
 
     // For `setreuid`, the real UID can *NOT* be set to the old saved-set user ID,
     // For `setresuid`, the real UID can be set to the old saved-set user ID.
-    fn check_uid_perm(
+    fn check_unprivileged_uid_change(
         &self,
         ruid: Option<&Uid>,
         euid: Option<&Uid>,
         suid: Option<&Uid>,
         ruid_may_be_old_suid: bool,
     ) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETUID) {
-            return Ok(());
-        }
-
         if let Some(ruid) = ruid
             && *ruid != self.ruid()
             && *ruid != self.euid()
@@ -354,17 +381,29 @@ impl Credentials_ {
         self.fsgid.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_gid(&self, gid: Gid) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETGID) {
+    pub(super) fn set_gid(&self, gid: Gid, ctx: &Context) -> Result<()> {
+        if Self::check_capable(ctx, CapSet::SETGID) {
             self.set_resgid_unchecked(Some(gid), Some(gid), Some(gid));
             Ok(())
         } else {
-            self.set_resgid(None, Some(gid), None)
+            self.check_unprivileged_gid_change(None, Some(&gid), None, true)?;
+            self.set_resgid_unchecked(None, Some(gid), None);
+            Ok(())
         }
     }
 
-    pub(super) fn set_regid(&self, rgid: Option<Gid>, egid: Option<Gid>) -> Result<()> {
-        self.check_gid_perm(rgid.as_ref(), egid.as_ref(), None, false)?;
+    pub(super) fn set_regid(
+        &self,
+        rgid: Option<Gid>,
+        egid: Option<Gid>,
+        ctx: &Context,
+    ) -> Result<()> {
+        if let Err(err) =
+            self.check_unprivileged_gid_change(rgid.as_ref(), egid.as_ref(), None, false)
+            && !Self::check_capable(ctx, CapSet::SETGID)
+        {
+            return Err(err);
+        }
 
         let should_set_sgid = rgid.is_some() || egid.is_some_and(|egid| egid != self.rgid());
         let sgid = if should_set_sgid {
@@ -382,15 +421,21 @@ impl Credentials_ {
         rgid: Option<Gid>,
         egid: Option<Gid>,
         sgid: Option<Gid>,
+        ctx: &Context,
     ) -> Result<()> {
-        self.check_gid_perm(rgid.as_ref(), egid.as_ref(), sgid.as_ref(), true)?;
+        if let Err(err) =
+            self.check_unprivileged_gid_change(rgid.as_ref(), egid.as_ref(), sgid.as_ref(), true)
+            && !Self::check_capable(ctx, CapSet::SETGID)
+        {
+            return Err(err);
+        }
 
         self.set_resgid_unchecked(rgid, egid, sgid);
 
         Ok(())
     }
 
-    pub(super) fn set_fsgid(&self, fsgid: Option<Gid>) -> Result<Gid, Gid> {
+    pub(super) fn set_fsgid(&self, fsgid: Option<Gid>, ctx: &Context) -> Result<Gid, Gid> {
         let old_fsgid = self.fsgid();
 
         let Some(fsgid) = fsgid else {
@@ -401,12 +446,11 @@ impl Credentials_ {
             return Ok(old_fsgid);
         }
 
-        if self.effective_capset().contains(CapSet::SETGID) {
-            self.set_fsgid_unchecked(fsgid);
-            return Ok(old_fsgid);
-        }
-
-        if fsgid != self.rgid() && fsgid != self.egid() && fsgid != self.sgid() {
+        if fsgid != self.rgid()
+            && fsgid != self.egid()
+            && fsgid != self.sgid()
+            && !Self::check_capable(ctx, CapSet::SETGID)
+        {
             // The new filesystem GID is not one of the associated GIDs.
             return Err(old_fsgid);
         }
@@ -426,17 +470,13 @@ impl Credentials_ {
 
     // For `setregid`, the real GID can *NOT* be set to the old saved-set GID,
     // For `setresgid`, the real GID can be set to the old saved-set GID.
-    fn check_gid_perm(
+    fn check_unprivileged_gid_change(
         &self,
         rgid: Option<&Gid>,
         egid: Option<&Gid>,
         sgid: Option<&Gid>,
         rgid_may_be_old_sgid: bool,
     ) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETGID) {
-            return Ok(());
-        }
-
         if let Some(rgid) = rgid
             && *rgid != self.rgid()
             && *rgid != self.egid()
