@@ -19,12 +19,17 @@ use crate::{
         ext2::{prelude::*, utils},
         vfs::inode::FallocMode,
     },
-    util::ReadWithLen,
+    vm::page_cache::Readahead,
 };
 
 impl Inode {
     /// Reads file data at `offset` through the page cache.
-    pub(in ext2) fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
+    pub(in ext2) fn read_at(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        readahead: Option<&Readahead>,
+    ) -> Result<usize> {
         if self.type_ == InodeType::Dir {
             return Err(errno!(EISDIR));
         }
@@ -33,7 +38,7 @@ impl Inode {
             return Ok(0);
         }
 
-        let read_len = self.inner.read().read_at(offset, writer)?;
+        let read_len = self.inner.read().read_at(offset, writer, readahead)?;
         if read_len > 0 {
             self.inner.write().set_atime(utils::now());
         }
@@ -224,7 +229,12 @@ impl InodeInner {
     }
 
     /// Reads file data at `offset` through the inode page cache.
-    fn read_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
+    fn read_at(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        readahead: Option<&Readahead>,
+    ) -> Result<usize> {
         if writer.avail() == 0 {
             return Ok(0);
         }
@@ -235,7 +245,8 @@ impl InodeInner {
         }
 
         let read_len = writer.avail().min(file_size - offset);
-        self.page_cache().read_with_len(offset, writer, read_len)?;
+        self.page_cache()
+            .read_buffered_with_len(offset, writer, read_len, readahead)?;
         Ok(read_len)
     }
 
@@ -309,9 +320,17 @@ impl InodeInner {
                 .invalidate_range(discard_start_bytes..discard_end_bytes)?;
         }
 
-        this.write_direct_blocks(fs, offset, reader)?;
+        let write_result = this.write_direct_blocks(fs, offset, reader);
+
+        // Evict pages that may have been brought in by concurrent readahead.
+        // Even a failed write may have overwritten some blocks. Evict before
+        // rollback so shrinking the cache cannot dirty a stale partial page.
+        let evict_result = this.page_cache().evict_range(discard_start_bytes..end);
+        write_result?;
 
         let this = DropGuard::dismiss(this);
+        evict_result?;
+
         this.set_mtime_ctime(utils::now());
         if end > this.file_size() {
             this.set_file_size(end);
@@ -372,27 +391,37 @@ impl InodeInner {
         let mut range_iter = self.block_manager()?.iter_io_ranges(iblock_range);
 
         let mut io_batch = IoBatch::new();
-        while let Some(range) = range_iter.next()? {
-            match range {
-                IoRange::Mapped(device_range) => {
-                    let nblocks = device_range.len();
-                    let bio_segment = BioSegment::alloc(nblocks, BioDirection::ToDevice);
-                    bio_segment.writer().unwrap().write_fallible(reader)?;
-                    fs.write_blocks_async(device_range.start, bio_segment, None, &mut io_batch)?;
-                }
-                IoRange::Hole(_) => {
-                    // `prepare_write` preallocates all blocks in the write range.
-                    // Encountering a hole here therefore indicates a bug.
-                    //
-                    // TODO: Consider removing preallocation and falling back to
-                    // buffered I/O on holes, as Linux does.
-                    return Err(errno!(EIO, "unexpected hole in direct write path"));
+        let submission_result = (|| {
+            while let Some(range) = range_iter.next()? {
+                match range {
+                    IoRange::Mapped(device_range) => {
+                        let nblocks = device_range.len();
+                        let bio_segment = BioSegment::alloc(nblocks, BioDirection::ToDevice);
+                        bio_segment.writer().unwrap().write_fallible(reader)?;
+                        fs.write_blocks_async(
+                            device_range.start,
+                            bio_segment,
+                            None,
+                            &mut io_batch,
+                        )?;
+                    }
+                    IoRange::Hole(_) => {
+                        // `prepare_write` preallocates all blocks in the write range.
+                        // Encountering a hole here therefore indicates a bug.
+                        //
+                        // TODO: Consider removing preallocation and falling back to
+                        // buffered I/O on holes, as Linux does.
+                        return Err(errno!(EIO, "unexpected hole in direct write path"));
+                    }
                 }
             }
-        }
+            Ok(())
+        })();
 
-        io_batch.wait_all()?;
-        Ok(())
+        // Even if a later copy, lookup, or submission fails, accepted writes
+        // must finish before the caller evicts cached pages or rolls back blocks.
+        let completion_result = io_batch.wait_all().map_err(Error::from);
+        submission_result.and(completion_result)
     }
 
     fn shrink(&mut self, new_size: usize) -> Result<()> {
