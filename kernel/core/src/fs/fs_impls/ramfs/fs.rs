@@ -1041,6 +1041,25 @@ impl RamInode {
 
         Ok(())
     }
+
+    fn punch_hole(&self, offset: usize, len: usize) -> Result<()> {
+        let page_cache = self.inner.as_file().unwrap().lock();
+        let file_size = self.size();
+        if offset >= file_size {
+            return Ok(());
+        }
+        let end = file_size.min(offset + len);
+        let aligned_offset = offset.align_up(PAGE_SIZE);
+        let aligned_end = end.align_down(PAGE_SIZE);
+
+        // Preserve data outside the hole in partial boundary pages.
+        if aligned_end <= aligned_offset {
+            return page_cache.fill_zeros(offset..end);
+        }
+        page_cache.fill_zeros(offset..aligned_offset)?;
+        page_cache.fill_zeros(aligned_end..end)?;
+        page_cache.evict_range(aligned_offset..aligned_end)
+    }
 }
 
 impl FileOps for RamInode {
@@ -1575,35 +1594,21 @@ impl Inode for RamInode {
                 if new_size > self.size() {
                     self.resize_impl(new_size)?;
                 }
-                Ok(())
             }
             FallocMode::AllocateKeepSize => {
                 // Do nothing
-                Ok(())
             }
-            FallocMode::PunchHoleKeepSize => {
-                let page_cache = self.inner.as_file().unwrap().lock();
-                let file_size = self.size();
-                if offset >= file_size {
-                    return Ok(());
-                }
-                let end = file_size.min(offset + len);
-                let aligned_offset = offset.align_up(PAGE_SIZE);
-                let aligned_end = end.align_down(PAGE_SIZE);
-
-                // Preserve data outside the hole in partial boundary pages.
-                if aligned_end <= aligned_offset {
-                    return page_cache.fill_zeros(offset..end);
-                }
-                page_cache.fill_zeros(offset..aligned_offset)?;
-                page_cache.fill_zeros(aligned_end..end)?;
-                page_cache.evict_range(aligned_offset..aligned_end)
+            FallocMode::PunchHoleKeepSize => self.punch_hole(offset, len)?,
+            _ => {
+                return Err(errno!(
+                    EOPNOTSUPP,
+                    "fallocate with the specified flags is not supported"
+                ));
             }
-            _ => Err(errno!(
-                EOPNOTSUPP,
-                "fallocate with the specified flags is not supported"
-            )),
         }
+
+        self.metadata.lock().set_mtime_ctime(now());
+        Ok(())
     }
 
     fn extension(&self) -> &Extension {
