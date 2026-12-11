@@ -10,7 +10,7 @@ use ostd::cpu::{CpuId, CpuSet};
 use crate::prelude::*;
 
 /// A task to be executed by a worker thread.
-pub(crate) struct WorkItem {
+pub struct WorkItem {
     work_func: Box<dyn Fn() + Send + Sync>,
     cpu_affinity: CpuSet,
     was_pending: AtomicBool,
@@ -20,7 +20,7 @@ pub(crate) struct WorkItem {
 intrusive_adapter!(pub(super) WorkItemAdapter = Arc<WorkItem>: WorkItem { link: LinkedListAtomicLink });
 
 impl WorkItem {
-    pub(crate) fn new(work_func: Box<dyn Fn() + Send + Sync>) -> Arc<WorkItem> {
+    pub fn new(work_func: Box<dyn Fn() + Send + Sync>) -> Arc<WorkItem> {
         let cpu_affinity = CpuSet::new_full();
         Arc::new(WorkItem {
             work_func,

@@ -18,7 +18,7 @@ macro_rules! __log_prefix {
 }
 
 use alloc::{sync::Arc, vec};
-use core::fmt::Debug;
+use core::{fmt::Debug, num::NonZeroU32};
 
 use aster_core::prelude::*;
 use aster_drm::{
@@ -34,6 +34,7 @@ use aster_drm::{
             connector::{
                 DrmConnector, DrmConnectorProbeState, DrmConnectorStatus, DrmConnectorType,
             },
+            crtc::{DrmCrtc, vblank},
             encoder::DrmEncoderType,
             framebuffer::DrmFramebuffer,
             plane::DrmPlaneType,
@@ -50,6 +51,7 @@ use component::{ComponentInitError, init_component};
 
 const SIMPLEDRM_NAME: &str = "simpledrm";
 const SIMPLEDRM_DESC: &str = "DRM driver for simple-framebuffer platform devices";
+const SIMPLEDRM_VREFRESH_HZ: u32 = 60;
 
 #[init_component(process)]
 fn init() -> Result<(), ComponentInitError> {
@@ -108,6 +110,8 @@ impl SimpleDrmDevice {
         builder.attach_plane_to_crtc(primary, crtc)?;
         builder.attach_encoder_to_crtc(encoder, crtc)?;
         builder.attach_connector_to_encoder(connector, encoder)?;
+
+        builder.set_crtc_vblank_timer(crtc, NonZeroU32::new(SIMPLEDRM_VREFRESH_HZ).unwrap())?;
 
         let width = u32::try_from(boot_framebuffer.width())?;
         let height = u32::try_from(boot_framebuffer.height())?;
@@ -224,7 +228,6 @@ impl DrmKmsOps for SimpleDrmDevice {
     }
 
     fn probe_connector(&self, _connector: &DrmConnector) -> Result<DrmConnectorProbeState> {
-        const SIMPLEDRM_VREFRESH_HZ: u32 = 60;
         const SIMPLEDRM_ASSUMED_DPI: u32 = 96;
 
         let width = u32::try_from(self.boot_framebuffer.width())?;
@@ -269,5 +272,13 @@ impl DrmKmsOps for SimpleDrmDevice {
         }
 
         Ok(())
+    }
+
+    fn enable_vblank(&self, crtc: &DrmCrtc) -> Result<()> {
+        vblank::drm_vblank_start_timer(crtc)
+    }
+
+    fn disable_vblank(&self, crtc: &DrmCrtc) {
+        vblank::drm_vblank_stop_timer(crtc);
     }
 }

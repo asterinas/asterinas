@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::sync::Weak;
+use alloc::sync::{Arc, Weak};
+use core::num::NonZeroU32;
 
-use crate::kms::objects::{
-    KmsObjectId, KmsObjectIndex, OwnedKmsObjectId, plane::DrmPlane,
-    property::DrmPropertyAttachments,
+use aster_core::prelude::*;
+
+use self::vblank::DrmVblank;
+use crate::kms::{
+    DrmKmsOps,
+    objects::{
+        KmsObjectId, KmsObjectIndex, OwnedKmsObjectId, plane::DrmPlane,
+        property::DrmPropertyAttachments,
+    },
 };
+
+pub mod vblank;
+mod vblank_timer;
 
 /// A display pipeline that scans out planes using a display mode.
 #[derive(Debug)]
-pub(crate) struct DrmCrtc {
+pub struct DrmCrtc {
     id: OwnedKmsObjectId,
     index: KmsObjectIndex,
     config: DrmCrtcConfig,
     properties: DrmPropertyAttachments,
+    vblank: Arc<DrmVblank>,
 }
 
 impl DrmCrtc {
@@ -22,12 +33,14 @@ impl DrmCrtc {
         index: KmsObjectIndex,
         config: DrmCrtcConfig,
         properties: DrmPropertyAttachments,
+        vblank_refresh_hz: Option<NonZeroU32>,
     ) -> Self {
         Self {
             id,
             index,
             config,
             properties,
+            vblank: DrmVblank::new(vblank_refresh_hz),
         }
     }
 
@@ -49,6 +62,25 @@ impl DrmCrtc {
 
     pub(crate) fn properties(&self) -> &DrmPropertyAttachments {
         &self.properties
+    }
+
+    pub(crate) fn vblank(&self) -> &Arc<DrmVblank> {
+        &self.vblank
+    }
+
+    pub(crate) fn enable_vblank(&self, kms_ops: &dyn DrmKmsOps) -> Result<()> {
+        self.vblank.enable();
+        if let Err(error) = kms_ops.enable_vblank(self) {
+            self.vblank.disable();
+            return Err(error);
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn disable_vblank(&self, kms_ops: &dyn DrmKmsOps) {
+        kms_ops.disable_vblank(self);
+        self.vblank.disable();
     }
 }
 
