@@ -149,7 +149,7 @@ which are summarized in the table below.
 | 126     | capset                 | ✅             | [⚠️](syscall-flag-coverage/namespaces-cgroups-and-security/#capget-and-capset) |
 | 127     | rt_sigpending          | ✅             | 💯 |
 | 128     | rt_sigtimedwait        | ✅             | 💯 |
-| 129     | rt_sigqueueinfo        | ❌             | N/A |
+| 129     | rt_sigqueueinfo        | ✅             | 💯 |
 | 130     | rt_sigsuspend          | ✅             | 💯 |
 | 131     | sigaltstack            | ✅             | 💯 |
 | 132     | utime                  | ✅             | 💯 |

@@ -68,6 +68,7 @@ fi
 ./signal/parent_death_signal
 ./signal/pidfd_send_signal
 ./signal/rt_sigpending
+./signal/rt_sigqueueinfo
 ./signal/signal_fd
 ./signal/signal_test2
 ./signal/syscall_restart
