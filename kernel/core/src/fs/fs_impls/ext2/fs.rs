@@ -191,6 +191,8 @@ impl Ext2 {
             self_ref: weak_self.clone(),
         });
 
+        // The VFS root_inode() callback cannot return an error.
+        ext2.root_inode()?;
         Ok(ext2)
     }
 

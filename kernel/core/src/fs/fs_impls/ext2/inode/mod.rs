@@ -313,6 +313,9 @@ impl TryFrom<&RawInode> for InodeDesc {
         if type_ == InodeType::SymLink && size >= BLOCK_SIZE as u64 {
             return Err(errno!(EUCLEAN, "corrupted symlink on disk"));
         }
+        if type_ == InodeType::Dir && (size == 0 || !size.is_multiple_of(BLOCK_SIZE as u64)) {
+            return Err(errno!(EUCLEAN, "invalid directory size on disk"));
+        }
         if size > i64::MAX as u64 {
             return Err(errno!(EUCLEAN, "corrupted inode on disk"));
         }
@@ -721,8 +724,27 @@ bitflags! {
 
 #[cfg(ktest)]
 mod test {
+    use ostd::prelude::ktest;
+
     use super::*;
     use crate::fs::fs_impls::ext2::test_utils::{self, RawInodeBuilder};
+
+    #[ktest]
+    fn directory_size_must_be_nonzero_and_block_aligned() {
+        let mut raw = RawInodeBuilder::new(InodeType::Dir as u16 | 0o755).build();
+        for size in [0, BLOCK_SIZE as u32 + 1] {
+            raw.size_lo = size;
+            test_utils::assert_errno!(InodeDesc::try_from(&raw), Errno::EUCLEAN);
+        }
+
+        raw.size_lo = BLOCK_SIZE as u32;
+        assert!(InodeDesc::try_from(&raw).is_ok());
+
+        let file = RawInodeBuilder::new(InodeType::File as u16 | 0o644)
+            .size_lo(1)
+            .build();
+        assert!(InodeDesc::try_from(&file).is_ok());
+    }
 
     /// Reads a `RawInode` directly from the test fixture's disk image.
     pub(super) fn read_raw_inode_from_disk(f: &test_utils::Ext2Fixture, ino: u32) -> RawInode {
