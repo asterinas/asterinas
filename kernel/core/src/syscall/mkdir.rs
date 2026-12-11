@@ -31,11 +31,20 @@ pub(super) fn sys_mkdirat(
             .into_parent_and_basename()?
     };
 
-    let inode_mode = {
-        let mask_mode = mode & !fs_ref.umask().get();
-        InodeMode::from_bits_truncate(mask_mode)
-    };
-    dir_path.new_child(&name, InodeType::Dir, inode_mode)?;
+    // A new directory inherits the group and the set-group-ID bit from a
+    // set-group-ID parent, as Linux's `inode_init_owner()` does.
+    let parent_mode = dir_path.mode()?;
+    let inherit_setgid = parent_mode.contains(InodeMode::S_ISGID);
+
+    let mut inode_mode = InodeMode::from_bits_truncate(mode & !fs_ref.umask().get());
+    if inherit_setgid {
+        inode_mode |= InodeMode::S_ISGID;
+    }
+
+    let new_dir = dir_path.new_child(&name, InodeType::Dir, inode_mode)?;
+    if inherit_setgid {
+        new_dir.set_group(dir_path.group()?)?;
+    }
     fs::vfs::notify::on_mkdir(&dir_path, || name);
     Ok(SyscallReturn::Return(0))
 }
