@@ -14,51 +14,32 @@
 
 #include "../../common/test.h"
 
-static int prepare_removed_target(void)
+static void prepare_removed_target(void)
 {
 	const char *dir = "/tmp/repro_dentry_dup";
 
-	rmdir(dir);
-	if (mkdir(dir, 0755) < 0) {
-		perror("mkdir 1");
-		return 1;
-	}
-	if (chdir(dir) < 0) {
-		perror("chdir");
-		return 1;
-	}
-	if (rmdir(dir) < 0) {
-		perror("rmdir");
-		return 1;
-	}
-	if (mkdir(dir, 0755) < 0) {
-		perror("mkdir 2");
-		return 1;
-	}
+	CHECK(mkdir(dir, 0755));
+	CHECK(chdir(dir));
+	CHECK(rmdir(dir));
+	CHECK(mkdir(dir, 0755));
 
-	int fd = open("/tmp/repro_dentry_dup/a", O_CREAT | O_RDWR, 0644);
-	if (fd < 0) {
-		perror("open a");
-		return 1;
-	}
-	close(fd);
-
-	return 0;
+	int fd = CHECK(open("/tmp/repro_dentry_dup/a", O_CREAT | O_RDWR, 0644));
+	CHECK(close(fd));
 }
 
 FN_TEST(rename_into_removed_target_dir)
 {
 	struct stat st;
-	int cwd = CHECK(open(".", O_RDONLY | O_DIRECTORY));
+	int cwd = TEST_SUCC(open(".", O_RDONLY | O_DIRECTORY));
 
-	CHECK_WITH(prepare_removed_target(), _ret == 0);
+	prepare_removed_target();
 	TEST(rename("/tmp/repro_dentry_dup/a", "b"), ENOENT, _ret == -1);
 	TEST_RES(lstat("/tmp/repro_dentry_dup/a", &st),
 		 _ret == 0 && S_ISREG(st.st_mode));
 	TEST_ERRNO(lstat("b", &st), ENOENT);
 
-	CHECK(fchdir(cwd));
-	CHECK(close(cwd));
+	TEST_SUCC(fchdir(cwd));
+	TEST_SUCC(close(cwd));
 	TEST_SUCC(unlink("/tmp/repro_dentry_dup/a"));
 	TEST_SUCC(rmdir("/tmp/repro_dentry_dup"));
 }
@@ -72,14 +53,14 @@ END_TEST()
 
 FN_TEST(rename_over_empty_directory_preserves_source)
 {
-	struct stat source, old_target, observed;
+	struct stat source = { 0 }, old_target = { 0 }, observed;
 
-	CHECK(mkdir(OVERWRITE_DIR, 0700));
-	CHECK(mkdir(SOURCE_DIR, 0700));
-	CHECK(mkdir(TARGET_DIR, 0700));
-	int old_fd = CHECK(open(TARGET_DIR, O_RDONLY | O_DIRECTORY));
-	CHECK(stat(SOURCE_DIR, &source));
-	CHECK(fstat(old_fd, &old_target));
+	TEST_SUCC(mkdir(OVERWRITE_DIR, 0700));
+	TEST_SUCC(mkdir(SOURCE_DIR, 0700));
+	TEST_SUCC(mkdir(TARGET_DIR, 0700));
+	int old_fd = TEST_SUCC(open(TARGET_DIR, O_RDONLY | O_DIRECTORY));
+	TEST_SUCC(stat(SOURCE_DIR, &source));
+	TEST_SUCC(fstat(old_fd, &old_target));
 
 	TEST_SUCC(rename(SOURCE_DIR, TARGET_DIR));
 	TEST_ERRNO(lstat(SOURCE_DIR, &observed), ENOENT);
@@ -90,8 +71,8 @@ FN_TEST(rename_over_empty_directory_preserves_source)
 		 _ret == 0 && observed.st_dev == old_target.st_dev &&
 			 observed.st_ino == old_target.st_ino);
 
-	int fd = CHECK(open(INCOMING, O_CREAT | O_EXCL | O_WRONLY, 0600));
-	CHECK(close(fd));
+	int fd = TEST_SUCC(open(INCOMING, O_CREAT | O_EXCL | O_WRONLY, 0600));
+	TEST_SUCC(close(fd));
 	TEST_SUCC(rename(INCOMING, MOVED_FILE));
 	TEST_RES(stat(MOVED_FILE, &observed),
 		 _ret == 0 && S_ISREG(observed.st_mode));
