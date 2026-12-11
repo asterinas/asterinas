@@ -35,8 +35,8 @@ impl<Message> MessageQueue<Message> {
 
     /// Returns whether the message queue contains errors.
     ///
-    /// Currently, the message queue contains errors only if the queue is full but the kernel still
-    /// wants to enqueue new messages.
+    /// Currently, the message queue contains errors only if the queue is full
+    /// but the kernel or a multicast sender still wants to enqueue new messages.
     pub(super) fn has_errors(&self) -> bool {
         self.error.is_some()
     }
@@ -83,11 +83,7 @@ impl<Message: QueueableMessage> MessageQueue<Message> {
     pub(self) fn enqueue(&mut self, message: Message) -> bool {
         let length = message.total_len();
 
-        // Currently, we don't support sending netlink messages between user spaces, so only the
-        // kernel can enqueue new messages. If the kernel fails to enqueue a new message, `ENOBUFS`
-        // will be returned when userspace calls `recv`.
         if NETLINK_DEFAULT_BUF_SIZE - self.total_length < length {
-            self.error = Some(errno!(ENOBUFS, "the receive buffer is full",));
             return false;
         }
 
@@ -99,13 +95,37 @@ impl<Message: QueueableMessage> MessageQueue<Message> {
 }
 
 impl<Message: QueueableMessage> MessageReceiver<Message> {
-    pub(super) fn enqueue_message(&self, message: Message) {
-        let is_ok = self.message_queue.lock().enqueue(message);
-        if is_ok {
-            self.pollee.notify(IoEvents::IN);
+    pub(super) fn enqueue_message_with_async_error(&self, message: Message) -> Result<()> {
+        let result = {
+            let mut queue = self.message_queue.lock();
+            if queue.enqueue(message) {
+                Ok(())
+            } else {
+                let error = errno!(ENOBUFS, "the receive buffer is full");
+                queue.error = Some(error);
+                Err(error)
+            }
+        };
+
+        self.pollee.notify(if result.is_ok() {
+            IoEvents::IN
         } else {
-            self.pollee.notify(IoEvents::ERR);
+            IoEvents::ERR
+        });
+        result
+    }
+
+    /// Tries to enqueue a message, returning `EAGAIN` if the queue is full.
+    pub(super) fn enqueue_message(&self, message: Message) -> Result<()> {
+        if !self.message_queue.lock().enqueue(message) {
+            return Err(errno!(
+                EAGAIN,
+                "the receive buffer of the destination socket is full"
+            ));
         }
+
+        self.pollee.notify(IoEvents::IN);
+        Ok(())
     }
 }
 
