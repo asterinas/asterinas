@@ -23,7 +23,6 @@ PtyTest.SignalCharConsumedWhenISIGEnabled
 PtyTest.SwitchCanonToNoncanon
 PtyTest.SwitchNoncanonToCanonNoNewlineBig
 PtyTest.SwitchTwiceMultiline
-PtyTest.TCFLSH*
 PtyTest.TCSBRKSucceeds
 PtyTest.TermiosICANONEOF
 PtyTest.TermiosICANONNewline

@@ -46,6 +46,11 @@ pub(crate) trait TtyDriver: Send + Sync + 'static {
     /// This method should return `false` if the output buffer is full.
     fn can_push(&self) -> bool;
 
+    /// Discards the TTY's pending output that has not been transmitted.
+    ///
+    /// This method is called when the output queues of the TTY are flushed.
+    fn flush_output(&self) {}
+
     /// Notifies that the input buffer now has room for new characters.
     ///
     /// This method should be called when the state of [`Tty::can_push`] changes from `false` to
@@ -53,6 +58,11 @@ pub(crate) trait TtyDriver: Send + Sync + 'static {
     ///
     /// [`Tty::can_push`]: super::Tty::can_push
     fn notify_input(&self);
+
+    /// Notifies that the TTY's pending input has been discarded.
+    ///
+    /// This method is called when the input queues of the TTY are drained.
+    fn on_input_flush(&self) {}
 
     /// Notifies that the TTY termios is changed.
     ///
