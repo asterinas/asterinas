@@ -292,7 +292,7 @@ impl MountNamespace {
 
         root_mount.try_walk_tree(|mount| {
             let root_dentry = mount.root_dentry();
-            if checked_root_dentries.insert(root_dentry.key())
+            if checked_root_dentries.insert(Arc::as_ptr(root_dentry))
                 && self.would_form_mnt_ns_loop(root_dentry)
             {
                 return Err(errno!(
