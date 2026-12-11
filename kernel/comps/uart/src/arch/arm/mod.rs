@@ -7,10 +7,7 @@ use ostd::arch::{
 };
 use spin::Once;
 
-use crate::{
-    alloc::string::ToString,
-    console::{Uart, UartConsole, UartMut},
-};
+use crate::console::{Uart, UartConsole, UartMut};
 
 /// IRQ line for UART serial.
 static IRQ_LINE: Once<MappedIrqLine> = Once::new();
@@ -27,10 +24,7 @@ pub(super) fn init() {
 
     let uart_console = UartConsole::new(uart);
 
-    aster_console::register_device(
-        aster_console::UART_CONSOLE_NAME.to_string(),
-        uart_console.clone(),
-    );
+    crate::register_uart_console(uart_console.clone());
 
     irq_line.on_active(move |_| uart_console.trigger_input_callbacks());
     IRQ_LINE.call_once(move || irq_line);
