@@ -370,7 +370,7 @@ pub(crate) fn handle_user_signal(
     // Clone and reset the FPU context.
     let supp = ctx.thread_local.supp_user_context();
     let fpu_context = supp.fpu().get();
-    let fpu_context_bytes = fpu_context.as_bytes();
+    let fpu_context_size = fpu_context.as_bytes().len();
     supp.fpu().set(FpuContext::new());
 
     cfg_select! {
@@ -378,8 +378,7 @@ pub(crate) fn handle_user_signal(
             // Align the FPU context address to the 64-byte boundary so that the
             // user program can use the XSAVE/XRSTOR instructions at that address,
             // if necessary.
-            let fpu_context_addr =
-                alloc_aligned_in_user_stack(stack_pointer, fpu_context_bytes.len(), 64);
+            let fpu_context_addr = alloc_aligned_in_user_stack(stack_pointer, fpu_context_size, 64);
             let ucontext_addr = alloc_aligned_in_user_stack(
                 fpu_context_addr,
                 size_of::<ucontext_t>(),
@@ -398,17 +397,23 @@ pub(crate) fn handle_user_signal(
             // Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L30-L36>.
             let ucontext_addr = alloc_aligned_in_user_stack(
                 stack_pointer,
-                size_of::<ucontext_t>() + fpu_context_bytes.len(),
+                size_of::<ucontext_t>() + fpu_context_size,
                 align_of::<ucontext_t>(),
             );
             let fpu_context_addr = (ucontext_addr as usize) + size_of::<ucontext_t>();
+
+            let mut fpu_context = fpu_context;
+            crate::arch::signal::prepare_fpu_context_for_signal_frame(
+                &mut fpu_context,
+                fpu_context_addr,
+            );
         }
         any(target_arch = "loongarch64", target_arch = "aarch64") => {
             // FIXME: Allocate the FPU context.
             // Example: <https://elixir.bootlin.com/linux/v6.15.7/source/arch/loongarch/kernel/signal.c#L848>
             let ucontext_addr = alloc_aligned_in_user_stack(
                 stack_pointer,
-                size_of::<ucontext_t>() + fpu_context_bytes.len(),
+                size_of::<ucontext_t>() + fpu_context_size,
                 align_of::<ucontext_t>(),
             );
             // FIXME: Set the FPU flags
@@ -420,7 +425,7 @@ pub(crate) fn handle_user_signal(
         }
     }
 
-    user_space.write_bytes(fpu_context_addr as _, fpu_context_bytes)?;
+    user_space.write_bytes(fpu_context_addr as _, fpu_context.as_bytes())?;
     user_space.write_val(ucontext_addr as _, &ucontext)?;
 
     // Align the SP to the 16-byte boundary. This is required by the x86-64 ABI before calling any

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
+#include <sys/ucontext.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,6 +24,7 @@ static size_t vlenb;
 
 static uint8_t pattern_a[MAX_VLENB];
 static uint8_t pattern_b[MAX_VLENB];
+static uint8_t pattern_c[MAX_VLENB];
 
 /*
  * Loads `v1` from `in`, makes a system call, and stores `v1` to `out`.
@@ -93,6 +95,7 @@ FN_SETUP(detect_vector)
 
 	fill_pattern(pattern_a, 0x11);
 	fill_pattern(pattern_b, 0x77);
+	fill_pattern(pattern_c, 0xc3);
 }
 END_SETUP()
 
@@ -251,5 +254,159 @@ FN_TEST(execve_resets_vector_registers)
 	TEST_RES(waitpid(pid, &status, 0),
 		 _ret == pid && WIFEXITED(status) &&
 			 WEXITSTATUS(status) == EXIT_SUCCESS);
+}
+END_TEST()
+
+/*
+ * The vector state in the signal frame, which follows the floating-point
+ * area (`union __riscv_fp_state`) and the vector extension header.
+ *
+ * See `struct __riscv_v_ext_state` in Linux's `asm/ptrace.h`.
+ */
+struct v_ext_state {
+	unsigned long vstart;
+	unsigned long vl;
+	unsigned long vtype;
+	unsigned long vcsr;
+	unsigned long vlenb;
+	void *datap;
+};
+
+#define FP_AREA_SIZE 528
+#define FIRST_HDR_OFFSET 520
+#define RISCV_V_MAGIC 0x53465457
+
+enum handler_mode {
+	// Check the signal frame and clobber `v1`.
+	MODE_CHECK,
+	// Change `v1` in the signal frame.
+	MODE_EDIT,
+	// Point `datap` to another buffer with a different `v1`.
+	MODE_RELOCATE,
+	// Remove the vector state from the signal frame and clobber `v1`.
+	MODE_REMOVE,
+};
+
+static volatile enum handler_mode handler_mode;
+static volatile int frame_ok;
+static uint8_t relocated_regs[32 * MAX_VLENB] __attribute__((aligned(16)));
+
+static void clobber_v1(const uint8_t *pattern)
+{
+	asm volatile(".option push\n"
+		     ".option arch, +v\n"
+		     "vsetvli t0, x0, e8, m1, ta, ma\n"
+		     "vle8.v v1, (%0)\n"
+		     ".option pop\n"
+		     :
+		     : "r"(pattern)
+		     : "t0", "memory");
+}
+
+static void vector_signal_handler(int sig, siginfo_t *info, void *ucontext)
+{
+	ucontext_t *uc = ucontext;
+	uint8_t *fp_area = (uint8_t *)&uc->uc_mcontext.__fpregs;
+	volatile uint32_t *hdr = (uint32_t *)(fp_area + FIRST_HDR_OFFSET);
+	struct v_ext_state *state =
+		(struct v_ext_state *)(fp_area + FP_AREA_SIZE);
+	uint8_t *regs = state->datap;
+
+	(void)sig;
+	(void)info;
+
+	frame_ok = hdr[0] == RISCV_V_MAGIC &&
+		   hdr[1] == 8 + sizeof(*state) + 32 * vlenb &&
+		   state->vlenb == vlenb && regs == (uint8_t *)(state + 1) &&
+		   memcmp(regs + vlenb, pattern_a, vlenb) == 0;
+
+	// Do not touch an unexpected signal frame.
+	switch (frame_ok ? handler_mode : MODE_CHECK) {
+	case MODE_CHECK:
+		break;
+	case MODE_EDIT:
+		memcpy(regs + vlenb, pattern_c, vlenb);
+		break;
+	case MODE_RELOCATE:
+		memcpy(relocated_regs, regs, 32 * vlenb);
+		memcpy(relocated_regs + vlenb, pattern_c, vlenb);
+		state->datap = relocated_regs;
+		break;
+	case MODE_REMOVE:
+		hdr[0] = 0;
+		hdr[1] = 0;
+		break;
+	}
+
+	// Clobber `v1` last, since library functions may use vector registers.
+	clobber_v1(pattern_b);
+}
+
+FN_SETUP(install_vector_signal_handler)
+{
+	if (!has_vector)
+		return;
+
+	struct sigaction sa = { .sa_sigaction = vector_signal_handler,
+				.sa_flags = SA_SIGINFO };
+	CHECK(sigaction(SIGUSR1, &sa, NULL));
+}
+END_SETUP()
+
+/*
+ * Sends SIGUSR1 to the current process with `v1` set to pattern A, and stores
+ * `v1` to `out` after the signal handler returns.
+ */
+static long raise_with_v1(enum handler_mode mode, uint8_t *out)
+{
+	handler_mode = mode;
+	frame_ok = 0;
+	return syscall_with_v1(SYS_kill, getpid(), SIGUSR1, 0, pattern_a, out);
+}
+
+FN_TEST(signal_frame_saves_vector_state)
+{
+	SKIP_TEST_IF(!has_vector);
+
+	uint8_t v1[MAX_VLENB];
+
+	TEST_RES(raise_with_v1(MODE_CHECK, v1), _ret == 0 && frame_ok);
+	// The handler clobbers `v1`, but the original value is restored.
+	TEST_RES(memcmp(v1, pattern_a, vlenb), _ret == 0);
+}
+END_TEST()
+
+FN_TEST(signal_frame_edits_are_restored)
+{
+	SKIP_TEST_IF(!has_vector);
+
+	uint8_t v1[MAX_VLENB];
+
+	TEST_RES(raise_with_v1(MODE_EDIT, v1), _ret == 0 && frame_ok);
+	TEST_RES(memcmp(v1, pattern_c, vlenb), _ret == 0);
+}
+END_TEST()
+
+FN_TEST(signal_frame_relocated_datap_is_followed)
+{
+	SKIP_TEST_IF(!has_vector);
+
+	uint8_t v1[MAX_VLENB];
+
+	TEST_RES(raise_with_v1(MODE_RELOCATE, v1), _ret == 0 && frame_ok);
+	TEST_RES(memcmp(v1, pattern_c, vlenb), _ret == 0);
+}
+END_TEST()
+
+FN_TEST(signal_frame_without_vector_state)
+{
+	SKIP_TEST_IF(!has_vector);
+
+	uint8_t v1[MAX_VLENB];
+
+	// Without the vector state in the signal frame, the current vector
+	// registers (clobbered by the handler) are kept.
+	TEST_RES(raise_with_v1(MODE_REMOVE, v1), _ret == 0 && frame_ok);
+	TEST_RES(memcmp(v1, pattern_b, vlenb), _ret == 0);
 }
 END_TEST()
