@@ -12,7 +12,7 @@ use crate::arch::ptrace as arch_ptrace;
 use crate::{
     prelude::*,
     process::{
-        CloneArgs, CloneFlags, Process, WaitOptions,
+        CloneArgs, CloneFlags, Process, WaitOptions, exit,
         signal::{
             DequeuedSignal, PauseReason,
             c_types::siginfo_t,
@@ -40,14 +40,22 @@ impl PosixThread {
         self.tracee_status.get().and_then(|status| status.tracer())
     }
 
+    /// Runs `f` with the current tracer while holding the tracee state lock.
+    ///
+    /// This serializes `f` against concurrent tracer attachment and detachment.
+    pub(in crate::process) fn with_tracer(&self, f: impl FnOnce(Option<&Arc<Thread>>)) {
+        let status = self.tracee_status.call_once(TraceeStatus::new);
+        status.with_tracer(f);
+    }
+
     /// Sets the tracer of this thread.
     ///
     /// # Errors
     ///
-    /// Returns `EPERM` if this thread is already being traced.
-    fn set_tracer(&self, tracer: Weak<Thread>) -> Result<()> {
+    /// Returns `EPERM` if this thread has exited or is already being traced.
+    fn set_tracer(&self, tracer: Weak<Thread>, tracee_thread: &Thread) -> Result<()> {
         let status = self.tracee_status.call_once(TraceeStatus::new);
-        status.set_tracer(tracer)
+        status.set_tracer(tracer, tracee_thread)
     }
 
     /// Detaches the tracer of this thread.
@@ -286,7 +294,7 @@ impl PosixThread {
     ///
     /// # Errors
     ///
-    /// Returns `EPERM` if the tracee is already being traced.
+    /// Returns `EPERM` if the tracee has already exited or is already being traced.
     ///
     /// # Panics
     ///
@@ -304,7 +312,7 @@ impl PosixThread {
 
         let tracees = self.tracees.call_once(|| Mutex::new(BTreeMap::new()));
 
-        // Lock order: tracer.tracees -> tracee.tracee_status
+        // Lock order: PID table (if held) -> tracer.tracees -> tracee.tracee_status
         let mut tracees = tracees.lock();
         if tracer_thread.is_exited() {
             // Pretend that the tracer immediately detaches the tracee,
@@ -314,14 +322,22 @@ impl PosixThread {
         }
 
         let tracee = tracee_thread.as_posix_thread().unwrap();
-        tracee.set_tracer(Arc::downgrade(tracer_thread))?;
-        tracees.insert(tracee.tid(), tracee_thread);
+        let process = tracee.process();
+        tracee.set_tracer(Arc::downgrade(tracer_thread), &tracee_thread)?;
+
+        tracees.insert(
+            tracee.tid(),
+            Tracee {
+                thread: tracee_thread,
+                process,
+            },
+        );
 
         Ok(())
     }
 
     /// Returns the tracee map of this thread if it is a tracer.
-    pub(in crate::process) fn tracees(&self) -> Option<&Mutex<BTreeMap<Tid, Arc<Thread>>>> {
+    pub(in crate::process) fn tracees(&self) -> Option<&Mutex<BTreeMap<Tid, Tracee>>> {
         self.tracees.get()
     }
 
@@ -332,7 +348,7 @@ impl PosixThread {
     /// Returns `ESRCH` if there is no tracee with the given tid.
     pub(crate) fn get_tracee(&self, tid: Tid) -> Result<Arc<Thread>> {
         self.tracees()
-            .and_then(|tracees| tracees.lock().get(&tid).cloned())
+            .and_then(|tracees| tracees.lock().get(&tid).map(|tracee| tracee.thread.clone()))
             .ok_or_else(|| errno!(ESRCH, "no such tracee"))
     }
 
@@ -342,30 +358,43 @@ impl PosixThread {
             return;
         };
 
-        let mut tracees_to_kill = Vec::new();
-
-        // Lock order: tracer.tracees -> tracee.tracee_status
-        let tracees = tracees.lock();
-        for tracee_thread in tracees.values() {
-            let tracee = tracee_thread.as_posix_thread().unwrap();
+        let tracer_process = self.weak_process().upgrade();
+        let tracees = core::mem::take(&mut *tracees.lock());
+        for Tracee { thread, process } in tracees.into_values() {
+            let tracee = thread.as_posix_thread().unwrap();
+            let mut is_zombie = false;
             let mut needs_kill = false;
             tracee.detach_tracer_with(|state| {
-                if state.options.contains(PtraceOptions::PTRACE_O_EXITKILL) {
-                    needs_kill = true;
-                }
+                needs_kill = state.options.contains(PtraceOptions::PTRACE_O_EXITKILL);
+                is_zombie = process.status().is_zombie();
             });
+
+            if is_zombie && Arc::ptr_eq(&process.main_thread(), &thread) {
+                if let Some(parent) = tracer_process.as_ref()
+                    && process.parent().pid() == parent.pid()
+                {
+                    // `exit_process` already sent the child-death signal to the parent
+                    // because the tracer was in the parent process; just wake any
+                    // sibling waiters now that the tracee is detached.
+                    parent.children_wait_queue().wake_all();
+                } else {
+                    exit::send_child_death_signal(&process);
+                }
+            }
             if needs_kill {
-                tracees_to_kill.push(tracee_thread.clone());
+                tracee.enqueue_signal(Box::new(KernelSignal::new(SIGKILL)));
             }
         }
-
-        drop(tracees);
-
-        for tracee in tracees_to_kill {
-            let tracee = tracee.as_posix_thread().unwrap();
-            tracee.enqueue_signal(Box::new(KernelSignal::new(SIGKILL)));
-        }
     }
+}
+
+/// A tracee entry tracked by a tracer.
+///
+/// Holds a strong reference to the tracee's [`Process`] so an exited non-leader
+/// tracee remains waitable even if its real parent reaps the process first.
+pub(in crate::process) struct Tracee {
+    pub(in crate::process) thread: Arc<Thread>,
+    pub(in crate::process) process: Arc<Process>,
 }
 
 pub(super) struct TraceeStatus {
@@ -385,8 +414,17 @@ impl TraceeStatus {
         self.state.lock().tracer()
     }
 
-    fn set_tracer(&self, tracer: Weak<Thread>) -> Result<()> {
+    fn with_tracer(&self, f: impl FnOnce(Option<&Arc<Thread>>)) {
+        let state = self.state.lock();
+        let tracer = state.tracer();
+        f(tracer.as_ref());
+    }
+
+    fn set_tracer(&self, tracer: Weak<Thread>, tracee_thread: &Thread) -> Result<()> {
         let mut state = self.state.lock();
+        if tracee_thread.is_exited() {
+            return Err(errno!(EPERM, "the tracee has exited"));
+        }
         if state.tracer().is_some() {
             return Err(errno!(EPERM, "the thread is already being traced"));
         }
@@ -402,7 +440,9 @@ impl TraceeStatus {
         // Hold the lock first to avoid race conditions.
         let mut state = self.state.lock();
 
+        detach_callback(&state);
         state.tracer = Weak::new();
+        state.options = PtraceOptions::empty();
         #[cfg(target_arch = "x86_64")]
         {
             if let Some(arch_state) = state.arch_state.as_mut() {
@@ -410,7 +450,6 @@ impl TraceeStatus {
             }
         }
         state.is_tracing_syscall = false;
-        detach_callback(&state);
         self.is_stopped.store(false, Ordering::Relaxed);
     }
 
@@ -530,7 +569,9 @@ impl TraceeStatus {
             siginfo.set_pid_uid_by(ctx);
             siginfo
         })));
-        tracer.process().children_wait_queue().wake_all();
+        if let Some(process) = tracer.weak_process().upgrade() {
+            process.children_wait_queue().wake_all();
+        }
 
         let waiter = Waiter::new_pair().0;
         if waiter
