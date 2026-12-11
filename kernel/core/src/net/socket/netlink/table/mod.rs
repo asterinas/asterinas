@@ -39,7 +39,7 @@ impl NetlinkSocketTable {
 pub(crate) trait SupportedNetlinkProtocol {
     type Message: 'static + Send;
 
-    /// The netlink protocol number, as reported by `SO_PROTOCOL`.
+    /// The netlink protocol ID.
     const PROTOCOL_ID: NetlinkProtocolId;
 
     fn socket_table() -> &'static RwMutex<ProtocolSocketTable<Self::Message>>;

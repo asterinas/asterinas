@@ -123,7 +123,7 @@ impl SocketOptionSet {
                 socket_type.set(socket.socket_type());
             }
             socket_protocol @ SocketProtocol => {
-                socket_protocol.set(socket.socket_protocol());
+                socket_protocol.set(socket.socket_protocol().unwrap_or(0));
             }
             socket_broadcast @ Broadcast => {
                 let broadcast = self.broadcast();
@@ -396,8 +396,8 @@ pub(in crate::net) trait GetSocketLevelOption {
     /// Returns the socket type.
     fn socket_type(&self) -> SockType;
 
-    /// Returns the protocol number reported by `SO_PROTOCOL`, such as `IPPROTO_TCP`.
-    fn socket_protocol(&self) -> i32;
+    /// Returns the socket protocol.
+    fn socket_protocol(&self) -> Option<i32>;
 
     /// Returns whether the socket is in listening state.
     fn is_listening(&self) -> bool;
