@@ -2,10 +2,9 @@
 
 #define _GNU_SOURCE
 
-#include "../../common/test.h"
+#include "../../common/capability.h"
 #include <sys/prctl.h>
 #include <sys/wait.h>
-#include <linux/capability.h>
 #include <linux/securebits.h>
 #include <unistd.h>
 
@@ -57,6 +56,26 @@ END_TEST()
 FN_TEST(set_invalid_bits)
 {
 	TEST_ERRNO(prctl(PR_SET_SECUREBITS, 1ULL << 30), EPERM);
+}
+END_TEST()
+
+FN_TEST(set_without_effective_setpcap)
+{
+	struct __user_cap_data_struct cap_data[2] = {};
+	int initial_bits = CHECK(prctl(PR_GET_SECUREBITS));
+
+	read_cap_data(cap_data);
+	uint32_t saved_effective = cap_data[0].effective;
+	cap_data[0].effective &= ~(1U << CAP_SETPCAP);
+	write_cap_data(cap_data);
+
+	TEST_ERRNO(prctl(PR_SET_SECUREBITS, initial_bits), EPERM);
+	TEST_ERRNO(prctl(PR_SET_SECUREBITS, initial_bits ^ SECBIT_KEEP_CAPS),
+		   EPERM);
+	TEST_RES(prctl(PR_GET_SECUREBITS), _ret == initial_bits);
+
+	cap_data[0].effective = saved_effective;
+	write_cap_data(cap_data);
 }
 END_TEST()
 

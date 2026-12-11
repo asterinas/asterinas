@@ -15,7 +15,7 @@ pub(super) fn sys_setuid(uid: i32, ctx: &Context) -> Result<SyscallReturn> {
     debug!("uid = {:?}", uid);
 
     let credentials = ctx.credentials_mut();
-    credentials.set_uid(uid)?;
+    credentials.set_uid(uid, ctx)?;
 
     Ok(SyscallReturn::Return(0))
 }
