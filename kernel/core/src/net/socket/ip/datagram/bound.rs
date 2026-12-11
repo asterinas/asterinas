@@ -39,6 +39,7 @@ impl BoundDatagram {
 
 impl datagram_common::Bound for BoundDatagram {
     type Endpoint = IpEndpoint;
+    type RecvMeta = ();
     type SendOptions = ();
 
     fn local_endpoint(&self) -> Self::Endpoint {
@@ -57,7 +58,7 @@ impl datagram_common::Bound for BoundDatagram {
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, Self::Endpoint)> {
+    ) -> Result<(RecvOutput, Self::Endpoint, Self::RecvMeta)> {
         let result = self
             .bound_socket
             .recv(flags.receive_behavior(), |packet, udp_metadata| {
@@ -72,7 +73,7 @@ impl datagram_common::Bound for BoundDatagram {
         match result {
             Ok((Ok(copied_len), endpoint, message_len)) => {
                 let output = RecvOutput::new_for_packet(flags, copied_len, message_len);
-                Ok((output, endpoint))
+                Ok((output, endpoint, ()))
             }
             Ok((Err(e), _, _)) => Err(e),
             Err(RecvError::Exhausted) => Err(errno!(EAGAIN, "the receive buffer is empty")),

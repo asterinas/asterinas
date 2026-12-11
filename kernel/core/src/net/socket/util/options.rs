@@ -10,7 +10,7 @@ use aster_bigtcp::socket::{
     NeedIfacePoll, TCP_RECV_BUF_LEN, TCP_SEND_BUF_LEN, UDP_RECV_PAYLOAD_LEN, UDP_SEND_PAYLOAD_LEN,
 };
 
-use super::{LingerOption, SocketTimeout};
+use super::{CUserCred, LingerOption, SocketTimeout};
 use crate::{
     net::socket::{
         netlink::NETLINK_DEFAULT_BUF_SIZE,
@@ -20,7 +20,7 @@ use crate::{
             SendTimeout, SocketOption, SocketType,
             macros::{sock_option_mut, sock_option_ref},
         },
-        unix::{CUserCred, UNIX_DATAGRAM_DEFAULT_BUF_SIZE, UNIX_STREAM_DEFAULT_BUF_SIZE},
+        unix::{UNIX_DATAGRAM_DEFAULT_BUF_SIZE, UNIX_STREAM_DEFAULT_BUF_SIZE},
     },
     prelude::*,
     process::{UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
@@ -157,8 +157,8 @@ impl SocketOptionSet {
                 socket_reuse_port.set(reuse_port);
             }
             socket_pass_cred @ PassCred => {
-                // This option only affects UNIX sockets. However, it also works well with other
-                // sockets for setting and getting.
+                // Only UNIX and Netlink sockets make use of this option.
+                // However, it also works well with other sockets for setting and getting.
                 let pass_cred = self.pass_cred();
                 socket_pass_cred.set(pass_cred);
             }
@@ -247,8 +247,8 @@ impl SocketOptionSet {
                 self.set_reuse_port(*reuse_port);
             }
             socket_pass_cred @ PassCred => {
-                // This option only affects UNIX sockets. However, it also works well with other
-                // sockets for setting and getting.
+                // Only UNIX and Netlink sockets make use of this option.
+                // However, it also works well with other sockets for setting and getting.
                 let pass_cred = socket_pass_cred.get().unwrap();
                 self.set_pass_cred(*pass_cred);
                 socket.set_pass_cred(*pass_cred);

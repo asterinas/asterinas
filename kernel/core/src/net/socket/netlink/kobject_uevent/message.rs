@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::{
-    net::socket::netlink::{
-        NetlinkSocketAddr, receiver::QueueableMessage, table::MulticastMessage,
+    net::socket::{
+        netlink::{NetlinkSocketAddr, receiver::QueueableMessage, table::MulticastMessage},
+        util::CUserCred,
     },
     prelude::*,
     util::MultiWrite,
@@ -16,20 +17,27 @@ use crate::{
 pub(crate) struct UeventMessage {
     raw: Arc<[u8]>,
     src_addr: NetlinkSocketAddr,
+    src_cred: CUserCred,
 }
 
 impl UeventMessage {
     /// Creates a new uevent message.
-    pub(super) fn new(payload: Vec<u8>, src_addr: NetlinkSocketAddr) -> Self {
+    pub(super) fn new(payload: Vec<u8>, src_addr: NetlinkSocketAddr, src_cred: CUserCred) -> Self {
         Self {
             raw: payload.into(),
             src_addr,
+            src_cred,
         }
     }
 
     /// Returns the source address of the uevent message.
     pub(super) fn src_addr(&self) -> &NetlinkSocketAddr {
         &self.src_addr
+    }
+
+    /// Returns the sender's credentials.
+    pub(super) fn src_cred(&self) -> CUserCred {
+        self.src_cred
     }
 
     /// Writes the uevent to the given `writer`.
