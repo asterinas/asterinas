@@ -7,8 +7,7 @@ use core::ops::Range;
 use ostd::{
     arch::{
         cpu::context::{
-            FpuContext, FsBase, GeneralRegs, GsBase, UserContext, X87_INITIAL_CONTROL_WORD,
-            XStateFeatures,
+            FpuContext, FsBase, GsBase, UserContext, X87_INITIAL_CONTROL_WORD, XStateFeatures,
         },
         trap::{USER_CS_VALUE, USER_SS_VALUE},
     },
@@ -90,7 +89,7 @@ impl CUserRegsStruct {
         for rule in REG_RULES {
             let value = match rule.policy {
                 Policy::Fixed(val) => val,
-                _ => (rule.get.unwrap())(user_context.general_regs()),
+                _ => (rule.get.unwrap())(user_context),
             };
             write_word(bytes, rule.offset, value);
         }
@@ -157,7 +156,7 @@ impl CUserRegsStruct {
                 _ => {
                     let rule = RegRule::for_offset(offset)
                         .expect("every other register has a rule in `REG_RULES`");
-                    rule.apply(new_user_context.general_regs_mut(), value)?;
+                    rule.apply(&mut new_user_context, value)?;
                 }
             }
         }
@@ -407,7 +406,7 @@ impl PtraceState {
             RegRule::for_offset(offset).expect("offset has been validated by `check_user_offset`");
         Ok(match rule.policy {
             Policy::Fixed(value) => value,
-            _ => (rule.get.unwrap())(self.user_context.general_regs()),
+            _ => (rule.get.unwrap())(&self.user_context),
         })
     }
 
@@ -445,7 +444,7 @@ impl PtraceState {
 
         let rule =
             RegRule::for_offset(offset).expect("offset has been validated by `check_user_offset`");
-        rule.apply(self.user_context.general_regs_mut(), value)
+        rule.apply(&mut self.user_context, value)
     }
 
     /// Enables single-step execution.
@@ -474,36 +473,101 @@ macro_rules! off {
 /// Defines the ptrace access rules for `CUserRegsStruct`.
 ///
 /// Each entry covers one `usize` field in `CUserRegsStruct` that is either
-/// backed by `GeneralRegs` or fixed to an ABI-defined value.
+/// backed by `UserContext` or fixed to an ABI-defined value.
 /// `orig_rax`, `fsbase`, and `gsbase` are handled separately because they are
-/// not stored in `GeneralRegs`.
+/// not stored in `UserContext`.
 const REG_RULES: &[RegRule] = &[
-    RegRule::rw(off!(rax), |r| r.rax, |r, v| r.rax = v, Policy::Set),
-    RegRule::rw(off!(rbx), |r| r.rbx, |r, v| r.rbx = v, Policy::Set),
-    RegRule::rw(off!(rcx), |r| r.rcx, |r, v| r.rcx = v, Policy::Set),
-    RegRule::rw(off!(rdx), |r| r.rdx, |r, v| r.rdx = v, Policy::Set),
-    RegRule::rw(off!(rsi), |r| r.rsi, |r, v| r.rsi = v, Policy::Set),
-    RegRule::rw(off!(rdi), |r| r.rdi, |r, v| r.rdi = v, Policy::Set),
-    RegRule::rw(off!(rbp), |r| r.rbp, |r, v| r.rbp = v, Policy::Set),
-    RegRule::rw(off!(r8), |r| r.r8, |r, v| r.r8 = v, Policy::Set),
-    RegRule::rw(off!(r9), |r| r.r9, |r, v| r.r9 = v, Policy::Set),
-    RegRule::rw(off!(r10), |r| r.r10, |r, v| r.r10 = v, Policy::Set),
-    RegRule::rw(off!(r11), |r| r.r11, |r, v| r.r11 = v, Policy::Set),
-    RegRule::rw(off!(r12), |r| r.r12, |r, v| r.r12 = v, Policy::Set),
-    RegRule::rw(off!(r13), |r| r.r13, |r, v| r.r13 = v, Policy::Set),
-    RegRule::rw(off!(r14), |r| r.r14, |r, v| r.r14 = v, Policy::Set),
-    RegRule::rw(off!(r15), |r| r.r15, |r, v| r.r15 = v, Policy::Set),
+    RegRule::rw(
+        off!(rax),
+        UserContext::rax,
+        UserContext::set_rax,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(rbx),
+        UserContext::rbx,
+        UserContext::set_rbx,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(rcx),
+        UserContext::rcx,
+        UserContext::set_rcx,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(rdx),
+        UserContext::rdx,
+        UserContext::set_rdx,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(rsi),
+        UserContext::rsi,
+        UserContext::set_rsi,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(rdi),
+        UserContext::rdi,
+        UserContext::set_rdi,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(rbp),
+        UserContext::rbp,
+        UserContext::set_rbp,
+        Policy::Set,
+    ),
+    RegRule::rw(off!(r8), UserContext::r8, UserContext::set_r8, Policy::Set),
+    RegRule::rw(off!(r9), UserContext::r9, UserContext::set_r9, Policy::Set),
+    RegRule::rw(
+        off!(r10),
+        UserContext::r10,
+        UserContext::set_r10,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(r11),
+        UserContext::r11,
+        UserContext::set_r11,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(r12),
+        UserContext::r12,
+        UserContext::set_r12,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(r13),
+        UserContext::r13,
+        UserContext::set_r13,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(r14),
+        UserContext::r14,
+        UserContext::set_r14,
+        Policy::Set,
+    ),
+    RegRule::rw(
+        off!(r15),
+        UserContext::r15,
+        UserContext::set_r15,
+        Policy::Set,
+    ),
     // These are more strict than Linux.
     RegRule::rw(
         off!(rsp),
-        |r| r.rsp,
-        |r, v| r.rsp = v,
+        UserContext::rsp,
+        UserContext::set_rsp,
         Policy::SetIf(is_user_addr),
     ),
     RegRule::rw(
         off!(rip),
-        |r| r.rip,
-        |r, v| r.rip = v,
+        UserContext::rip,
+        UserContext::set_rip,
         Policy::SetIf(is_user_addr),
     ),
     // Asterinas does not run 32-bit user code,
@@ -524,20 +588,20 @@ const _: () = {
 struct RegRule {
     /// Byte offset of this register inside `CUserRegsStruct`.
     offset: usize,
-    /// Read accessor on `GeneralRegs`, `None` for `Policy::Fixed`.
-    get: Option<fn(&GeneralRegs) -> usize>,
-    /// Write accessor on `GeneralRegs`, `None` for `Policy::Fixed`.
-    set: Option<fn(&mut GeneralRegs, usize)>,
+    /// Read accessor on `UserContext`, `None` for `Policy::Fixed`.
+    get: Option<fn(&UserContext) -> usize>,
+    /// Write accessor on `UserContext`, `None` for `Policy::Fixed`.
+    set: Option<fn(&mut UserContext, usize)>,
     /// Policy for validating user input when writing this register.
     policy: Policy,
 }
 
 impl RegRule {
-    /// Builds a rule for a `GeneralRegs`-backed register.
+    /// Builds a rule for a `UserContext`-backed register.
     const fn rw(
         offset: usize,
-        get: fn(&GeneralRegs) -> usize,
-        set: fn(&mut GeneralRegs, usize),
+        get: fn(&UserContext) -> usize,
+        set: fn(&mut UserContext, usize),
         policy: Policy,
     ) -> Self {
         Self {
@@ -564,16 +628,16 @@ impl RegRule {
     }
 
     /// Applies one user-supplied register write according to this rule.
-    fn apply(&self, regs: &mut GeneralRegs, value: usize) -> Result<()> {
+    fn apply(&self, ctx: &mut UserContext, value: usize) -> Result<()> {
         match self.policy {
             Policy::Set => {
-                (self.set.unwrap())(regs, value);
+                (self.set.unwrap())(ctx, value);
             }
             Policy::SetIf(check) => {
                 if !check(value) {
                     return Err(errno!(EIO, "invalid register value"));
                 }
-                (self.set.unwrap())(regs, value);
+                (self.set.unwrap())(ctx, value);
             }
             Policy::Fixed(expected) => {
                 if value != expected {
