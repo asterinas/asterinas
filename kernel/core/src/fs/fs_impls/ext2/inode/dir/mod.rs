@@ -77,10 +77,9 @@ impl Inode {
 
         // The `DirDentry.children` lock in the VFS layer keeps the parent
         // directory entry stable during this operation, so we only need to
-        // lock all related inodes in order, without rechecking the lookup
-        // result.
+        // lock all related inodes in order.
         let mut guards = MultiInodeInnerGuards::lock(&lock_targets);
-        let child_inner = guards.inner_mut(child.ino());
+        let child_inner = guards.inner(child.ino());
         if child_inner.inode_type() != InodeType::Dir {
             return Err(errno!(ENOTDIR));
         }
@@ -88,6 +87,12 @@ impl Inode {
             return Err(errno!(ENOTEMPTY));
         }
 
+        let entry_info = guards.inner(self.ino()).find_entry_info(name)?;
+        if entry_info.ino != child.ino {
+            return Err(errno!(EUCLEAN, "corrupted directory entry inode mismatch"));
+        }
+
+        let child_inner = guards.inner_mut(child.ino());
         child_inner.set_ctime(utils::now());
         child_inner.dec_link_count(2);
 
@@ -97,12 +102,6 @@ impl Inode {
         }
 
         let parent_inner = guards.inner_mut(self.ino());
-
-        let entry_info = parent_inner.find_entry_info(name)?;
-        if entry_info.ino != child.ino {
-            return Err(errno!(EUCLEAN, "corrupted directory entry inode mismatch"));
-        }
-
         parent_inner.delete_entry(&entry_info)?;
         parent_inner.dec_link_count(1);
         parent_inner.set_mtime_ctime(utils::now());
