@@ -19,6 +19,11 @@ pub fn derive(attrs: TokenStream, input: TokenStream) -> TokenStream {
 /// field-by-field initialization and access. The `#[pod_union]` macro solves this by
 /// transforming a union into a safe wrapper struct.
 ///
+/// # Panics
+///
+/// Field accessors and `new_*` constructors panic if the field is misaligned
+/// or its size exceeds the union's size.
+///
 /// # Implementation details
 ///
 /// When you write:
