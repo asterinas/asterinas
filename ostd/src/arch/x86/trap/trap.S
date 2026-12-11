@@ -72,32 +72,10 @@ trap_common:
     jz _trap_from_kernel    # continue trap
 
 _trap_from_user:
-    # kernel stack:
-    # - ptr to UserContext
-    # - ss
-    # - rsp
-    # - rflags
-    # - cs
-    # - rip
-    # - error code
-    # - trap num
-    # - rax
-
+    # Hardware + IDT stub + trap_common already pushed [ss, rsp, rflags, cs, rip, error_code,
+    # trap_num, rax] directly into the top of `RawUserContext` at `TSS.sp0`.
     swapgs                  # swap in kernel gs
-    mov rax, [rsp + 6*8]    # rax = user rsp
-    mov gs:12, rax          # store user rsp -> scratch at TSS.sp1
-
-    mov rsp, [rsp + 8*8]    # load rsp <- UserContext
-    add rsp, 20*8           # rsp -> top of UserContext
-    mov rax, gs:4           # rax = kernel stack
-
-    # push trap_num, error_code
-    push [rax - 6*8]        # push error_code
-    push [rax - 7*8]        # push trap_num
-    # push general registers
-    push [rax - 3*8]        # push rflags
-    push [rax - 5*8]        # push rip
-    mov rax, [rax - 8*8]    # pop rax
+    pop rax
 .extern trap_syscall_entry
     jmp trap_syscall_entry
 

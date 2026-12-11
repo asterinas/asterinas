@@ -26,7 +26,7 @@ for register inspection and modification between entries.
 
 Clients may set arbitrary values in `UserContext`,
 but the sanitization inside
-[`UserMode::execute(hooks)`](https://asterinas.github.io/api-docs/0.19.0/ostd/user/struct.UserMode.html#method.execute)
+[`UserMode::loop_with_until`](https://asterinas.github.io/api-docs/0.19.0/ostd/user/struct.UserMode.html#method.loop_with_until)
 ensures kernel safety invariants
 are enforced every time before entering user space:
 

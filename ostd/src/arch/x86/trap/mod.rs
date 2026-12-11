@@ -144,10 +144,16 @@ pub(crate) unsafe fn init_on_cpu() {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) struct RawUserContext {
     pub(super) general: GeneralRegs,
-    pub(super) rflags: usize,
     pub(super) trap_num: usize,
     pub(super) error_code: usize,
+    pub(super) rip: usize,
+    pub(super) cs: usize,
+    pub(super) rflags: usize,
+    pub(super) rsp: usize,
+    pub(super) ss: usize,
 }
+
+crate::const_assert!(size_of::<RawUserContext>() == size_of::<TrapFrame>());
 
 /// Handle traps (only from kernel).
 // SAFETY: The name does not collide with other symbols.

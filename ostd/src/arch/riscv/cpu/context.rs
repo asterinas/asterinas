@@ -17,6 +17,7 @@ use crate::{
         trap::{RawUserContext, SSTATUS_FS_MASK, TrapFrame, handle_irq},
     },
     cpu::PrivilegeLevel,
+    irq::DisabledLocalIrqGuard,
     user::{ReturnReason, UserContextApi, UserContextApiInternal, UserModeHooks},
 };
 
@@ -177,7 +178,11 @@ impl UserContext {
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
+    fn loop_with_until<H, F>(&mut self, hooks: &H, mut on_return_fn: F)
+    where
+        H: UserModeHooks,
+        F: FnMut(&H, ReturnReason, &mut Self) -> bool,
+    {
         loop {
             crate::task::scheduler::might_preempt();
 
@@ -185,46 +190,59 @@ impl UserContextApiInternal for UserContext {
             hooks.pre_user_run(&irq_guard);
             self.user_context.run(&irq_guard);
 
-            let scause = riscv::register::scause::read();
-            let Ok(cause) = Trap::<Interrupt, Exception>::try_from(scause.cause()) else {
-                match scause.cause() {
-                    Trap::Interrupt(i) => {
-                        panic!(
-                            "Cannot handle unknown interrupt: {:#x?}; trapframe: {:#x?}",
-                            i,
-                            self.as_trap_frame()
-                        );
-                    }
-                    Trap::Exception(e) => {
-                        crate::info!("Unknown CPU exception in user mode: {:#x?}", e);
-                        self.exception = Some(CpuException::Unknown);
-                        break ReturnReason::UserException;
-                    }
+            if let Some(reason) = self.handle_trap(hooks, irq_guard)
+                && on_return_fn(hooks, reason, self)
+            {
+                return;
+            }
+            crate::task::atomic_mode::might_sleep();
+        }
+    }
+
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        let scause = riscv::register::scause::read();
+        let Ok(cause) = Trap::<Interrupt, Exception>::try_from(scause.cause()) else {
+            match scause.cause() {
+                Trap::Interrupt(i) => {
+                    panic!(
+                        "Cannot handle unknown interrupt: {:#x?}; trapframe: {:#x?}",
+                        i,
+                        self.as_trap_frame()
+                    );
                 }
-            };
-            match cause {
-                Trap::Interrupt(interrupt) => {
-                    handle_irq(&self.as_trap_frame(), interrupt, PrivilegeLevel::User);
-                    drop(irq_guard);
-                }
-                Trap::Exception(Exception::UserEnvCall) => {
-                    drop(irq_guard);
-                    self.user_context.sepc += 4;
-                    break ReturnReason::UserSyscall;
-                }
-                Trap::Exception(raw_exception) => {
-                    let stval = riscv::register::stval::read();
-                    drop(irq_guard);
-                    let exception = CpuException::new(raw_exception, stval);
-                    self.exception = Some(exception);
-                    break ReturnReason::UserException;
+                Trap::Exception(e) => {
+                    crate::info!("Unknown CPU exception in user mode: {:#x?}", e);
+                    self.exception = Some(CpuException::Unknown);
+                    return Some(ReturnReason::UserException);
                 }
             }
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+        };
+        match cause {
+            Trap::Interrupt(interrupt) => {
+                handle_irq(&self.as_trap_frame(), interrupt, PrivilegeLevel::User);
+                drop(irq_guard);
+            }
+            Trap::Exception(Exception::UserEnvCall) => {
+                drop(irq_guard);
+                self.user_context.sepc += 4;
+                return Some(ReturnReason::UserSyscall);
+            }
+            Trap::Exception(raw_exception) => {
+                let stval = riscv::register::stval::read();
+                drop(irq_guard);
+                let exception = CpuException::new(raw_exception, stval);
+                self.exception = Some(exception);
+                return Some(ReturnReason::UserException);
             }
         }
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {

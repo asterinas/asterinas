@@ -16,7 +16,7 @@
 
 //! Configure fast syscall.
 
-use core::arch::global_asm;
+use core::{arch::global_asm, mem, ptr};
 
 use x86_64::{
     VirtAddr,
@@ -27,14 +27,15 @@ use x86_64::{
 };
 
 use super::{RawUserContext, gdt};
-use crate::{irq::DisabledLocalIrqGuard, mm::PagingConstsTrait};
+use crate::{
+    arch::cpu::context::UserContext,
+    irq::DisabledLocalIrqGuard,
+    mm::PagingConstsTrait,
+    user::{ReturnReason, UserContextApiInternal, UserModeHooks},
+};
 
-global_asm!(
-    include_str!("syscall.S"),
-    USER_CS = const gdt::USER_CS.0,
-    USER_SS = const gdt::USER_SS.0,
-    ADDRESS_WIDTH = const crate::arch::mm::PagingConsts::ADDRESS_WIDTH,
-);
+/// Synthetic trap number recorded in [`RawUserContext::trap_num`] on `syscall` entry.
+const SYSCALL_TRAPNUM: usize = 0x100;
 
 /// # Safety
 ///
@@ -93,33 +94,110 @@ fn configure_msrs_racy() {
     }
 }
 
-unsafe extern "C" {
-    unsafe fn syscall_entry();
-    unsafe fn syscall_return(regs: &mut RawUserContext);
-}
+/// Runs the x86-64 user-mode execution loop until `on_return_fn` returns `true`.
+pub(in crate::arch) fn run_user_loop<H, F>(
+    user_ctx: &mut UserContext,
+    hooks: &H,
+    mut on_return_fn: F,
+) where
+    H: UserModeHooks,
+    F: FnMut(&H, ReturnReason, &mut UserContext) -> bool,
+{
+    crate::task::scheduler::might_preempt();
+    let irq_guard = crate::irq::disable_local();
+    hooks.pre_user_run(&irq_guard);
+    mem::forget(irq_guard);
 
-impl RawUserContext {
-    /// Goes to user space with the context, and comes back when a trap occurs.
-    ///
-    /// The IRQ guard ensures that local IRQs are disabled on entry.
-    /// They remain disabled throughout the _kernel-side_ execution of this method.
-    /// However, the _user-space_ execution part is still interruptible,
-    /// even while the IRQ guard is alive.
-    /// The underlying mechanism depends on the CPU architecture.
-    /// On x86, `iret` or `sysret` restores the saved user RFLAGS,
-    /// whose interrupt flag (IF) is always set.
-    ///
-    /// On return, the context will be reset to the status before the trap.
-    /// Trap reason and error code will be placed at `trap_num` and `error_code`.
-    ///
-    /// If the trap was triggered by `syscall` instruction, the `trap_num` will be set to `0x100`.
-    ///
-    /// If `trap_num` is `0x100`, it will go user by `sysret` (`rcx` and `r11` are dropped),
-    /// otherwise it will use `iret`.
-    pub(in crate::arch) fn run(&mut self, _guard: &DisabledLocalIrqGuard) {
-        // Return to userspace with interrupts disabled. Otherwise, interrupts
-        // after executing `swapgs` will mess up the CPU state.
-
-        unsafe { syscall_return(self) };
+    let mut state = (hooks, &mut on_return_fn);
+    // SAFETY: Local IRQs are disabled and handed off to `sysretq`/`iretq`; `user_ctx` and `state`
+    // remain live with exclusive access until `syscall_return` returns or unwinds.
+    unsafe {
+        syscall_return(
+            ptr::from_mut(user_ctx).cast(),
+            ptr::from_mut(&mut state).cast(),
+            dispatch::<H, F>,
+        );
     }
 }
+
+/// Dispatches one user-to-kernel transition from `_syscall_dispatch_trap` in `syscall.S`.
+///
+/// # Safety
+///
+/// Must only be called from `_syscall_dispatch_trap` in `syscall.S` with local IRQs disabled and
+/// valid, exclusively borrowed pointers matching the concrete types `H` and `F`.
+unsafe extern "C-unwind" fn dispatch<H, F>(user_ctx_ptr: *mut (), state_ptr: *mut ()) -> bool
+where
+    H: UserModeHooks,
+    F: FnMut(&H, ReturnReason, &mut UserContext) -> bool,
+{
+    // SAFETY: Local IRQs are disabled (cleared by hardware on entry or kept disabled from
+    // `_syscall_non_canonical_rip`), and the previous guard was forgotten before leaving ring 0.
+    let irq_guard = unsafe { DisabledLocalIrqGuard::assume_disabled() };
+
+    // SAFETY: `user_ctx_ptr` points to the live, exclusively borrowed inline `UserContext` for the
+    // duration of `syscall_return`.
+    let user_ctx = unsafe { &mut *user_ctx_ptr.cast::<UserContext>() };
+    // SAFETY: `state_ptr` points to the live, exclusively borrowed `(&H, &mut F)` state tuple for
+    // the duration of `syscall_return`.
+    let (hooks, on_return_fn) = unsafe { &mut *state_ptr.cast::<(&H, &mut F)>() };
+
+    let reason = if user_ctx.user_context.trap_num == SYSCALL_TRAPNUM {
+        drop(irq_guard);
+        Some(ReturnReason::UserSyscall)
+    } else {
+        user_ctx.handle_trap(*hooks, irq_guard)
+    };
+
+    if let Some(reason) = reason
+        && on_return_fn(*hooks, reason, user_ctx)
+    {
+        return false;
+    }
+
+    crate::task::atomic_mode::might_sleep();
+    crate::task::scheduler::might_preempt();
+    let next_irq_guard = crate::irq::disable_local();
+    hooks.pre_user_run(&next_irq_guard);
+    mem::forget(next_irq_guard);
+    true
+}
+
+unsafe extern "C-unwind" {
+    /// Handles user-mode `syscall` entries (installed in `IA32_LSTAR`).
+    ///
+    /// # Safety
+    ///
+    /// Must never be called directly from Rust; only installed into `IA32_LSTAR`.
+    unsafe fn syscall_entry();
+
+    /// Enters user mode from `orig_ctx` and invokes `dispatch_fn` on each trap until it returns
+    /// `false`, writing the final `UserContext` back into `orig_ctx` (or unwinding on panic).
+    ///
+    /// # Safety
+    ///
+    /// Local IRQs must be disabled; `orig_ctx` and `state` must remain live with exclusive access
+    /// and match `dispatch_fn` until this call returns or unwinds.
+    unsafe fn syscall_return(
+        orig_ctx: *mut (),
+        state: *mut (),
+        dispatch_fn: unsafe extern "C-unwind" fn(*mut (), *mut ()) -> bool,
+    );
+}
+
+crate::const_assert!(!mem::needs_drop::<UserContext>());
+crate::const_assert!(size_of::<UserContext>().is_multiple_of(size_of::<u64>()));
+crate::const_assert!(
+    mem::offset_of!(UserContext, user_context) + size_of::<RawUserContext>()
+        == size_of::<UserContext>()
+);
+
+global_asm!(
+    include_str!("syscall.S"),
+    USER_CS = const gdt::USER_CS.0,
+    USER_SS = const gdt::USER_SS.0,
+    ADDRESS_WIDTH = const crate::arch::mm::PagingConsts::ADDRESS_WIDTH,
+    SYSCALL_TRAPNUM = const SYSCALL_TRAPNUM,
+    USER_CTX_SIZE = const size_of::<UserContext>(),
+    RAW_USER_CTX_SIZE = const size_of::<RawUserContext>(),
+);

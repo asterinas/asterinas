@@ -9,10 +9,21 @@ use crate::{
 
 /// The internal interface that every CPU architecture-specific [`UserContext`] implements.
 ///
-/// This should only used in [`UserMode`]. It is only visible in `ostd`.
+/// It is only visible in `ostd`.
 pub(crate) trait UserContextApiInternal {
-    /// Starts executing in the user mode.
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason;
+    /// Starts executing in the user mode repeatedly until `on_return_fn` returns `true`.
+    fn loop_with_until<H, F>(&mut self, hooks: &H, on_return_fn: F)
+    where
+        H: UserModeHooks,
+        F: FnMut(&H, ReturnReason, &mut Self) -> bool;
+
+    /// Handles one user-to-kernel trap and returns the [`ReturnReason`]
+    /// to report to the caller's callback, if any.
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason>;
 
     /// Uses the information inside CpuContext to build a trapframe
     fn as_trap_frame(&self) -> TrapFrame;
@@ -41,9 +52,9 @@ pub trait UserContextApi {
 /// Here is a sample code on how to use `UserMode`.
 ///
 /// ```no_run
-/// # fn handle_return(_reason: crate::user::ReturnReason) {}
+/// # fn handle_return(_reason: ostd::user::ReturnReason) -> bool { false }
 /// #
-/// use crate::{
+/// use ostd::{
 ///     arch::cpu::context::UserContext,
 ///     user::{DummyUserHooks, UserMode},
 /// };
@@ -54,12 +65,10 @@ pub trait UserContextApi {
 /// // Note: Users should activate a suitable `VmSpace` before to support
 /// // user-mode execution.
 ///
-/// loop {
-///     // Execute in the user space until some interesting events occur.
-///     let return_reason = user_mode.execute(&DummyUserHooks);
-///     // Handle the event, e.g., a system call.
-///     handle_return(return_reason);
-/// }
+/// user_mode.loop_with_until(&DummyUserHooks, |_hooks, return_reason, _user_ctx| {
+///     // Handle the event, e.g., a system call, and return `true` to exit.
+///     handle_return(return_reason)
+/// });
 /// ```
 pub struct UserMode {
     context: UserContext,
@@ -76,21 +85,26 @@ impl UserMode {
         Self { context }
     }
 
-    /// Starts executing in the user mode. Make sure current task is the task in `UserMode`.
+    /// Enters user space and invokes `on_return_fn` on each return to kernel mode
+    /// until `on_return_fn` returns `true`.
     ///
-    /// The method returns for one of three possible reasons indicated by [`ReturnReason`].
-    /// 1. A system call is issued by the user space;
-    /// 2. A CPU exception is triggered by the user space;
-    /// 3. A kernel event is pending, as indicated by the given closure.
+    /// `on_return_fn` is invoked for one of three reasons indicated by [`ReturnReason`]:
+    /// 1. A system call is issued by user space;
+    /// 2. A CPU exception is triggered by user space;
+    /// 3. A kernel event is pending, as indicated by [`UserModeHooks::has_kernel_event`].
     ///
-    /// After handling whatever user or kernel events that
-    /// cause the method to return
-    /// and updating the user-mode CPU context,
-    /// this method can be invoked again to go back to the user space.
+    /// # Panics
+    ///
+    /// Panics if called in atomic mode, or if `on_return_fn` or [`UserModeHooks::has_kernel_event`]
+    /// leaves atomic mode active before re-entering user space.
     #[track_caller]
-    pub fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
+    pub fn loop_with_until<H, F>(&mut self, hooks: &H, on_return_fn: F)
+    where
+        H: UserModeHooks,
+        F: FnMut(&H, ReturnReason, &mut UserContext) -> bool,
+    {
         crate::task::atomic_mode::might_sleep();
-        self.context.execute(hooks)
+        self.context.loop_with_until(hooks, on_return_fn);
     }
 
     /// Returns an immutable reference the user-mode CPU context.
@@ -116,13 +130,13 @@ pub enum ReturnReason {
     KernelEvent,
 }
 
-/// Hooks that will be called during [`UserMode::execute`].
+/// Hooks that will be called during [`UserMode::loop_with_until`].
 pub trait UserModeHooks {
     /// Checks whether a kernel event is pending.
     ///
     /// This method will be called after user space is interrupted
     /// by external interrupts. If the result is `true`,
-    /// [`UserMode::execute`] will return with [`ReturnReason::KernelEvent`].
+    /// [`UserMode::loop_with_until`] will invoke its callback with [`ReturnReason::KernelEvent`].
     fn has_kernel_event(&self) -> bool {
         false
     }
