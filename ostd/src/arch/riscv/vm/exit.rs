@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    csr::{Htinst, Htval},
+    csr::{Htinst, Htval, HstatusFlags},
     guest_mode::ArchGuestMode,
 };
 
@@ -23,4 +23,9 @@ pub(super) fn exit_info(guest_mode: &ArchGuestMode) -> GuestExitInfo {
         htval: Htval::read(guest_mode),
         htinst: Htinst::read(guest_mode),
     }
+}
+
+/// Check whether the trap is from guest
+pub fn trap_is_from_guest(hstatus: usize) -> bool {
+    HstatusFlags::from_bits(hstatus).unwrap().contains(HstatusFlags::SPV)
 }
