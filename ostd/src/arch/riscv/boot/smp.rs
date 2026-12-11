@@ -13,7 +13,10 @@ use crate::{
 };
 
 // Include the AP boot assembly code
-global_asm!(include_str!("ap_boot.S"));
+global_asm!(
+    include_str!("ap_boot.S"),
+    sv39_mode = const cfg!(feature = "riscv_sv39_mode") as usize,
+);
 
 pub(crate) fn count_processors() -> Option<u32> {
     let mut hart_count = 0;
