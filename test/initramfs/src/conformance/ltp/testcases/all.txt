@@ -465,7 +465,7 @@ getcontext01
 # getcpu01
 getcpu02
 
-# getcwd01
+getcwd01
 getcwd02
 getcwd03
 # getcwd04

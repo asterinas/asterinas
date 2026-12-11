@@ -39,8 +39,8 @@ use crate::{
 ///   but is deliberately kept out of the parent's children cache,
 ///   so path lookup cannot reach it.
 ///   This variant is reserved for temporary files created via `O_TMPFILE`;
-///   such a file can be promoted to a `Named` dentry
-///   by a later `linkat(2)` (future work).
+///   such a dentry is unlinked from the start and can be promoted to a `Named`
+///   dentry by a later `linkat(2)` (future work).
 /// - **Pseudo** — an object with no position in any real filesystem tree
 ///   (pipes, sockets, anon-inode fds, namespace/pidfd files, memfd).
 ///   It has no parent,
@@ -173,7 +173,7 @@ impl NameAndParent {
                 Some(name_and_parent) => name_and_parent.read().0.clone(),
                 None => String::from("/"),
             },
-            NameAndParent::Anonymous(_) => String::from("/"),
+            NameAndParent::Anonymous(_) => alloc::format!("#{}", inode.ino()),
             NameAndParent::Pseudo(name_fn) => (name_fn)(inode),
         }
     }
@@ -250,12 +250,19 @@ impl Dentry {
             revalidation_policy: inode.revalidation_policy(),
         });
 
+        // An anonymous dentry is unlinked from the start.
+        let flags = if matches!(name_and_parent, NameAndParent::Anonymous(_)) {
+            DentryFlags::UNLINKED
+        } else {
+            DentryFlags::empty()
+        };
+
         Arc::new_cyclic(|weak_self| Self {
             inode,
             type_,
             name_and_parent,
             dir_state,
-            flags: AtomicU32::new(DentryFlags::empty().bits()),
+            flags: AtomicU32::new(flags.bits()),
             mount_count: AtomicU32::new(0),
             this: weak_self.clone(),
         })
@@ -263,6 +270,15 @@ impl Dentry {
 
     pub(super) fn is_pseudo(&self) -> bool {
         matches!(self.name_and_parent, NameAndParent::Pseudo(_))
+    }
+
+    pub(in crate::fs) fn is_unlinked(&self) -> bool {
+        self.flags().contains(DentryFlags::UNLINKED)
+    }
+
+    fn mark_unlinked(&self) {
+        self.flags
+            .fetch_or(DentryFlags::UNLINKED.bits(), Ordering::Relaxed);
     }
 
     /// Gets the type of the `Dentry`.
@@ -776,6 +792,7 @@ impl DirDentry<'_> {
         if cached_child.is_some() {
             children.upgrade().delete(name);
         }
+        child_dentry.mark_unlinked();
         Ok(child_dentry)
     }
 
@@ -845,6 +862,9 @@ impl DirDentry<'_> {
 
             match mode {
                 RenameMode::Replace | RenameMode::NoReplace => {
+                    if let Some(replaced_dentry) = &new_dentry {
+                        replaced_dentry.mark_unlinked();
+                    }
                     children.delete(old_name);
                     old_dentry
                         .name_and_parent
@@ -913,6 +933,9 @@ impl DirDentry<'_> {
 
             match mode {
                 RenameMode::Replace | RenameMode::NoReplace => {
+                    if let Some(replaced_dentry) = &new_dentry {
+                        replaced_dentry.mark_unlinked();
+                    }
                     old_children.delete(old_name);
                     old_dentry
                         .name_and_parent
@@ -1057,6 +1080,7 @@ bitflags! {
     #[derive(Clone, Copy, Debug)]
     struct DentryFlags: u32 {
         const MOUNTED = 1 << 0;
+        const UNLINKED = 1 << 1;
     }
 }
 

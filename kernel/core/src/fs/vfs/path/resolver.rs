@@ -213,7 +213,27 @@ impl PathResolver {
     /// For pseudo paths, the returned string is simply the path's name. For other
     /// unreachable paths, the returned string starts with `/` but represents a partial
     /// path that could not reach the root.
+    ///
+    /// An unlinked final dentry is rendered with a `" (deleted)"` suffix.
+    /// `getcwd()` fails with `ENOENT` for an unlinked cwd instead.
     pub(crate) fn make_abs_path(&self, path: &Path) -> AbsPathResult {
+        let leaf_name = self.resolve_name(path);
+        let leaf_name = if path.is_unlinked() {
+            alloc::format!("{leaf_name} (deleted)")
+        } else {
+            leaf_name
+        };
+        self.make_abs_path_with_leaf(path, leaf_name)
+    }
+
+    /// Like [`Self::make_abs_path`], but an unlinked final dentry is rendered
+    /// without the `" (deleted)"` suffix, as mount tables never show it.
+    pub(crate) fn make_mount_point_path(&self, path: &Path) -> AbsPathResult {
+        self.make_abs_path_with_leaf(path, self.resolve_name(path))
+    }
+
+    /// Builds the absolute path of `path`, rendering its final component as `leaf_name`.
+    fn make_abs_path_with_leaf(&self, path: &Path, leaf_name: String) -> AbsPathResult {
         // Handle the root path.
         if path == &self.root {
             return AbsPathResult::Reachable("/".to_string());
@@ -223,20 +243,8 @@ impl PathResolver {
             return AbsPathResult::Unreachable(path.name());
         }
 
-        // TODO: The paths reported via `/proc/<pid>/fd/<fd>` are currently
-        // incorrect for unlinked-but-open ("deleted") and anonymous
-        // (`O_TMPFILE`) dentries. Linux unhashes such dentries and renders the
-        // path with a trailing " (deleted)" (their dentry name is just "/",
-        // which Asterinas mirrors). Here there is no such detection: an
-        // anonymous dentry's "/" name is walked as an ordinary component, so
-        // e.g. an `O_TMPFILE` file under `/tmp` is rendered as `/tmp//` and
-        // misreported as `Reachable` instead of `Unreachable`. Detecting
-        // unreachable/deleted dentries belongs at this `Path` layer (mirroring
-        // the pseudo-path special-case above); the anonymous side is wired up
-        // together with the `O_TMPFILE` open path in PR #3185.
-
         let mut components = VecDeque::new();
-        components.push_front(self.resolve_name(path));
+        components.push_front(leaf_name);
 
         let mut parent_path = self.resolve_parent(path);
         let mut reach_resolver_root = false;

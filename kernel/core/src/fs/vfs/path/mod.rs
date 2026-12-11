@@ -466,6 +466,11 @@ impl Path {
         self.dentry.is_pseudo()
     }
 
+    /// Checks whether the dentry of this `Path` has been unlinked.
+    pub(crate) fn is_unlinked(&self) -> bool {
+        self.dentry.is_unlinked()
+    }
+
     fn this(&self) -> Self {
         self.clone()
     }
