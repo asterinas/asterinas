@@ -175,4 +175,5 @@ pub fn read_random() -> Option<u64> {
 
 pub(crate) fn enable_cpu_features() {
     cpu::extension::init();
+    cpu::context::init_vector_length();
 }
