@@ -391,6 +391,13 @@ Here is the list of supported symbols in vDSO:
 * `__vdso_clock_gettime`
 * `__vdso_gettimeofday`
 * `__vdso_time`
+* `__vdso_getcpu` (x86-64 and RISC-V)
+
+The bundled x86-64 vDSO uses a 12-bit CPU ID field.
+Above 4,096 logical CPUs, Asterinas omits the entire vDSO mapping
+and its `AT_SYSINFO_EHDR` auxiliary vector entry.
+Libc can use the corresponding system calls for `sched_getcpu()`
+and the other vDSO functions.
 
 ## Boot protocols
 
