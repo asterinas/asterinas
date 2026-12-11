@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use ostd::{
-    arch::cpu::context::{FpuContext, UserContext},
-    mm::VmIo,
-    user::UserContextApi,
-};
+use ostd::{arch::cpu::context::UserContext, mm::VmIo, user::UserContextApi};
 
 use super::SyscallReturn;
 use crate::{
@@ -23,7 +19,11 @@ pub(super) fn sys_rt_sigreturn(ctx: &Context, user_ctx: &mut UserContext) -> Res
     let ucontext = ctx.user_space().read_val::<ucontext_t>(sig_context_addr)?;
 
     // Read the FPU context first,
-    // so that nothing is restored if the FPU context cannot be read.
+    // so that nothing is restored if the FPU context is invalid.
+    //
+    // FIXME: Linux sends `SIGSEGV` if the signal frame is invalid,
+    // instead of returning an error.
+    // Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L256-L265>.
     let fpu_context_addr = cfg_select! {
         target_arch = "x86_64" => ucontext.uc_mcontext.fpu_context_addr(),
         any(
@@ -37,9 +37,19 @@ pub(super) fn sys_rt_sigreturn(ctx: &Context, user_ctx: &mut UserContext) -> Res
         }
         _ => compile_error!("unsupported target"),
     };
-    let mut fpu_context = FpuContext::new();
-    ctx.user_space()
-        .read_bytes(fpu_context_addr, fpu_context.as_bytes_mut())?;
+    let fpu_context = cfg_select! {
+        target_arch = "riscv64" => crate::arch::signal::read_fpu_context_from_signal_frame(
+            ctx,
+            fpu_context_addr,
+            user_ctx,
+        )?,
+        _ => {{
+            let mut fpu_context = ostd::arch::cpu::context::FpuContext::new();
+            ctx.user_space()
+                .read_bytes(fpu_context_addr, fpu_context.as_bytes_mut())?;
+            fpu_context
+        }}
+    };
 
     // Restore general-purpose registers.
     ucontext.uc_mcontext.copy_user_regs_to(user_ctx);

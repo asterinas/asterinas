@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use ostd::{
-    arch::cpu::context::{CpuException, UserContext},
+    arch::cpu::context::{
+        CpuException, CtxHdr, FpArea, FpuContext, UserContext, VectorCsrs, VectorStateMut,
+    },
+    mm::VmIo,
     user::UserContextApi,
 };
 
 use crate::{
+    prelude::*,
     process::signal::{SignalContext, sig_num::SigNum, signals::fault::FaultSignal},
     thread::exception::ToFaultSignal,
 };
@@ -59,4 +63,107 @@ impl ToFaultSignal for CpuException {
 
         Some(FaultSignal::new(num, code, Some(addr)))
     }
+}
+
+/// Returns the size of the FPU context in the signal frame.
+///
+/// Like Linux, the vector state is omitted if the thread has never used it.
+/// Otherwise, the signal frame may not fit in the alternate signal stack
+/// of a program that is not aware of the V extension.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L206-L223>.
+pub(crate) fn fpu_context_size_in_signal_frame(user_ctx: &UserContext) -> usize {
+    if user_ctx.has_used_vector() {
+        FpuContext::size_in_bytes()
+    } else {
+        size_of::<FpArea>()
+    }
+}
+
+/// Prepares the FPU context for being written to the signal frame at `fpu_context_addr`.
+///
+/// Only the first [`fpu_context_size_in_signal_frame`] bytes should be written.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L73-L110>.
+pub(crate) fn prepare_fpu_context_for_signal_frame(
+    fpu_context: &mut FpuContext,
+    fpu_context_addr: Vaddr,
+    user_ctx: &UserContext,
+) {
+    let (fp_area, vector) = fpu_context.fp_and_vector_mut();
+
+    if user_ctx.has_used_vector()
+        && let Some(vector) = vector
+    {
+        // The vector registers follow the vector CSRs in the signal frame.
+        vector.csrs.datap = fpu_context_addr + size_of::<FpArea>() + size_of::<VectorCsrs>();
+    } else {
+        fp_area.hdr = CtxHdr::END;
+    }
+}
+
+/// Reads the FPU context from the signal frame at `fpu_context_addr`.
+///
+/// Like Linux, this validates the `reserved` word and the extension headers,
+/// and reads the vector registers from where `datap` points.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L116-L204>.
+pub(crate) fn read_fpu_context_from_signal_frame(
+    ctx: &Context,
+    fpu_context_addr: Vaddr,
+    user_ctx: &UserContext,
+) -> Result<FpuContext> {
+    let user_space = ctx.user_space();
+
+    // Start from the current context,
+    // so that the vector state of the signal handler is kept
+    // if the signal frame does not contain the vector state.
+    // Linux discards the vector state on every system call, including `rt_sigreturn`,
+    // so the vector state is unspecified in this case.
+    let mut fpu_context = ctx.thread_local.supp_user_context().fpu().get();
+    let (fp_area, vector) = fpu_context.fp_and_vector_mut();
+
+    // The first header belongs to the layout of `FpuContext`,
+    // so it must not be overwritten by the one from user space.
+    let expected_hdr = fp_area.hdr;
+    *fp_area = user_space.read_val(fpu_context_addr)?;
+    let mut hdr = core::mem::replace(&mut fp_area.hdr, expected_hdr);
+
+    if fp_area.reserved != 0 {
+        return Err(errno!(EINVAL, "the reserved word is not zero"));
+    }
+
+    if hdr.magic == CtxHdr::RISCV_V_MAGIC {
+        let Some(vector) = vector else {
+            return Err(errno!(EINVAL, "the V extension is not available"));
+        };
+        if !user_ctx.has_used_vector() || hdr != expected_hdr {
+            return Err(errno!(EINVAL, "the vector state is invalid"));
+        }
+
+        let regs_len = vector.regs.len();
+        let vector_addr = fpu_context_addr + size_of::<FpArea>();
+        read_vector_state(ctx, vector_addr, vector)?;
+
+        let next_hdr_addr = vector_addr + size_of::<VectorCsrs>() + regs_len;
+        hdr = user_space.read_val(next_hdr_addr)?;
+    }
+
+    if hdr != CtxHdr::END {
+        return Err(errno!(EINVAL, "the extension header is invalid"));
+    }
+
+    Ok(fpu_context)
+}
+
+/// Reads the vector state whose CSRs are at `vector_addr` in the signal frame.
+fn read_vector_state(ctx: &Context, vector_addr: Vaddr, vector: VectorStateMut) -> Result<()> {
+    let user_space = ctx.user_space();
+
+    *vector.csrs = user_space.read_val(vector_addr)?;
+    // `datap` is meaningful only in the signal frame.
+    let datap = core::mem::take(&mut vector.csrs.datap);
+    user_space.read_bytes(datap, vector.regs)?;
+
+    Ok(())
 }

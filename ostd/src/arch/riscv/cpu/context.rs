@@ -175,6 +175,17 @@ impl UserContext {
     pub fn set_tls_pointer(&mut self, tls: usize) {
         self.set_tp(tls)
     }
+
+    /// Returns whether the user program may have used the V extension.
+    ///
+    /// If not, the vector state of the program is still the initial one.
+    pub fn has_used_vector(&self) -> bool {
+        // The vector status is Off (0) or Initial (1) at first.
+        // Vector instructions change it to Dirty (3), and nothing changes it back.
+        const SSTATUS_VS_INITIAL: usize = 0b01 << 9;
+
+        self.user_context.sstatus & SSTATUS_VS_MASK > SSTATUS_VS_INITIAL
+    }
 }
 
 impl UserContextApiInternal for UserContext {
@@ -468,7 +479,7 @@ impl FpuContext {
 
     /// Returns the FP area and,
     /// if the V extension is available, the vector state.
-    fn fp_and_vector_mut(&mut self) -> (&mut FpArea, Option<VectorStateMut<'_>>) {
+    pub fn fp_and_vector_mut(&mut self) -> (&mut FpArea, Option<VectorStateMut<'_>>) {
         let has_vector = self.has_vector;
         let (area, rest) = FpArea::mut_from_prefix(self.as_bytes_mut()).unwrap();
         if !has_vector {
@@ -495,10 +506,11 @@ struct VectorState<'a> {
 }
 
 /// The mutable vector state in an [`FpuContext`].
-struct VectorStateMut<'a> {
-    csrs: &'a mut VectorCsrs,
+pub struct VectorStateMut<'a> {
+    /// The vector CSRs.
+    pub csrs: &'a mut VectorCsrs,
     /// The vector registers, which have `32 * vlenb` bytes.
-    regs: &'a mut [u8],
+    pub regs: &'a mut [u8],
 }
 
 /// A 16-byte aligned chunk of the [`FpuContext`] buffer.
@@ -572,12 +584,13 @@ const fn vector_ext_size(vlenb: usize) -> usize {
 /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L84-L98>.
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Pod)]
-struct FpArea {
-    regs: [u8; 516],
+pub struct FpArea {
+    /// The floating-point registers.
+    pub regs: [u8; 516],
     /// Reserved for expansion. It must be zero.
-    reserved: u32,
+    pub reserved: u32,
     /// The first extension header.
-    hdr: CtxHdr,
+    pub hdr: CtxHdr,
 }
 
 const _: () = assert!(size_of::<FpArea>() == 528);
@@ -588,26 +601,29 @@ const _: () = assert!(core::mem::offset_of!(FpArea, hdr) == 520);
 ///
 /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L79-L82>.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod)]
-struct CtxHdr {
-    magic: u32,
-    size: u32,
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct CtxHdr {
+    /// The magic number that identifies the extension.
+    pub magic: u32,
+    /// The size of the extension in bytes, including this header.
+    pub size: u32,
 }
 
 impl CtxHdr {
     /// The header that ends the extension list.
     ///
     /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L13-L16>.
-    const END: Self = Self { magic: 0, size: 0 };
+    pub const END: Self = Self { magic: 0, size: 0 };
 
-    /// Returns the header of the vector extension.
+    /// The magic number of the vector extension.
     ///
     /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L12>.
-    const fn vector(vlenb: usize) -> Self {
-        const RISCV_V_MAGIC: u32 = 0x53465457;
+    pub const RISCV_V_MAGIC: u32 = 0x53465457;
 
+    /// Returns the header of the vector extension.
+    const fn vector(vlenb: usize) -> Self {
         Self {
-            magic: RISCV_V_MAGIC,
+            magic: Self::RISCV_V_MAGIC,
             size: vector_ext_size(vlenb) as u32,
         }
     }
@@ -618,18 +634,19 @@ impl CtxHdr {
 /// The vector registers follow this structure in the signal frame.
 ///
 /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L100-L112>.
+#[expect(missing_docs)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
-struct VectorCsrs {
-    vstart: usize,
-    vl: usize,
-    vtype: usize,
-    vcsr: usize,
-    vlenb: usize,
+pub struct VectorCsrs {
+    pub vstart: usize,
+    pub vl: usize,
+    pub vtype: usize,
+    pub vcsr: usize,
+    pub vlenb: usize,
     /// The user-space address of the vector registers in a signal frame.
     ///
     /// It is not used by OSTD.
-    datap: usize,
+    pub datap: usize,
 }
 
 const _: () = assert!(size_of::<VectorCsrs>() == 48);
