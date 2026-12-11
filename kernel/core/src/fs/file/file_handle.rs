@@ -251,8 +251,8 @@ impl dyn FileLike {
     /// Passing `None` clears the current owner.
     ///
     /// The owner receives `SIGIO` for I/O events on the file description when `O_ASYNC` is set.
-    pub(crate) fn set_owner(&self, owner: Option<&Arc<Process>>) {
-        self.common().owner().set(self, owner);
+    pub(crate) fn set_owner(&self, owner: Option<&Arc<Process>>, ctx: &Context) {
+        self.common().owner().set(self, owner, ctx);
     }
 
     pub(crate) fn downcast_ref<T: FileLike>(&self) -> Option<&T> {

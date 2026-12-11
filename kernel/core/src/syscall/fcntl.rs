@@ -204,7 +204,7 @@ fn handle_setown(fd: FileDesc, arg: u64, ctx: &Context) -> Result<SyscallReturn>
 
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, fd);
-    file.set_owner(owner_process.as_ref());
+    file.set_owner(owner_process.as_ref(), ctx);
 
     Ok(SyscallReturn::Return(0))
 }
