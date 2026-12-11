@@ -42,6 +42,16 @@ pub mod irq;
 pub mod log;
 pub mod mm;
 pub mod panic;
+#[cfg(target_arch = "x86_64")]
+pub mod pmu {
+    //! CPU-local hardware performance counters.
+
+    pub use crate::arch::pmu::{
+        BackendKind, CounterHandle, CountingScope, Event, EventConfig, PmuCaps, PmuError, Result,
+        capabilities, configure, counter_width, init_on_cpu, read, reclaim_retired, release, start,
+        stop,
+    };
+}
 pub mod power;
 pub mod prelude;
 pub mod smp;

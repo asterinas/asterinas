@@ -87,6 +87,46 @@ The `totalswap` and `freeswap` fields are reported as zero because swap is not s
 For more information,
 see [the man page](https://man7.org/linux/man-pages/man2/sysinfo.2.html).
 
+### `perf_event_open`
+
+Supported functionality in SCML:
+
+```c
+{{#include perf_event_open.scml}}
+```
+
+On x86-64 with a supported Intel or AMD PMU,
+a thread can have one event for CPU cycles and one for retired instructions.
+
+Supported counting arguments:
+* `pid = 0` for the calling thread or a positive thread ID to select a thread explicitly.
+* `cpu = -1` to follow the target thread on any CPU, or an explicit logical CPU ID to filter its execution.
+* `group_fd = -1` for a standalone event.
+* `flags = 0` or `PERF_FLAG_FD_CLOEXEC`.
+
+Supported attributes:
+* Version 0 (`size = 0` or `PERF_ATTR_SIZE_VER0`) or a larger layout up to one page with zero extension bytes
+* `disabled`, `enable_on_exec`, `exclude_user`, and `exclude_kernel`,
+  with at least one privilege level included
+
+Silently-ignored flags:
+* `exclude_hv`, `exclude_idle`, and `exclude_guest`
+
+Reading the descriptor returns the count and any fields selected in `read_format`.
+The `u64` fields are ordered as count, enabled time, running time, and event ID.
+Times are in nanoseconds.
+
+Opening, reading, or controlling a perf event for another process requires
+`CAP_PERFMON` or `CAP_SYS_ADMIN` in the initial user namespace.
+This rule also applies to inherited or transferred descriptors.
+Changes to the target thread's credentials do not stop an open event.
+
+Unsupported functionality:
+* Sampling, counting events inherited by child tasks, event groups, and system-wide counting
+
+For more information,
+see [the man page](https://man7.org/linux/man-pages/man2/perf_event_open.2.html).
+
 ## POSIX clocks
 
 ### `clock_gettime`
