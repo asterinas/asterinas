@@ -139,6 +139,25 @@ FN_TEST(socket_type)
 }
 END_TEST()
 
+FN_TEST(socket_protocol)
+{
+	int protocol = -1;
+	socklen_t protocol_len = sizeof(protocol);
+
+	TEST_ERRNO(setsockopt(sk_unbound, SOL_SOCKET, SO_PROTOCOL, &protocol,
+			      protocol_len),
+		   ENOPROTOOPT);
+
+	TEST_RES(getsockopt(sk_unbound, SOL_SOCKET, SO_PROTOCOL, &protocol,
+			    &protocol_len),
+		 protocol == IPPROTO_TCP && protocol_len == sizeof(protocol));
+
+	TEST_RES(getsockopt(sk_udp, SOL_SOCKET, SO_PROTOCOL, &protocol,
+			    &protocol_len),
+		 protocol == IPPROTO_UDP && protocol_len == sizeof(protocol));
+}
+END_TEST()
+
 FN_TEST(socket_timeout)
 {
 	struct timeval timeout;

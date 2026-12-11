@@ -553,6 +553,10 @@ impl GetSocketLevelOption for (&State, SockType, &SocketTimeouts) {
         self.1
     }
 
+    fn socket_protocol(&self) -> Option<i32> {
+        None
+    }
+
     fn is_listening(&self) -> bool {
         matches!(self.0, State::Listen(_))
     }
