@@ -148,6 +148,10 @@ impl<E: Ext> IfaceCommon<E> {
         self.interface.lock().ipv6_cidr()
     }
 
+    pub(super) fn set_ipv4_cidr(&self, cidr: Ipv4Cidr) -> bool {
+        self.interface.lock().set_ipv4_cidr(cidr)
+    }
+
     pub(super) fn routes(&self) -> Vec<Route> {
         self.interface.lock().routes()
     }
