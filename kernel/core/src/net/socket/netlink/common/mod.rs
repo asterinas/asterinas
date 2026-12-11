@@ -278,8 +278,8 @@ impl<P: SupportedNetlinkProtocol> GetSocketLevelOption
         self.1
     }
 
-    fn socket_protocol(&self) -> i32 {
-        P::PROTOCOL_ID as i32
+    fn socket_protocol(&self) -> Option<i32> {
+        Some(P::PROTOCOL_ID as i32)
     }
 
     fn is_listening(&self) -> bool {

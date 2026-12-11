@@ -946,8 +946,8 @@ impl GetSocketLevelOption for (&State, &SocketTimeouts) {
         SockType::SOCK_STREAM
     }
 
-    fn socket_protocol(&self) -> i32 {
-        crate::util::net::Protocol::IPPROTO_TCP as i32
+    fn socket_protocol(&self) -> Option<i32> {
+        Some(crate::util::net::Protocol::IPPROTO_TCP as i32)
     }
 
     fn is_listening(&self) -> bool {
