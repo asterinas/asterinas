@@ -43,6 +43,7 @@ members = [
     "kernel/core/comps/network",
     "kernel/core/comps/nvme",
     "kernel/core/comps/pci",
+    "kernel/core/comps/platform",
     "kernel/core/comps/softirq",
     "kernel/core/comps/systree",
     "kernel/core/comps/time",
@@ -98,6 +99,7 @@ default-members = [
     "kernel/core/comps/network",
     "kernel/core/comps/nvme",
     "kernel/core/comps/pci",
+    "kernel/core/comps/platform",
     "kernel/core/comps/softirq",
     "kernel/core/comps/systree",
     "kernel/core/comps/time",
@@ -184,6 +186,7 @@ aster-logger = { path = "kernel/core/comps/logger" }
 aster-network = { path = "kernel/core/comps/network" }
 aster-nvme = { path = "kernel/core/comps/nvme" }
 aster-pci = { path = "kernel/core/comps/pci" }
+aster-platform = { path = "kernel/core/comps/platform" }
 aster-softirq = { path = "kernel/core/comps/softirq" }
 aster-systree = { path = "kernel/core/comps/systree" }
 aster-time = { path = "kernel/core/comps/time" }
