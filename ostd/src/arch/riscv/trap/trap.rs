@@ -30,6 +30,9 @@ use crate::{
 /// FPU status bits.
 /// Reference: <https://riscv.github.io/riscv-isa-manual/snapshot/privileged/#sstatus>.
 pub(in crate::arch) const SSTATUS_FS_MASK: usize = 0b11 << 13;
+/// Vector status bits.
+/// Reference: <https://riscv.github.io/riscv-isa-manual/snapshot/privileged/#sstatus>.
+pub(in crate::arch) const SSTATUS_VS_MASK: usize = 0b11 << 9;
 /// Supervisor User Memory access bit.
 /// Reference: <https://riscv.github.io/riscv-isa-manual/snapshot/privileged/#sstatus>.
 pub(in crate::arch) const SSTATUS_SUM: usize = 0b1 << 18;
@@ -37,6 +40,7 @@ pub(in crate::arch) const SSTATUS_SUM: usize = 0b1 << 18;
 global_asm!(
     include_str!("trap.S"),
     SSTATUS_FS_MASK = const SSTATUS_FS_MASK,
+    SSTATUS_VS_MASK = const SSTATUS_VS_MASK,
     SSTATUS_SUM = const SSTATUS_SUM
 );
 
@@ -111,15 +115,18 @@ pub(in crate::arch) struct RawUserContext {
 
 impl Default for RawUserContext {
     fn default() -> Self {
-        let sstatus = if has_extensions(IsaExtensions::F)
+        let mut sstatus = 0;
+        if has_extensions(IsaExtensions::F)
             || has_extensions(IsaExtensions::D)
             || has_extensions(IsaExtensions::Q)
         {
             const SSTATUS_FS_INITIAL: usize = 0b01 << 13;
-            SSTATUS_FS_INITIAL
-        } else {
-            0
-        };
+            sstatus |= SSTATUS_FS_INITIAL;
+        }
+        if has_extensions(IsaExtensions::V) {
+            const SSTATUS_VS_INITIAL: usize = 0b01 << 9;
+            sstatus |= SSTATUS_VS_INITIAL;
+        }
 
         Self {
             general: GeneralRegs::default(),

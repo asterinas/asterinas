@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use ostd::{
-    arch::cpu::context::{FpuContext, UserContext},
-    mm::VmIo,
-    user::UserContextApi,
-};
+use ostd::{arch::cpu::context::UserContext, mm::VmIo, user::UserContextApi};
 
 use super::SyscallReturn;
 use crate::{
@@ -46,9 +42,17 @@ pub(super) fn sys_rt_sigreturn(ctx: &Context, user_ctx: &mut UserContext) -> Res
         }
         _ => compile_error!("unsupported target"),
     };
-    let mut fpu_context = FpuContext::new();
-    ctx.user_space()
-        .read_bytes(fpu_context_addr, fpu_context.as_bytes_mut())?;
+    let fpu_context = cfg_select! {
+        target_arch = "riscv64" => {
+            crate::arch::signal::read_fpu_context_from_signal_frame(ctx, fpu_context_addr)?
+        }
+        _ => {{
+            let mut fpu_context = ostd::arch::cpu::context::FpuContext::new();
+            ctx.user_space()
+                .read_bytes(fpu_context_addr, fpu_context.as_bytes_mut())?;
+            fpu_context
+        }}
+    };
     ctx.thread_local.supp_user_context().fpu().set(fpu_context);
 
     // Restore the signal mask.

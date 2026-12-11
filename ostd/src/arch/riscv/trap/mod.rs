@@ -10,7 +10,7 @@ use riscv::{
     register::scause::Trap,
 };
 pub use trap::TrapFrame;
-pub(super) use trap::{RawUserContext, SSTATUS_FS_MASK, SSTATUS_SUM};
+pub(super) use trap::{RawUserContext, SSTATUS_FS_MASK, SSTATUS_SUM, SSTATUS_VS_MASK};
 
 use crate::{
     arch::{

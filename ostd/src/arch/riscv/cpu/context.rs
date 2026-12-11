@@ -2,19 +2,20 @@
 
 //! CPU execution context control.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec};
 use core::{arch::global_asm, fmt::Debug};
 
-use ostd_pod::IntoBytes;
+use ostd_pod::{FromBytes, FromZeros, IntoBytes};
 use riscv::{
     interrupt::supervisor::{Exception, Interrupt},
     register::scause::Trap,
 };
+use spin::Once;
 
 use crate::{
     arch::{
         cpu::extension::{IsaExtensions, has_extensions},
-        trap::{RawUserContext, SSTATUS_FS_MASK, TrapFrame, handle_irq},
+        trap::{RawUserContext, SSTATUS_FS_MASK, SSTATUS_VS_MASK, TrapFrame, handle_irq},
     },
     cpu::PrivilegeLevel,
     user::{ReturnReason, UserContextApi, UserContextApiInternal, UserModeHooks},
@@ -309,57 +310,101 @@ cpu_context_impl_getter_setter!(
 );
 
 /// The FPU context of a user task.
+///
+/// The context is laid out as the floating-point area of the Linux signal frame
+/// (`union __riscv_fp_state`), followed by the signal-frame extensions and an END
+/// header. So [`Self::as_bytes`] can be copied directly into a signal frame.
+///
+/// If the CPU supports the V extension, the vector state is the only extension:
+///
+/// | Offset             | Content                                       |
+/// |--------------------|-----------------------------------------------|
+/// | 0                  | F/D/Q registers                               |
+/// | 516                | `reserved` (zero)                             |
+/// | 520                | vector header (`RISCV_V_MAGIC`)               |
+/// | 528                | vector CSRs (`struct __riscv_v_ext_state`)    |
+/// | 576                | vector registers (`32 * vlenb` bytes)         |
+/// | 576 + 32 * vlenb   | END header                                    |
+///
+/// Otherwise, the END header directly follows `reserved` at offset 520.
 #[derive(Clone, Debug)]
 pub struct FpuContext {
-    inner: FpuContextInner,
+    /// The buffer of the context, which is 16-byte aligned.
+    buf: Box<[Chunk]>,
+    /// The size of the context in bytes.
+    size: usize,
+    kind: FpKind,
+    has_vector: bool,
 }
 
-#[derive(Clone, Debug)]
-enum FpuContextInner {
-    /// FPU context for F extension (32-bit floating point).
-    F(Box<FFpuContext>),
-    /// FPU context for D extension (64-bit floating point).
-    D(Box<DFpuContext>),
-    /// FPU context for Q extension (128-bit floating point).
-    Q(Box<QFpuContext>),
-    /// No FPU context (no FPU extensions enabled).
+/// The floating-point extension whose registers are saved in an [`FpuContext`].
+#[derive(Clone, Copy, Debug)]
+enum FpKind {
+    /// F extension (32-bit floating point).
+    F,
+    /// D extension (64-bit floating point).
+    D,
+    /// Q extension (128-bit floating point).
+    Q,
+    /// No floating-point extension.
     None,
 }
 
 impl FpuContext {
-    /// The maximum size of an FPU context in bytes.
-    ///
-    /// [`Self::as_bytes`] and [`Self::as_bytes_mut`] are guaranteed to return
-    /// a slice of a length that is equal to or less than this value.
-    pub const MAX_SIZE: usize = size_of::<QFpuContext>();
-
     /// Creates a new FPU context.
     pub fn new() -> Self {
-        let inner = if has_extensions(IsaExtensions::Q) {
-            FpuContextInner::Q(Box::default())
+        let kind = if has_extensions(IsaExtensions::Q) {
+            FpKind::Q
         } else if has_extensions(IsaExtensions::D) {
-            FpuContextInner::D(Box::default())
+            FpKind::D
         } else if has_extensions(IsaExtensions::F) {
-            FpuContextInner::F(Box::default())
+            FpKind::F
         } else {
-            FpuContextInner::None
+            FpKind::None
         };
-        Self { inner }
+        let vlenb = vlenb();
+
+        let size = size_of::<FpArea>() + vlenb.map_or(0, vector_ext_size);
+        let buf = vec![Chunk::new_zeroed(); size.div_ceil(size_of::<Chunk>())].into_boxed_slice();
+        let mut context = Self {
+            buf,
+            size,
+            kind,
+            has_vector: vlenb.is_some(),
+        };
+
+        // The buffer is zeroed, so `reserved` is zero and the END header (which is also
+        // zero) is already in place.
+        let (area, vector) = context.parts_mut();
+        area.hdr = CtxHdr::END;
+        if let (Some((csrs, _)), Some(vlenb)) = (vector, vlenb) {
+            area.hdr = CtxHdr::vector(vlenb);
+            csrs.vlenb = vlenb;
+        }
+
+        context
     }
 
     /// Saves CPU's current FPU context to this instance.
     pub fn save(&mut self) {
         let _irq_guard = crate::irq::disable_local();
 
+        let kind = self.kind;
+        let (area, vector) = self.parts_mut();
         // SAFETY:
         // 1. Local IRQs are disabled while `_irq_guard` is alive.
         // 2. The FPU extension is available, as was checked when constructing `self`.
+        // 3. The V extension is available if `vector` is `Some`, as was checked when
+        //    constructing `self`. In that case, `regs` has `32 * vlenb` bytes.
         unsafe {
-            match &mut self.inner {
-                FpuContextInner::F(ctx) => save_fpu_context_f(ctx.as_mut()),
-                FpuContextInner::D(ctx) => save_fpu_context_d(ctx.as_mut()),
-                FpuContextInner::Q(ctx) => save_fpu_context_q(ctx.as_mut()),
-                FpuContextInner::None => {}
+            match kind {
+                FpKind::F => save_fpu_context_f(area),
+                FpKind::D => save_fpu_context_d(area),
+                FpKind::Q => save_fpu_context_q(area),
+                FpKind::None => {}
+            }
+            if let Some((csrs, regs)) = vector {
+                save_vector_context(csrs, regs.as_mut_ptr());
             }
         }
     }
@@ -368,37 +413,59 @@ impl FpuContext {
     pub fn load(&self) {
         let _irq_guard = crate::irq::disable_local();
 
+        let (area, vector) = self.parts();
         // SAFETY:
         // 1. Local IRQs are disabled while `_irq_guard` is alive.
         // 2. The FPU extension is available, as was checked when constructing `self`.
+        // 3. The V extension is available if `vector` is `Some`, as was checked when
+        //    constructing `self`. In that case, `regs` has `32 * vlenb` bytes.
         unsafe {
-            match &self.inner {
-                FpuContextInner::F(ctx) => load_fpu_context_f(ctx.as_ref()),
-                FpuContextInner::D(ctx) => load_fpu_context_d(ctx.as_ref()),
-                FpuContextInner::Q(ctx) => load_fpu_context_q(ctx.as_ref()),
-                FpuContextInner::None => {}
+            match self.kind {
+                FpKind::F => load_fpu_context_f(area),
+                FpKind::D => load_fpu_context_d(area),
+                FpKind::Q => load_fpu_context_q(area),
+                FpKind::None => {}
+            }
+            if let Some((csrs, regs)) = vector {
+                load_vector_context(csrs, regs.as_ptr());
             }
         }
     }
 
     /// Returns the FPU context as a byte slice.
     pub fn as_bytes(&self) -> &[u8] {
-        match &self.inner {
-            FpuContextInner::F(ctx) => ctx.as_bytes(),
-            FpuContextInner::D(ctx) => ctx.as_bytes(),
-            FpuContextInner::Q(ctx) => ctx.as_bytes(),
-            FpuContextInner::None => &[],
-        }
+        &self.buf.as_bytes()[..self.size]
     }
 
     /// Returns the FPU context as a mutable byte slice.
     pub fn as_bytes_mut(&mut self) -> &mut [u8] {
-        match &mut self.inner {
-            FpuContextInner::F(ctx) => ctx.as_mut_bytes(),
-            FpuContextInner::D(ctx) => ctx.as_mut_bytes(),
-            FpuContextInner::Q(ctx) => ctx.as_mut_bytes(),
-            FpuContextInner::None => &mut [],
+        &mut self.buf.as_mut_bytes()[..self.size]
+    }
+
+    /// Returns the FP area and, if the V extension is available, the vector CSRs and
+    /// registers.
+    fn parts(&self) -> (&FpArea, Option<(&VectorCsrs, &[u8])>) {
+        let (area, rest) = FpArea::ref_from_prefix(self.as_bytes()).unwrap();
+        if !self.has_vector {
+            return (area, None);
         }
+        let (csrs, rest) = VectorCsrs::ref_from_prefix(rest).unwrap();
+        let regs = &rest[..rest.len() - size_of::<CtxHdr>()];
+        (area, Some((csrs, regs)))
+    }
+
+    /// Returns the FP area and, if the V extension is available, the vector CSRs and
+    /// registers.
+    fn parts_mut(&mut self) -> (&mut FpArea, Option<(&mut VectorCsrs, &mut [u8])>) {
+        let has_vector = self.has_vector;
+        let (area, rest) = FpArea::mut_from_prefix(self.as_bytes_mut()).unwrap();
+        if !has_vector {
+            return (area, None);
+        }
+        let (csrs, rest) = VectorCsrs::mut_from_prefix(rest).unwrap();
+        let regs_len = rest.len() - size_of::<CtxHdr>();
+        let regs = &mut rest[..regs_len];
+        (area, Some((csrs, regs)))
     }
 }
 
@@ -408,96 +475,282 @@ impl Default for FpuContext {
     }
 }
 
-/// FPU context for F extension (32-bit floating point).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Pod)]
-struct FFpuContext {
-    f: [u32; 32],
-    fcsr: u32,
+/// A 16-byte aligned chunk of the [`FpuContext`] buffer.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Pod)]
+struct Chunk {
+    bytes: [u8; 16],
 }
 
-/// FPU context for D extension (64-bit floating point).
-#[padding_struct]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Pod)]
-struct DFpuContext {
-    f: [u64; 32],
-    fcsr: u32,
+/// Returns the length of a vector register in bytes,
+/// or `None` if the CPU does not support the V extension.
+fn vlenb() -> Option<usize> {
+    static VLENB: Once<Option<usize>> = Once::new();
+
+    *VLENB.call_once(|| {
+        if !has_extensions(IsaExtensions::V) {
+            return None;
+        }
+
+        let _irq_guard = crate::irq::disable_local();
+        // SAFETY: Local IRQs are disabled while `_irq_guard` is alive, and the V extension
+        // is available.
+        Some(unsafe { read_vlenb() })
+    })
 }
 
-/// FPU context for Q extension (128-bit floating point).
-#[padding_struct]
+/// Returns the size of the vector extension in the signal frame, which is the
+/// `size` field of its header.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L468-L469>.
+const fn vector_ext_size(vlenb: usize) -> usize {
+    size_of::<CtxHdr>() + size_of::<VectorCsrs>() + 32 * vlenb
+}
+
+// TODO: The layouts below are for Linux compatibility and are Linux-specific.
+// They should be defined outside of OSTD.
+
+/// The floating-point area of the Linux signal frame.
+///
+/// The register state at the beginning of the area is laid out as
+/// `__riscv_f_ext_state`, `__riscv_d_ext_state`, or `__riscv_q_ext_state`,
+/// depending on the floating-point extension.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L84-L98>.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Pod)]
+struct FpArea {
+    regs: [u8; 516],
+    /// Reserved for expansion. It must be zero.
+    reserved: u32,
+    /// The first extension header.
+    hdr: CtxHdr,
+}
+
+const _: () = assert!(size_of::<FpArea>() == 528);
+const _: () = assert!(core::mem::offset_of!(FpArea, reserved) == 516);
+const _: () = assert!(core::mem::offset_of!(FpArea, hdr) == 520);
+
+/// A signal-frame extension header.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L79-L82>.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
-struct QFpuContext {
-    f: [u64; 64],
-    fcsr: u32,
+struct CtxHdr {
+    magic: u32,
+    size: u32,
 }
 
-// FIXME: Currently Rust generates array impls for every size up to 32 manually
-// and there is ongoing work on refactoring with const generics. We can just
-// derive the `Default` implementation once that is done.
-//
-// See <https://github.com/rust-lang/rust/issues/61415>.
-impl Default for QFpuContext {
-    fn default() -> Self {
+impl CtxHdr {
+    /// The header that ends the extension list.
+    ///
+    /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L13-L16>.
+    const END: Self = Self { magic: 0, size: 0 };
+
+    /// Returns the header of the vector extension.
+    ///
+    /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/sigcontext.h#L12>.
+    const fn vector(vlenb: usize) -> Self {
+        const RISCV_V_MAGIC: u32 = 0x53465457;
+
         Self {
-            f: [0; 64],
-            __pad1: [0; _],
-            fcsr: 0,
-            __pad2: [0; _],
+            magic: RISCV_V_MAGIC,
+            size: vector_ext_size(vlenb) as u32,
         }
     }
 }
 
-global_asm!(include_str!("fpu.S"), SSTATUS_FS_MASK = const SSTATUS_FS_MASK);
+/// The vector CSRs, laid out as `struct __riscv_v_ext_state`.
+///
+/// The vector registers follow this structure in the signal frame.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/include/uapi/asm/ptrace.h#L100-L112>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+struct VectorCsrs {
+    vstart: usize,
+    vl: usize,
+    vtype: usize,
+    vcsr: usize,
+    vlenb: usize,
+    /// The user-space address of the vector registers in a signal frame.
+    ///
+    /// It is not used by OSTD.
+    datap: usize,
+}
+
+const _: () = assert!(size_of::<VectorCsrs>() == 48);
+
+global_asm!(
+    include_str!("fpu.S"),
+    SSTATUS_FS_MASK = const SSTATUS_FS_MASK,
+    SSTATUS_VS_MASK = const SSTATUS_VS_MASK
+);
 
 // SAFETY:
-// 1. The assembly routines correctly save and load the FPU registers.
-// 2. The FPU registers do not affect the kernel's memory safety.
-// 3. Since these functions temporarily enable FPU instructions in the kernel, they must only be
-//    called while local IRQs are disabled and when the CPU supports the corresponding FPU
-//    extension.
+// 1. The assembly routines correctly save and load the FPU and vector registers.
+// 2. The FPU and vector registers do not affect the kernel's memory safety.
+// 3. Since these functions temporarily enable FPU or vector instructions in the kernel,
+//    they must only be called while local IRQs are disabled and when the CPU supports
+//    the corresponding extension.
 unsafe extern "C" {
     /// Saves the current single-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support F extension.
-    unsafe fn save_fpu_context_f(ctx: &mut FFpuContext);
+    unsafe fn save_fpu_context_f(area: &mut FpArea);
 
     /// Restores the single-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support F extension.
-    unsafe fn load_fpu_context_f(ctx: &FFpuContext);
+    unsafe fn load_fpu_context_f(area: &FpArea);
 
     /// Saves the current double-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support D extension.
-    unsafe fn save_fpu_context_d(ctx: &mut DFpuContext);
+    unsafe fn save_fpu_context_d(area: &mut FpArea);
 
     /// Restores the double-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support D extension.
-    unsafe fn load_fpu_context_d(ctx: &DFpuContext);
+    unsafe fn load_fpu_context_d(area: &FpArea);
 
     /// Saves the current quad-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support Q extension.
-    unsafe fn save_fpu_context_q(ctx: &mut QFpuContext);
+    unsafe fn save_fpu_context_q(area: &mut FpArea);
 
     /// Restores the quad-precision floating-point register state.
     ///
     /// # Safety
     ///
     /// Local IRQs must be disabled and the CPU must support Q extension.
-    unsafe fn load_fpu_context_q(ctx: &QFpuContext);
+    unsafe fn load_fpu_context_q(area: &FpArea);
+
+    /// Saves the current vector state.
+    ///
+    /// # Safety
+    ///
+    /// Local IRQs must be disabled, the CPU must support V extension, and `regs` must
+    /// be valid for writing `32 * vlenb` bytes.
+    unsafe fn save_vector_context(csrs: &mut VectorCsrs, regs: *mut u8);
+
+    /// Restores the vector state.
+    ///
+    /// # Safety
+    ///
+    /// Local IRQs must be disabled, the CPU must support V extension, and `regs` must
+    /// be valid for reading `32 * vlenb` bytes.
+    unsafe fn load_vector_context(csrs: &VectorCsrs, regs: *const u8);
+
+    /// Returns the length of a vector register in bytes.
+    ///
+    /// # Safety
+    ///
+    /// Local IRQs must be disabled and the CPU must support V extension.
+    unsafe fn read_vlenb() -> usize;
+}
+
+#[cfg(ktest)]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    #[ktest]
+    fn fpu_context_has_linux_signal_frame_layout() {
+        let context = FpuContext::new();
+        let bytes = context.as_bytes();
+
+        // `reserved` is zero.
+        assert_eq!(&bytes[516..520], &[0; 4]);
+
+        let Some(vlenb) = vlenb() else {
+            assert_eq!(bytes.len(), 528);
+            // The END header follows.
+            assert_eq!(&bytes[520..528], &[0; 8]);
+            return;
+        };
+
+        let ext_size = 8 + 48 + 32 * vlenb;
+        assert_eq!(bytes.len(), 528 + ext_size);
+        // The vector header follows.
+        assert_eq!(&bytes[520..524], &0x53465457u32.to_ne_bytes());
+        assert_eq!(&bytes[524..528], &(ext_size as u32).to_ne_bytes());
+        // `vlenb` in the vector CSRs.
+        assert_eq!(&bytes[560..568], &vlenb.to_ne_bytes());
+        // The END header ends the context.
+        assert_eq!(&bytes[bytes.len() - 8..], &[0; 8]);
+    }
+
+    #[ktest]
+    fn fpu_context_save_keeps_headers() {
+        let mut context = FpuContext::new();
+        let expected = context.as_bytes()[516..528].to_vec();
+
+        context.save();
+        let bytes = context.as_bytes();
+        assert_eq!(&bytes[516..528], expected.as_slice());
+        assert_eq!(&bytes[bytes.len() - 8..], &[0; 8]);
+    }
+
+    /// Loads `src` to the CPU and saves the CPU state to a new context.
+    fn load_and_save(src: &FpuContext) -> FpuContext {
+        let _irq_guard = crate::irq::disable_local();
+
+        let mut dst = FpuContext::new();
+        src.load();
+        dst.save();
+        dst
+    }
+
+    #[ktest]
+    fn vector_registers_roundtrip() {
+        let Some(vlenb) = vlenb() else {
+            return;
+        };
+
+        let mut src = FpuContext::new();
+        let (_, vector) = src.parts_mut();
+        let (csrs, regs) = vector.unwrap();
+        // SEW = 32, LMUL = 1
+        csrs.vtype = 0b010 << 3;
+        csrs.vl = vlenb / 4 - 1;
+        csrs.vcsr = 0b101;
+        for (i, byte) in regs.iter_mut().enumerate() {
+            *byte = (i * 7 + 3) as u8;
+        }
+
+        let dst = load_and_save(&src);
+        assert_eq!(dst.as_bytes(), src.as_bytes());
+    }
+
+    #[ktest]
+    fn vector_vill_and_vstart_roundtrip() {
+        if vlenb().is_none() {
+            return;
+        }
+
+        let mut src = FpuContext::new();
+        let (_, vector) = src.parts_mut();
+        let (csrs, _) = vector.unwrap();
+        csrs.vtype = 1 << 63; // vill
+        csrs.vl = 0;
+        csrs.vstart = 3;
+
+        let mut dst = load_and_save(&src);
+        let (_, vector) = dst.parts_mut();
+        let (csrs, _) = vector.unwrap();
+        assert_eq!(csrs.vtype, 1 << 63);
+        assert_eq!(csrs.vl, 0);
+        assert_eq!(csrs.vstart, 3);
+    }
 }

@@ -57,6 +57,10 @@ if [ "$(uname -m)" = "x86_64" ]; then
     ./ptrace/regset
 fi
 
+if [ "$(uname -m)" = "riscv64" ]; then
+    ./riscv_vector/vector
+fi
+
 ./sched/ioprio_permission
 ./sched/sched_attr_getset
 ./sched/sched_param_getset
