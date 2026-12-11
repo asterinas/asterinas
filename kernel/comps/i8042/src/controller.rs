@@ -32,7 +32,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
     controller.wait_and_send_command(Command::DisableSecondPort)?;
 
     // Flush the output buffer by reading from the data port and discarding the data.
-    controller.flush_output_buffer();
+    controller.flush_output_buffer()?;
 
     // Get the controller configuration byte.
     let mut config = controller.read_configuration()?;
@@ -63,7 +63,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
         // The self-test may reset the controller. Restore the original configuration.
         controller.write_configuration(&config)?;
         // The ports may have been enabled if the controller was reset. Flush the output buffer.
-        controller.flush_output_buffer();
+        controller.flush_output_buffer()?;
     }
 
     // Determine if there are two channels.
@@ -74,7 +74,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
             .contains(Configuration::SECOND_PORT_CLOCK_DISABLED);
     controller.wait_and_send_command(Command::DisableSecondPort)?;
     // Flush the output buffer again since we may have enabled the second port.
-    controller.flush_output_buffer();
+    controller.flush_output_buffer()?;
 
     // Per the OSDev wiki, we should perform interface tests to the first PS/2 port. But the
     // command is unreliable. Many chipsets return error codes even when the interface is
@@ -109,7 +109,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
     }
     // Temporarily disable the first PS/2 port to avoid interference.
     controller.wait_and_send_command(Command::DisableFirstPort)?;
-    controller.flush_output_buffer();
+    controller.flush_output_buffer()?;
 
     // Enable the second PS/2 port (mouse) if it exists.
     if has_second_port {
@@ -122,7 +122,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
         }
         // Temporarily disable the second PS/2 port to avoid interference.
         controller.wait_and_send_command(Command::DisableSecondPort)?;
-        controller.flush_output_buffer();
+        controller.flush_output_buffer()?;
     }
 
     I8042_CONTROLLER.call_once(|| SpinLock::new(controller));
@@ -130,7 +130,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
     // Write the new configuration to enable the interrupts after setting up `I8042_CONTROLLER`.
     controller.write_configuration(&config)?;
     // Flush the output buffer to ensure that new data can trigger interrupts.
-    controller.flush_output_buffer();
+    controller.flush_output_buffer()?;
 
     Ok(())
 }
@@ -146,7 +146,8 @@ impl I8042Controller {
         const DATA_PORT_ADDR: u16 = 0x60;
         const STATUS_OR_COMMAND_PORT_ADDR: u16 = 0x64;
 
-        if !Self::is_present_acpi() {
+        let is_present_acpi = Self::is_present_acpi();
+        if is_present_acpi == Some(false) {
             // The PS/2 controller does not exist. See:
             // <https://uefi.org/specs/ACPI/6.5/05_ACPI_Software_Programming_Model.html#ia-pc-boot-architecture-flags>.
             //
@@ -170,8 +171,10 @@ impl I8042Controller {
                     however, it is overridden by 'i8042.exist' in cmdline"
                 );
             }
-        } else {
+        } else if is_present_acpi == Some(true) {
             ostd::info!("ACPI says i8042 controller is present");
+        } else {
+            ostd::info!("ACPI does not say whether i8042 controller is present");
         }
 
         let controller = Self {
@@ -181,12 +184,11 @@ impl I8042Controller {
         Ok(controller)
     }
 
-    fn is_present_acpi() -> bool {
-        ACPI_INFO
-            .get()
-            .unwrap()
-            .boot_flags
-            .is_some_and(|flags| flags.motherboard_implements_8042())
+    /// Returns the controller presence that the FADT states, if any.
+    fn is_present_acpi() -> Option<bool> {
+        let acpi_info = ACPI_INFO.get().unwrap();
+        let implements_8042 = acpi_info.boot_flags?.motherboard_implements_8042();
+        fadt_presence(acpi_info.fadt_revision?, implements_8042)
     }
 
     /// Checks if the kernel command line contains the "i8042.exist" option.
@@ -287,8 +289,8 @@ impl I8042Controller {
         self.data_port.read()
     }
 
-    fn flush_output_buffer(&mut self) {
-        while self.receive_data().is_some() {}
+    fn flush_output_buffer(&mut self) -> Result<(), I8042ControllerError> {
+        drain_output_buffer(|| self.receive_data())
     }
 
     pub(super) fn reset_cpu(&mut self) {
@@ -296,6 +298,20 @@ impl I8042Controller {
             self.write_command(Command::CpuReset as u8);
         }
     }
+}
+
+/// Returns the FADT's 8042 flag if the revision has it, i.e., from revision 3 as in Linux.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v7.3/source/arch/x86/kernel/acpi/boot.c#L981>
+fn fadt_presence(fadt_revision: u8, implements_8042: bool) -> Option<bool> {
+    (fadt_revision >= 3).then_some(implements_8042)
+}
+
+fn drain_output_buffer(
+    mut receive_data: impl FnMut() -> Option<u8>,
+) -> Result<(), I8042ControllerError> {
+    spin_wait_until(Timeout::Short, || receive_data().is_none().then_some(()))
+        .ok_or(I8042ControllerError::OutputBufferNotEmpty)
 }
 
 /// Timeout in milliseconds for sending commands or receiving data.
@@ -346,6 +362,7 @@ pub(super) enum I8042ControllerError {
     ControllerTestFailed,
     SecondPortTestFailed,
     OutputBusy,
+    OutputBufferNotEmpty,
     NoInput,
     DeviceResetFailed,
     DeviceUnknown,
@@ -423,3 +440,50 @@ aster_cmdline::define_flag_param!("i8042.exist", I8042_EXIST);
 /// Reference: <https://elixir.bootlin.com/linux/v7.0/source/drivers/input/serio/i8042.c#L84>
 static I8042_RESET: AtomicBool = AtomicBool::new(false);
 aster_cmdline::define_flag_param!("i8042.reset", I8042_RESET);
+
+#[cfg(ktest)]
+mod tests {
+    use ostd::{
+        arch::{read_tsc, tsc_freq},
+        prelude::*,
+    };
+
+    use super::*;
+
+    #[ktest]
+    fn fadt_presence_needs_revision_3() {
+        assert_eq!(fadt_presence(2, false), None);
+        assert_eq!(fadt_presence(3, false), Some(false));
+        assert_eq!(fadt_presence(3, true), Some(true));
+    }
+
+    #[ktest]
+    fn empty_output_buffer_needs_no_wait() {
+        let mut reads = 0;
+        let result = drain_output_buffer(|| {
+            reads += 1;
+            None
+        });
+        assert!(result.is_ok());
+        assert_eq!(reads, 1);
+    }
+
+    #[ktest]
+    fn pending_output_is_discarded_until_empty() {
+        let mut data = [0xFA, 0xAB, 0x83].into_iter();
+        assert!(drain_output_buffer(|| data.next()).is_ok());
+        assert_eq!(data.next(), None);
+    }
+
+    #[ktest]
+    fn continuously_full_output_buffer_times_out() {
+        let started = read_tsc();
+        let result = drain_output_buffer(|| Some(0xFF));
+        let elapsed = read_tsc().wrapping_sub(started);
+        assert!(matches!(
+            result,
+            Err(I8042ControllerError::OutputBufferNotEmpty)
+        ));
+        assert!(elapsed >= tsc_freq() / 1000 * Timeout::Short as u64);
+    }
+}
