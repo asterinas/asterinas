@@ -254,8 +254,7 @@ impl PageCache {
     /// assert_eq!(page_cache.size(), PAGE_SIZE);
     /// ```
     pub(crate) fn resize(&mut self, new_file_size: usize, old_file_size: usize) -> Result<()> {
-        let vmo = &self.0;
-        assert!(vmo.flags.contains(VmoFlags::RESIZABLE));
+        assert!(self.0.flags.contains(VmoFlags::RESIZABLE));
 
         if new_file_size < old_file_size && !new_file_size.is_multiple_of(PAGE_SIZE) {
             let fill_zero_end = old_file_size.min(new_file_size.align_up(PAGE_SIZE));
@@ -265,13 +264,22 @@ impl PageCache {
             self.fill_zeros(old_file_size..fill_zero_end)?;
         }
 
-        let rmap = if new_file_size < old_file_size {
+        self.resize_without_zeroing(new_file_size)
+    }
+
+    /// Like [`PageCache::resize`], but without zero-filling: the backend already holds the new size.
+    pub(crate) fn resize_without_zeroing(&mut self, new_file_size: usize) -> Result<()> {
+        let vmo = &self.0;
+        assert!(vmo.flags.contains(VmoFlags::RESIZABLE));
+
+        let new_cache_size = new_file_size.align_up(PAGE_SIZE);
+        // `&mut self` excludes other resizes, so the capacity cannot change before locking.
+        let rmap = if new_cache_size < vmo.size() {
             Some(vmo.rmap.lock())
         } else {
             None
         };
 
-        let new_cache_size = new_file_size.align_up(PAGE_SIZE);
         let locked_pages = vmo.pages.lock();
         let old_cache_size = vmo.size();
         if new_cache_size == old_cache_size {
