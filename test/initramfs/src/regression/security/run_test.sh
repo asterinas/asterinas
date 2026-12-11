@@ -4,6 +4,8 @@
 
 set -e
 
+./apparmor/policy_control
+
 ./capability/ambient
 ./capability/capabilities
 ./capability/capset
@@ -22,3 +24,5 @@ set -e
 ./namespace/proc_nsfs
 ./namespace/setns
 ./namespace/unshare
+
+./securityfs/basic
