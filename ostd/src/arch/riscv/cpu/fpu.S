@@ -226,3 +226,110 @@ load_fpu_context_q:
 .size load_fpu_context_q, .-load_fpu_context_q
 
 .option pop
+
+# Vector state, laid out as `struct __riscv_v_ext_state` in Linux.
+.equ VSTATE_VSTART, 0
+.equ VSTATE_VL,     8
+.equ VSTATE_VTYPE,  16
+.equ VSTATE_VCSR,   24
+.equ VSTATE_VLENB,  32
+
+.option push
+.option arch, +v
+
+# Saves the vector state.
+#
+# a0: the address of the vector CSRs (laid out as above)
+# a1: the address of the vector register data (32 * vlenb bytes)
+.global save_vector_context
+.type save_vector_context, @function
+save_vector_context:
+    # Enable vector instructions
+    li t1, {SSTATUS_VS_MASK}
+    csrs sstatus, t1
+
+    csrr t0, vstart
+    sd t0, VSTATE_VSTART(a0)
+    csrr t0, vl
+    sd t0, VSTATE_VL(a0)
+    csrr t0, vtype
+    sd t0, VSTATE_VTYPE(a0)
+    csrr t0, vcsr
+    sd t0, VSTATE_VCSR(a0)
+    csrr t0, vlenb
+    sd t0, VSTATE_VLENB(a0)
+
+    # Store v0-v31 as four groups of eight registers
+    vsetvli t0, x0, e8, m8, ta, ma
+    vse8.v v0, (a1)
+    add a1, a1, t0
+    vse8.v v8, (a1)
+    add a1, a1, t0
+    vse8.v v16, (a1)
+    add a1, a1, t0
+    vse8.v v24, (a1)
+
+    # Restore `vl`, `vtype`, and `vstart`, which are changed by the stores above,
+    # so that the CPU state remains intact
+    ld t2, VSTATE_VL(a0)
+    ld t3, VSTATE_VTYPE(a0)
+    vsetvl x0, t2, t3
+    ld t0, VSTATE_VSTART(a0)
+    csrw vstart, t0
+
+    # Disable vector instructions
+    csrc sstatus, t1
+
+    ret
+.size save_vector_context, .-save_vector_context
+
+# Loads the vector state.
+#
+# a0: the address of the vector CSRs (laid out as above)
+# a1: the address of the vector register data (32 * vlenb bytes)
+.global load_vector_context
+.type load_vector_context, @function
+load_vector_context:
+    # Enable vector instructions
+    li t1, {SSTATUS_VS_MASK}
+    csrs sstatus, t1
+
+    # Load v0-v31 as four groups of eight registers
+    vsetvli t0, x0, e8, m8, ta, ma
+    vle8.v v0, (a1)
+    add a1, a1, t0
+    vle8.v v8, (a1)
+    add a1, a1, t0
+    vle8.v v16, (a1)
+    add a1, a1, t0
+    vle8.v v24, (a1)
+
+    # Restore `vl` and `vtype`. If `vtype` is invalid (e.g., `vill` is set),
+    # this sets `vill` and clears `vl`, which matches the saved state.
+    ld t2, VSTATE_VL(a0)
+    ld t3, VSTATE_VTYPE(a0)
+    vsetvl x0, t2, t3
+    ld t0, VSTATE_VCSR(a0)
+    csrw vcsr, t0
+    # Restore `vstart` last, since any vector instruction resets it to zero
+    ld t0, VSTATE_VSTART(a0)
+    csrw vstart, t0
+
+    # Disable vector instructions
+    csrc sstatus, t1
+
+    ret
+.size load_vector_context, .-load_vector_context
+
+# Returns the length of a vector register in bytes.
+.global read_vlenb
+.type read_vlenb, @function
+read_vlenb:
+    li t1, {SSTATUS_VS_MASK}
+    csrs sstatus, t1
+    csrr a0, vlenb
+    csrc sstatus, t1
+    ret
+.size read_vlenb, .-read_vlenb
+
+.option pop
