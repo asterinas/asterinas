@@ -100,6 +100,7 @@ bsp_map_kernel:
     # Make the newly written page tables visible to the page-table walker.
     sfence.vma
 
+.if {sv39_mode} == 0
     # Try loading the Sv48 page table.
     lla    t0, sv48_boot_l4pt
     li     t1, SATP_MODE_SV48
@@ -111,8 +112,9 @@ bsp_map_kernel:
     # Reference: <https://riscv.github.io/riscv-isa-manual/snapshot/privileged/#satp>.
     csrr   t1, satp
     beq    t0, t1, bsp_flush_tlb
+.endif
 
-    # Try loading the Sv39 page table.
+    # Load the Sv39 page table.
     lla    t0, sv39_boot_l3pt
     li     t1, SATP_MODE_SV39
     srli   t0, t0, PAGE_SHIFT - SATP_PPN_SHIFT

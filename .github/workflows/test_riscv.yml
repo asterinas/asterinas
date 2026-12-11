@@ -87,3 +87,9 @@ jobs:
           restore_osdk_from_cache: true
           restore_kernel_from_cache: true
           save_builds_to_cache: ${{ matrix.test_id == 'boot-release' }}
+
+      # An Sv39 kernel must boot even when QEMU also supports Sv48.
+      - name: Boot an Sv39 kernel on four RISC-V harts
+        if: matrix.test_id == 'boot-release'
+        timeout-minutes: 5
+        run: make run_kernel AUTO_TEST=boot TARGET_ARCH=riscv64 RELEASE=1 SMP=4 FEATURES=riscv_sv39_mode
