@@ -4,7 +4,7 @@ use tdx_guest::{
     TdgVeInfo, TdxTrapFrame, handle_virtual_exception as do_handle_virtual_exception, tdcall,
 };
 
-use super::{GeneralRegs, UserContext};
+use super::UserContext;
 
 pub(crate) struct VirtualizationExceptionHandler {
     ve_info: TdgVeInfo,
@@ -28,109 +28,108 @@ impl VirtualizationExceptionHandler {
     }
 
     pub(super) fn handle(&self, ctx: &mut UserContext) {
-        let mut generalrags_wrapper = GeneralRegsWrapper(&mut *ctx.general_regs_mut());
-        do_handle_virtual_exception(&mut generalrags_wrapper, &self.ve_info);
-        *ctx.general_regs_mut() = *generalrags_wrapper.0;
+        let mut user_ctx_wrapper = UserContextWrapper(ctx);
+        do_handle_virtual_exception(&mut user_ctx_wrapper, &self.ve_info);
     }
 }
 
-struct GeneralRegsWrapper<'a>(&'a mut GeneralRegs);
+struct UserContextWrapper<'a>(&'a mut UserContext);
 
-impl TdxTrapFrame for GeneralRegsWrapper<'_> {
+impl TdxTrapFrame for UserContextWrapper<'_> {
     fn rax(&self) -> usize {
-        self.0.rax
+        self.0.rax()
     }
     fn set_rax(&mut self, rax: usize) {
-        self.0.rax = rax;
+        self.0.set_rax(rax);
     }
     fn rbx(&self) -> usize {
-        self.0.rbx
+        self.0.rbx()
     }
     fn set_rbx(&mut self, rbx: usize) {
-        self.0.rbx = rbx;
+        self.0.set_rbx(rbx);
     }
     fn rcx(&self) -> usize {
-        self.0.rcx
+        self.0.rcx()
     }
     fn set_rcx(&mut self, rcx: usize) {
-        self.0.rcx = rcx;
+        self.0.set_rcx(rcx);
     }
     fn rdx(&self) -> usize {
-        self.0.rdx
+        self.0.rdx()
     }
     fn set_rdx(&mut self, rdx: usize) {
-        self.0.rdx = rdx;
+        self.0.set_rdx(rdx);
     }
     fn rsi(&self) -> usize {
-        self.0.rsi
+        self.0.rsi()
     }
     fn set_rsi(&mut self, rsi: usize) {
-        self.0.rsi = rsi;
+        self.0.set_rsi(rsi);
     }
     fn rdi(&self) -> usize {
-        self.0.rdi
+        self.0.rdi()
     }
     fn set_rdi(&mut self, rdi: usize) {
-        self.0.rdi = rdi;
+        self.0.set_rdi(rdi);
     }
     fn rip(&self) -> usize {
-        self.0.rip
+        self.0.rip()
     }
     fn set_rip(&mut self, rip: usize) {
-        self.0.rip = rip;
+        self.0.set_rip(rip);
     }
     fn r8(&self) -> usize {
-        self.0.r8
+        self.0.r8()
     }
     fn set_r8(&mut self, r8: usize) {
-        self.0.r8 = r8;
+        self.0.set_r8(r8);
     }
     fn r9(&self) -> usize {
-        self.0.r9
+        self.0.r9()
     }
     fn set_r9(&mut self, r9: usize) {
-        self.0.r9 = r9;
+        self.0.set_r9(r9);
     }
     fn r10(&self) -> usize {
-        self.0.r10
+        self.0.r10()
     }
     fn set_r10(&mut self, r10: usize) {
-        self.0.r10 = r10;
+        self.0.set_r10(r10);
     }
     fn r11(&self) -> usize {
-        self.0.r11
+        self.0.r11()
     }
     fn set_r11(&mut self, r11: usize) {
-        self.0.r11 = r11;
+        self.0.set_r11(r11);
     }
     fn r12(&self) -> usize {
-        self.0.r12
+        self.0.r12()
     }
     fn set_r12(&mut self, r12: usize) {
-        self.0.r12 = r12;
+        self.0.set_r12(r12);
     }
     fn r13(&self) -> usize {
-        self.0.r13
+        self.0.r13()
     }
     fn set_r13(&mut self, r13: usize) {
-        self.0.r13 = r13;
+        self.0.set_r13(r13);
     }
     fn r14(&self) -> usize {
-        self.0.r14
+        self.0.r14()
     }
     fn set_r14(&mut self, r14: usize) {
-        self.0.r14 = r14;
+        self.0.set_r14(r14);
     }
     fn r15(&self) -> usize {
-        self.0.r15
+        self.0.r15()
     }
     fn set_r15(&mut self, r15: usize) {
-        self.0.r15 = r15;
+        self.0.set_r15(r15);
     }
     fn rbp(&self) -> usize {
-        self.0.rbp
+        self.0.rbp()
     }
     fn set_rbp(&mut self, rbp: usize) {
-        self.0.rbp = rbp;
+        self.0.set_rbp(rbp);
     }
 }
