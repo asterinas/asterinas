@@ -3,8 +3,8 @@
 use ostd::mm::VmIo;
 
 use super::SyscallReturn;
-#[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-use crate::{arch::ptrace as arch_ptrace, util::UserIoVec};
+#[cfg(target_arch = "x86_64")]
+use crate::arch::ptrace as arch_ptrace;
 use crate::{
     prelude::*,
     process::{
@@ -17,6 +17,8 @@ use crate::{
     },
     thread::{Thread, Tid},
 };
+#[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+use crate::{process::posix_thread::ptrace::Regset, util::UserIoVec};
 
 pub(super) fn sys_ptrace(
     request: u32,
@@ -116,7 +118,7 @@ pub(super) fn sys_ptrace(
 
             let user_space = ctx.user_space();
             let iov: UserIoVec = user_space.read_val(data)?;
-            let regset = arch_ptrace::Regset::try_from(addr as u32)
+            let regset = Regset::try_from(addr as u32)
                 .map_err(|_| errno!(EINVAL, "unsupported register set"))?;
             let len = regset.validate_and_truncate_len(iov.len as usize)?;
 
@@ -135,7 +137,7 @@ pub(super) fn sys_ptrace(
 
             let user_space = ctx.user_space();
             let iov: UserIoVec = user_space.read_val(data)?;
-            let regset = arch_ptrace::Regset::try_from(addr as u32)
+            let regset = Regset::try_from(addr as u32)
                 .map_err(|_| errno!(EINVAL, "unsupported register set"))?;
             let len = regset.validate_and_truncate_len(iov.len as usize)?;
 
