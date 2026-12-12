@@ -18,7 +18,7 @@ use x86_64::registers::{
 use crate::{
     arch::{
         irq::HwIrqLine,
-        trap::{RawUserContext, TrapFrame},
+        trap::{self, RawUserContext, TrapFrame},
     },
     cpu::PrivilegeLevel,
     debug,
@@ -358,58 +358,56 @@ impl UserContext {
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
-        const SYSCALL_TRAPNUM: usize = 0x100;
+    fn run(&mut self, irq_guard: &DisabledLocalIrqGuard) {
+        self.user_context.run(irq_guard);
+    }
 
-        // Return when it is syscall or cpu exception type is Fault or Trap.
-        loop {
-            crate::task::scheduler::might_preempt();
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        // Check for system calls first because they are the most frequent traps.
+        if self.user_context.trap_num == trap::syscall::SYSCALL_TRAP_NUM {
+            drop(irq_guard);
+            return Some(ReturnReason::UserSyscall);
+        }
 
-            let irq_guard = crate::irq::disable_local();
-            hooks.pre_user_run(&irq_guard);
-            self.user_context.run(&irq_guard);
-
-            let exception =
-                CpuException::new(self.user_context.trap_num, self.user_context.error_code);
-            match exception {
-                #[cfg(feature = "cvm_guest")]
-                Some(CpuException::VirtualizationException) => {
-                    let ve_handler = VirtualizationExceptionHandler::new();
-                    // Check out the doc of `VirtualizationExceptionHandler::new` to
-                    // see why IRQs must enabled _after_ instantiating a `VirtualizationExceptionHandler`.
-                    drop(irq_guard);
-                    ve_handler.handle(self);
-                }
-                Some(exception) if exception.type_().is_fault_or_trap() => {
-                    drop(irq_guard);
-                    self.exception = Some(exception);
-                    return ReturnReason::UserException;
-                }
-                Some(exception) => {
-                    panic!(
-                        "Cannot handle user CPU exception: {:?}; trapframe: {:?}",
-                        exception,
-                        self.as_trap_frame()
-                    );
-                }
-                None if self.user_context.trap_num == SYSCALL_TRAPNUM => {
-                    drop(irq_guard);
-                    return ReturnReason::UserSyscall;
-                }
-                None => {
-                    call_irq_callback_functions(
-                        &self.as_trap_frame(),
-                        &HwIrqLine::new(self.as_trap_frame().trap_num as u8),
-                        PrivilegeLevel::User,
-                    );
-                    drop(irq_guard);
-                }
+        let exception = CpuException::new(self.user_context.trap_num, self.user_context.error_code);
+        match exception {
+            #[cfg(feature = "cvm_guest")]
+            Some(CpuException::VirtualizationException) => {
+                let ve_handler = VirtualizationExceptionHandler::new();
+                // Check out the doc of `VirtualizationExceptionHandler::new` to
+                // see why IRQs must enabled _after_ instantiating a `VirtualizationExceptionHandler`.
+                drop(irq_guard);
+                ve_handler.handle(self);
             }
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+            Some(exception) if exception.type_().is_fault_or_trap() => {
+                drop(irq_guard);
+                self.exception = Some(exception);
+                return Some(ReturnReason::UserException);
+            }
+            Some(exception) => {
+                panic!(
+                    "Cannot handle user CPU exception: {:?}; trapframe: {:?}",
+                    exception,
+                    self.as_trap_frame()
+                );
+            }
+            None => {
+                call_irq_callback_functions(
+                    &self.as_trap_frame(),
+                    &HwIrqLine::new(self.user_context.trap_num as u8),
+                    PrivilegeLevel::User,
+                );
+                drop(irq_guard);
             }
         }
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {

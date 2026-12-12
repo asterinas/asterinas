@@ -13,7 +13,7 @@ use crate::{
         trap::{RawUserContext, TrapFrame},
     },
     cpu::PrivilegeLevel,
-    irq::call_irq_callback_functions,
+    irq::{DisabledLocalIrqGuard, call_irq_callback_functions},
     user::{ReturnReason, UserContextApi, UserContextApiInternal, UserModeHooks},
 };
 
@@ -236,47 +236,47 @@ impl UserContext {
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
-        loop {
-            crate::task::scheduler::might_preempt();
+    fn run(&mut self, irq_guard: &DisabledLocalIrqGuard) {
+        self.user_context.run(irq_guard);
+    }
 
-            let irq_guard = crate::irq::disable_local();
-            hooks.pre_user_run(&irq_guard);
-            self.user_context.run(&irq_guard);
-
-            let trap = CpuTrap::new(self.user_context.trap_num);
-            match trap {
-                Some(CpuTrap::Exception(CpuException::SvcInstruction)) => {
-                    drop(irq_guard);
-                    break ReturnReason::UserSyscall;
-                }
-                Some(CpuTrap::Exception(exception)) => {
-                    drop(irq_guard);
-                    self.exception = Some(exception);
-                    break ReturnReason::UserException;
-                }
-                Some(CpuTrap::Interrupt) => {
-                    let irq_chip = IRQ_CHIP.get().unwrap();
-                    while let Some(hw_irq_line) = irq_chip.claim_interrupt() {
-                        call_irq_callback_functions(
-                            &self.as_trap_frame(),
-                            &hw_irq_line,
-                            PrivilegeLevel::User,
-                        );
-                    }
-                    drop(irq_guard);
-                }
-                _ => panic!(
-                    "Cannot handle user CPU exception: {:?}; trapframe: {:#?}",
-                    trap,
-                    self.as_trap_frame()
-                ),
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        let trap = CpuTrap::new(self.user_context.trap_num);
+        match trap {
+            Some(CpuTrap::Exception(CpuException::SvcInstruction)) => {
+                drop(irq_guard);
+                return Some(ReturnReason::UserSyscall);
             }
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+            Some(CpuTrap::Exception(exception)) => {
+                drop(irq_guard);
+                self.exception = Some(exception);
+                return Some(ReturnReason::UserException);
             }
+            Some(CpuTrap::Interrupt) => {
+                let irq_chip = IRQ_CHIP.get().unwrap();
+                while let Some(hw_irq_line) = irq_chip.claim_interrupt() {
+                    call_irq_callback_functions(
+                        &self.as_trap_frame(),
+                        &hw_irq_line,
+                        PrivilegeLevel::User,
+                    );
+                }
+                drop(irq_guard);
+            }
+            _ => panic!(
+                "Cannot handle user CPU exception: {:?}; trapframe: {:#?}",
+                trap,
+                self.as_trap_frame()
+            ),
         }
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {

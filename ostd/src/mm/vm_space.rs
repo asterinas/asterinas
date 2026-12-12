@@ -53,7 +53,7 @@ use crate::{
 ///
 /// If the kernel otherwise decides not to ensure that the running task's `VmSpace` is always
 /// activated, the kernel must deal with race conditions when calling methods that require the
-/// `VmSpace` to be activated, e.g., [`UserMode::execute`], [`VmSpace::reader`],
+/// `VmSpace` to be activated, e.g., [`UserMode::loop_with_until`], [`VmSpace::reader`],
 /// [`VmSpace::writer`]. Otherwise, the behavior is unspecified, though it's guaranteed _not_ to
 /// compromise the kernel's memory safety.
 ///
@@ -67,7 +67,7 @@ use crate::{
 /// handle page faults generated from user space.
 ///
 /// [`inject_post_schedule_handler`]: crate::task::inject_post_schedule_handler
-/// [`UserMode::execute`]: crate::user::UserMode::execute
+/// [`UserMode::loop_with_until`]: crate::user::UserMode::loop_with_until
 #[derive(Debug)]
 pub struct VmSpace {
     pt: PageTable<UserPtConfig>,
