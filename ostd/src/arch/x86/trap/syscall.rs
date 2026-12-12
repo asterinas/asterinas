@@ -33,7 +33,6 @@ global_asm!(
     include_str!("syscall.S"),
     USER_CS = const gdt::USER_CS.0,
     USER_SS = const gdt::USER_SS.0,
-    ADDRESS_WIDTH = const crate::arch::mm::PagingConsts::ADDRESS_WIDTH,
 );
 
 /// # Safety
@@ -116,10 +115,36 @@ impl RawUserContext {
     ///
     /// If `trap_num` is `0x100`, it will go user by `sysret` (`rcx` and `r11` are dropped),
     /// otherwise it will use `iret`.
+    ///
+    /// If `rip` is not a canonical address, user space is not entered at all.
+    /// Instead, this method returns as if a general protection fault occurred in user space.
     pub(in crate::arch) fn run(&mut self, _guard: &DisabledLocalIrqGuard) {
+        if !is_canonical_addr(self.general.rip) {
+            // Both `sysretq` and `iretq` raise a general protection fault
+            // if the new `rip` is not canonical.
+            // The fault would be raised in kernel mode but with the user `gs` base,
+            // which the kernel-mode trap handler cannot deal with.
+            // So we raise the fault by ourselves and blame user space for it.
+            self.trap_num = GENERAL_PROTECTION_FAULT_VECTOR;
+            self.error_code = 0;
+            return;
+        }
+
         // Return to userspace with interrupts disabled. Otherwise, interrupts
         // after executing `swapgs` will mess up the CPU state.
 
         unsafe { syscall_return(self) };
     }
+}
+
+/// The vector number of the general protection fault (#GP).
+const GENERAL_PROTECTION_FAULT_VECTOR: usize = 13;
+
+/// Returns whether `addr` is a canonical address,
+/// i.e., whether its unimplemented high bits are copies of the highest implemented bit.
+const fn is_canonical_addr(addr: usize) -> bool {
+    const NR_UNIMPLEMENTED_BITS: u32 =
+        usize::BITS - crate::arch::mm::PagingConsts::ADDRESS_WIDTH as u32;
+
+    ((addr << NR_UNIMPLEMENTED_BITS) as isize >> NR_UNIMPLEMENTED_BITS) as usize == addr
 }
