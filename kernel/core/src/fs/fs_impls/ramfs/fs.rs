@@ -382,6 +382,11 @@ impl InodeMeta {
         self.ctime = time;
     }
 
+    pub(crate) fn set_mtime_ctime(&mut self, time: Duration) {
+        self.set_mtime(time);
+        self.set_ctime(time);
+    }
+
     pub(crate) fn inc_nlinks(&mut self) {
         self.nlinks += 1;
     }
@@ -829,8 +834,7 @@ impl RamInode {
         let now = now();
         let mut self_meta = self.metadata.lock();
         self_meta.dec_size();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self_meta.set_mtime_ctime(now);
         drop(self_meta);
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
@@ -899,8 +903,7 @@ impl RamInode {
         let mut self_meta = self.metadata.lock();
         self_meta.dec_size();
         self_meta.dec_nlinks();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self_meta.set_mtime_ctime(now);
         drop(self_meta);
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
@@ -948,8 +951,7 @@ impl RamInode {
 
         let now = now();
         let mut inode_meta = self.metadata.lock();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        inode_meta.set_mtime_ctime(now);
         inode_meta.inc_size();
         if type_ == InodeType::Dir {
             inode_meta.inc_nlinks();
@@ -1002,8 +1004,7 @@ impl RamInode {
 
         let now = now();
         let mut inode_meta = self.metadata.lock();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        inode_meta.set_mtime_ctime(now);
         inode_meta.inc_size();
 
         Ok(new_inode)
@@ -1027,8 +1028,7 @@ impl RamInode {
             return Ok(());
         }
         let now = now();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        inode_meta.set_mtime_ctime(now);
 
         if new_size > file_size {
             inode_meta.resize(new_size);
@@ -1100,8 +1100,7 @@ impl FileOps for RamInode {
                 let new_size = offset + write_len;
                 let should_expand_size = new_size > file_size;
                 let new_size_aligned = new_size.align_up(BLOCK_SIZE);
-                inode_meta.set_mtime(now);
-                inode_meta.set_ctime(now);
+                inode_meta.set_mtime_ctime(now);
                 if should_expand_size {
                     inode_meta.size = new_size;
                     inode_meta.blocks = new_size_aligned / BLOCK_SIZE;
@@ -1313,8 +1312,7 @@ impl Inode for RamInode {
         drop(self_dir);
 
         let mut self_meta = self.metadata.lock();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self_meta.set_mtime_ctime(now);
         self_meta.inc_size();
 
         Ok(())
@@ -1702,8 +1700,7 @@ impl DirChange {
         if self.new_type == Some(InodeType::Dir) {
             meta.inc_nlinks();
         }
-        meta.set_mtime(now);
-        meta.set_ctime(now);
+        meta.set_mtime_ctime(now);
     }
 }
 
