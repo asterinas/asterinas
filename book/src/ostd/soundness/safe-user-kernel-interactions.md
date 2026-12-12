@@ -24,20 +24,23 @@ and [`UserMode::context_mut()`](https://asterinas.github.io/api-docs/0.19.0/ostd
 give access to the underlying `UserContext`
 for register inspection and modification between entries.
 
-Clients may set arbitrary values in `UserContext`,
-but the sanitization inside
+Clients may set arbitrary values in the registers of `UserContext`,
+but `UserContext` and
 [`UserMode::execute(hooks)`](https://asterinas.github.io/api-docs/0.19.0/ostd/user/struct.UserMode.html#method.execute)
-ensures kernel safety invariants
-are enforced every time before entering user space:
+ensure that kernel safety invariants
+hold every time before entering user space:
 
-1. **RFLAGS sanitization**:
-   IF (Interrupt Flag) and ID are forced on.
-   IOPL is stripped.
-   This prevents user space from disabling interrupts
-   or gaining I/O port access through RFLAGS manipulation.
+1. **RFLAGS and segment sanitization**:
+   [`UserContext::set_rflags`](https://asterinas.github.io/api-docs/0.19.0/ostd/arch/cpu/context/struct.UserContext.html#method.set_rflags)
+   changes only the bits in `USER_MODIFIABLE_RFLAGS`,
+   so IF (Interrupt Flag) stays set and IOPL stays cleared.
+   The code and stack segment selectors cannot be changed at all.
+   This prevents user space from disabling interrupts,
+   gaining I/O port access through RFLAGS manipulation,
+   or running in kernel mode.
 
 2. **IRQ disabling before transition**:
-   Local IRQs are disabled before calling the assembly `syscall_return` routine.
+   Local IRQs are disabled before jumping to the assembly `enter_user_mode` routine.
    This is critical:
    the `swapgs` instruction
    (which switches between kernel and user GS base)

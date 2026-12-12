@@ -16,7 +16,7 @@ use crate::{
         trap::{RawUserContext, TrapFrame},
     },
     cpu::PrivilegeLevel,
-    irq::call_irq_callback_functions,
+    irq::{DisabledLocalIrqGuard, call_irq_callback_functions},
     user::{ReturnReason, UserContextApi, UserContextApiInternal, UserModeHooks},
 };
 
@@ -186,121 +186,121 @@ impl UserContext {
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
-        loop {
-            crate::task::scheduler::might_preempt();
+    fn run(&mut self, irq_guard: &DisabledLocalIrqGuard) {
+        self.user_context.run(irq_guard);
+    }
 
-            let irq_guard = crate::irq::disable_local();
-            hooks.pre_user_run(&irq_guard);
-            self.user_context.run(&irq_guard);
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        let estat = loongArch64::register::estat::read();
+        let badv = loongArch64::register::badv::read().raw();
+        let badi = loongArch64::register::badi::read().raw();
+        let era = loongArch64::register::era::read().raw();
 
-            let estat = loongArch64::register::estat::read();
-            let badv = loongArch64::register::badv::read().raw();
-            let badi = loongArch64::register::badi::read().raw();
-            let era = loongArch64::register::era::read().raw();
-
-            match estat.cause() {
-                Trap::Exception(exception) => match exception {
-                    Exception::Syscall => {
-                        self.user_context.era += 4;
-                        break ReturnReason::UserSyscall;
-                    }
-                    Exception::LoadPageFault
-                    | Exception::StorePageFault
-                    | Exception::FetchPageFault
-                    | Exception::PageModifyFault
-                    | Exception::PageNonReadableFault
-                    | Exception::PageNonExecutableFault
-                    | Exception::PagePrivilegeIllegal => {
-                        // Handle a page fault.
-                        tlb_flush_addr(badv);
-                        self.exception = Some(CpuException::new(exception, badv));
-                        break ReturnReason::UserException;
-                    }
-                    Exception::FetchInstructionAddressError
-                    | Exception::MemoryAccessAddressError
-                    | Exception::AddressNotAligned
-                    | Exception::BoundsCheckFault
-                    | Exception::Breakpoint
-                    | Exception::InstructionNotExist
-                    | Exception::InstructionPrivilegeIllegal
-                    | Exception::FloatingPointUnavailable => {
-                        // Handle other exceptions.
-                        self.exception = Some(CpuException::new(exception, badv));
-                        crate::debug!(
-                            "Exception {exception:?} occurred, badv: {badv:#x?}, badi: {badi:#x?}, era: {era:#x?}"
-                        );
-                        break ReturnReason::UserException;
-                    }
-                    Exception::TLBRFill => unreachable!(),
-                },
-                // `Trap` doesn't have a variant for FPE exceptions.
-                Trap::Unknown if estat.ecode() == ECODE_FPE => {
-                    // Capture `FCSR` before another task can overwrite the user register state.
-                    let fcsr: u32;
-                    // SAFETY: The FPU is enabled because an FPE occurs. Therefore, it is safe to
-                    // read from the FCSR.
-                    unsafe { asm!("movfcsr2gr {}, $fcsr0", out(reg) fcsr, options(nostack)) };
-
-                    // Clear enabled cause bits in `FCSR` so they do not remain pending in the
-                    // saved user state.
-                    const FCSR_CAUSE_SHIFT: u32 = 24;
-                    const FCSR_ENABLE_MASK: u32 = 0x1f;
-                    let enabled_causes = (fcsr & FCSR_ENABLE_MASK) << FCSR_CAUSE_SHIFT;
-                    // SAFETY: The FPU is enabled because an FPE occurs. Therefore, it is safe to
-                    // write to the FCSR.
-                    unsafe {
-                        asm!(
-                            "movgr2fcsr $fcsr0, {}",
-                            in(reg) fcsr & !enabled_causes,
-                            options(nostack),
-                        )
-                    };
-
-                    self.exception = Some(CpuException::FloatingPoint { fcsr });
-                    break ReturnReason::UserException;
+        match estat.cause() {
+            Trap::Exception(exception) => match exception {
+                Exception::Syscall => {
+                    self.user_context.era += 4;
+                    return Some(ReturnReason::UserSyscall);
                 }
-                Trap::Interrupt(interrupt) => match interrupt {
-                    Interrupt::SWI0 => todo!(),
-                    Interrupt::SWI1 => todo!(),
-                    Interrupt::HWI0
-                    | Interrupt::HWI1
-                    | Interrupt::HWI2
-                    | Interrupt::HWI3
-                    | Interrupt::HWI4
-                    | Interrupt::HWI5
-                    | Interrupt::HWI6
-                    | Interrupt::HWI7 => {
-                        crate::debug!("Handling hardware interrupt: {:?}", interrupt);
-                        while let Some(irq_num) = crate::arch::irq::chip::claim() {
-                            // Call the IRQ callback functions for the claimed interrupt.
-                            call_irq_callback_functions(
-                                &self.as_trap_frame(),
-                                &HwIrqLine::new(irq_num, InterruptSource::External),
-                                PrivilegeLevel::User,
-                            );
-                        }
-                    }
-                    Interrupt::PMI => todo!(),
-                    Interrupt::Timer => {
-                        timer::handle_irq(&self.as_trap_frame(), PrivilegeLevel::User);
-                    }
-                    Interrupt::IPI => todo!(),
-                },
-                Trap::MachineError(machine_error) => panic!(
-                    "Machine error: {machine_error:?}, badv: {badv:#x?}, badi: {badi:#x?}, era: {era:#x?}"
-                ),
-                Trap::Unknown => {
-                    panic!("Unknown trap, badv: {badv:#x?}, badi: {badi:#x?}, era: {era:#x?}")
+                Exception::LoadPageFault
+                | Exception::StorePageFault
+                | Exception::FetchPageFault
+                | Exception::PageModifyFault
+                | Exception::PageNonReadableFault
+                | Exception::PageNonExecutableFault
+                | Exception::PagePrivilegeIllegal => {
+                    // Handle a page fault.
+                    tlb_flush_addr(badv);
+                    self.exception = Some(CpuException::new(exception, badv));
+                    return Some(ReturnReason::UserException);
                 }
+                Exception::FetchInstructionAddressError
+                | Exception::MemoryAccessAddressError
+                | Exception::AddressNotAligned
+                | Exception::BoundsCheckFault
+                | Exception::Breakpoint
+                | Exception::InstructionNotExist
+                | Exception::InstructionPrivilegeIllegal
+                | Exception::FloatingPointUnavailable => {
+                    // Handle other exceptions.
+                    self.exception = Some(CpuException::new(exception, badv));
+                    crate::debug!(
+                        "Exception {exception:?} occurred, badv: {badv:#x?}, badi: {badi:#x?}, era: {era:#x?}"
+                    );
+                    return Some(ReturnReason::UserException);
+                }
+                Exception::TLBRFill => unreachable!(),
+            },
+            // `Trap` doesn't have a variant for FPE exceptions.
+            Trap::Unknown if estat.ecode() == ECODE_FPE => {
+                // Capture `FCSR` before another task can overwrite the user register state.
+                let fcsr: u32;
+                // SAFETY: The FPU is enabled because an FPE occurs. Therefore, it is safe to
+                // read from the FCSR.
+                unsafe { asm!("movfcsr2gr {}, $fcsr0", out(reg) fcsr, options(nostack)) };
+
+                // Clear enabled cause bits in `FCSR` so they do not remain pending in the
+                // saved user state.
+                const FCSR_CAUSE_SHIFT: u32 = 24;
+                const FCSR_ENABLE_MASK: u32 = 0x1f;
+                let enabled_causes = (fcsr & FCSR_ENABLE_MASK) << FCSR_CAUSE_SHIFT;
+                // SAFETY: The FPU is enabled because an FPE occurs. Therefore, it is safe to
+                // write to the FCSR.
+                unsafe {
+                    asm!(
+                        "movgr2fcsr $fcsr0, {}",
+                        in(reg) fcsr & !enabled_causes,
+                        options(nostack),
+                    )
+                };
+
+                self.exception = Some(CpuException::FloatingPoint { fcsr });
+                return Some(ReturnReason::UserException);
             }
-
-            drop(irq_guard);
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+            Trap::Interrupt(interrupt) => match interrupt {
+                Interrupt::SWI0 => todo!(),
+                Interrupt::SWI1 => todo!(),
+                Interrupt::HWI0
+                | Interrupt::HWI1
+                | Interrupt::HWI2
+                | Interrupt::HWI3
+                | Interrupt::HWI4
+                | Interrupt::HWI5
+                | Interrupt::HWI6
+                | Interrupt::HWI7 => {
+                    crate::debug!("Handling hardware interrupt: {:?}", interrupt);
+                    while let Some(irq_num) = crate::arch::irq::chip::claim() {
+                        // Call the IRQ callback functions for the claimed interrupt.
+                        call_irq_callback_functions(
+                            &self.as_trap_frame(),
+                            &HwIrqLine::new(irq_num, InterruptSource::External),
+                            PrivilegeLevel::User,
+                        );
+                    }
+                }
+                Interrupt::PMI => todo!(),
+                Interrupt::Timer => {
+                    timer::handle_irq(&self.as_trap_frame(), PrivilegeLevel::User);
+                }
+                Interrupt::IPI => todo!(),
+            },
+            Trap::MachineError(machine_error) => panic!(
+                "Machine error: {machine_error:?}, badv: {badv:#x?}, badi: {badi:#x?}, era: {era:#x?}"
+            ),
+            Trap::Unknown => {
+                panic!("Unknown trap, badv: {badv:#x?}, badi: {badi:#x?}, era: {era:#x?}")
             }
         }
+
+        drop(irq_guard);
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {

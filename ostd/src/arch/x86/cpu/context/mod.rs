@@ -18,7 +18,7 @@ use x86_64::registers::{
 use crate::{
     arch::{
         irq::HwIrqLine,
-        trap::{RawUserContext, TrapFrame},
+        trap::{self, TrapFrame},
     },
     cpu::PrivilegeLevel,
     debug,
@@ -59,7 +59,7 @@ pub const USER_MODIFIABLE_RFLAGS: usize = (RFlags::CARRY_FLAG.bits()
 #[repr(C)]
 #[derive(Clone, Debug)]
 pub struct UserContext {
-    user_context: RawUserContext,
+    trap_frame: TrapFrame,
     exception: Option<CpuException>,
 }
 
@@ -70,18 +70,24 @@ impl Default for UserContext {
         const USER_MODE_INITIAL_RFLAGS: usize = (1 << 1) | RFlags::INTERRUPT_FLAG.bits() as usize;
 
         Self {
-            user_context: RawUserContext {
+            trap_frame: TrapFrame {
                 general: GeneralRegs::default(),
-                rflags: USER_MODE_INITIAL_RFLAGS,
                 trap_num: 0,
                 error_code: 0,
+                rip: 0,
+                cs: trap::USER_CS_VALUE,
+                rflags: USER_MODE_INITIAL_RFLAGS,
+                rsp: 0,
+                ss: trap::USER_SS_VALUE,
             },
             exception: None,
         }
     }
 }
 
-/// General registers.
+/// General-purpose registers, excluding `rsp`.
+///
+/// Use [`UserContext::rsp`] and [`UserContext::rip`] to access `rsp` and `rip`.
 #[expect(missing_docs)]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -93,7 +99,6 @@ pub struct GeneralRegs {
     pub rsi: usize,
     pub rdi: usize,
     pub rbp: usize,
-    pub rsp: usize,
     pub r8: usize,
     pub r9: usize,
     pub r10: usize,
@@ -102,7 +107,6 @@ pub struct GeneralRegs {
     pub r13: usize,
     pub r14: usize,
     pub r15: usize,
-    pub rip: usize,
 }
 
 /// The user-mode FS base register.
@@ -327,12 +331,12 @@ impl UserContext {
 
     /// Returns a reference to the general registers.
     pub fn general_regs(&self) -> &GeneralRegs {
-        &self.user_context.general
+        &self.trap_frame.general
     }
 
     /// Returns a mutable reference to the general registers.
     pub fn general_regs_mut(&mut self) -> &mut GeneralRegs {
-        &mut self.user_context.general
+        &mut self.trap_frame.general
     }
 
     /// Takes the CPU exception out.
@@ -344,7 +348,7 @@ impl UserContext {
 
     /// Gets the value of the RFLAGS register.
     pub fn rflags(&self) -> usize {
-        self.user_context.rflags
+        self.trap_frame.rflags
     }
 
     /// Sets the value of the RFLAGS register.
@@ -352,91 +356,97 @@ impl UserContext {
     /// We only allow the setting or clearing of the bits in [`USER_MODIFIABLE_RFLAGS`].
     /// Any other bits will be ignored and will remain unchanged.
     pub fn set_rflags(&mut self, rflags: usize) {
-        self.user_context.rflags = (self.user_context.rflags & !USER_MODIFIABLE_RFLAGS)
-            | (rflags & USER_MODIFIABLE_RFLAGS);
+        self.trap_frame.rflags =
+            (self.trap_frame.rflags & !USER_MODIFIABLE_RFLAGS) | (rflags & USER_MODIFIABLE_RFLAGS);
+    }
+
+    /// Gets the value of the `rsp` register.
+    pub fn rsp(&self) -> usize {
+        self.trap_frame.rsp
+    }
+
+    /// Sets the value of the `rsp` register.
+    pub fn set_rsp(&mut self, rsp: usize) {
+        self.trap_frame.rsp = rsp;
+    }
+
+    /// Gets the value of the `rip` register.
+    pub fn rip(&self) -> usize {
+        self.trap_frame.rip
+    }
+
+    /// Sets the value of the `rip` register.
+    pub fn set_rip(&mut self, rip: usize) {
+        self.trap_frame.rip = rip;
     }
 }
 
 impl UserContextApiInternal for UserContext {
-    fn execute<T: UserModeHooks>(&mut self, hooks: &T) -> ReturnReason {
-        const SYSCALL_TRAPNUM: usize = 0x100;
+    // This method must be inlined. See `trap::syscall::run_user_mode` for the reason.
+    #[inline(always)]
+    fn run(&mut self, irq_guard: &DisabledLocalIrqGuard) {
+        // SAFETY: `trap_frame` is private to this module, and its `cs`, `ss`, and `rflags`
+        // always meet the requirements of `run_user_mode`:
+        //  - `UserContext::default` sets `cs` and `ss` to the user segment selectors
+        //    and sets IF in `rflags`, leaving IOPL cleared.
+        //  - No method of `UserContext` changes `cs` or `ss`,
+        //    and `set_rflags` changes only the bits in `USER_MODIFIABLE_RFLAGS`.
+        //  - On a trap, the CPU or `syscall_entry` saves the values from user mode.
+        //    These are the user segment selectors and an `rflags` with IF set and IOPL cleared,
+        //    since user code cannot clear IF or change IOPL.
+        unsafe { trap::syscall::run_user_mode(&mut self.trap_frame, irq_guard) };
+    }
 
-        // Return when it is syscall or cpu exception type is Fault or Trap.
-        loop {
-            crate::task::scheduler::might_preempt();
+    fn handle_trap<H: UserModeHooks>(
+        &mut self,
+        hooks: &H,
+        irq_guard: DisabledLocalIrqGuard,
+    ) -> Option<ReturnReason> {
+        // Check for system calls first because they are the most frequent traps.
+        if self.trap_frame.trap_num == trap::syscall::SYSCALL_TRAP_NUM {
+            drop(irq_guard);
+            return Some(ReturnReason::UserSyscall);
+        }
 
-            let irq_guard = crate::irq::disable_local();
-            hooks.pre_user_run(&irq_guard);
-            self.user_context.run(&irq_guard);
-
-            let exception =
-                CpuException::new(self.user_context.trap_num, self.user_context.error_code);
-            match exception {
-                #[cfg(feature = "cvm_guest")]
-                Some(CpuException::VirtualizationException) => {
-                    let ve_handler = VirtualizationExceptionHandler::new();
-                    // Check out the doc of `VirtualizationExceptionHandler::new` to
-                    // see why IRQs must enabled _after_ instantiating a `VirtualizationExceptionHandler`.
-                    drop(irq_guard);
-                    ve_handler.handle(self);
-                }
-                Some(exception) if exception.type_().is_fault_or_trap() => {
-                    drop(irq_guard);
-                    self.exception = Some(exception);
-                    return ReturnReason::UserException;
-                }
-                Some(exception) => {
-                    panic!(
-                        "Cannot handle user CPU exception: {:?}; trapframe: {:?}",
-                        exception,
-                        self.as_trap_frame()
-                    );
-                }
-                None if self.user_context.trap_num == SYSCALL_TRAPNUM => {
-                    drop(irq_guard);
-                    return ReturnReason::UserSyscall;
-                }
-                None => {
-                    call_irq_callback_functions(
-                        &self.as_trap_frame(),
-                        &HwIrqLine::new(self.as_trap_frame().trap_num as u8),
-                        PrivilegeLevel::User,
-                    );
-                    drop(irq_guard);
-                }
+        let exception = CpuException::new(self.trap_frame.trap_num, self.trap_frame.error_code);
+        match exception {
+            #[cfg(feature = "cvm_guest")]
+            Some(CpuException::VirtualizationException) => {
+                let ve_handler = VirtualizationExceptionHandler::new();
+                // Check out the doc of `VirtualizationExceptionHandler::new` to
+                // see why IRQs must enabled _after_ instantiating a `VirtualizationExceptionHandler`.
+                drop(irq_guard);
+                ve_handler.handle(self);
             }
-
-            if hooks.has_kernel_event() {
-                break ReturnReason::KernelEvent;
+            Some(exception) if exception.type_().is_fault_or_trap() => {
+                drop(irq_guard);
+                self.exception = Some(exception);
+                return Some(ReturnReason::UserException);
+            }
+            Some(exception) => {
+                panic!(
+                    "Cannot handle user CPU exception: {:?}; trapframe: {:?}",
+                    exception,
+                    self.as_trap_frame()
+                );
+            }
+            None => {
+                call_irq_callback_functions(
+                    &self.as_trap_frame(),
+                    &HwIrqLine::new(self.trap_frame.trap_num as u8),
+                    PrivilegeLevel::User,
+                );
+                drop(irq_guard);
             }
         }
+
+        hooks
+            .has_kernel_event()
+            .then_some(ReturnReason::KernelEvent)
     }
 
     fn as_trap_frame(&self) -> TrapFrame {
-        TrapFrame {
-            rax: self.user_context.general.rax,
-            rbx: self.user_context.general.rbx,
-            rcx: self.user_context.general.rcx,
-            rdx: self.user_context.general.rdx,
-            rsi: self.user_context.general.rsi,
-            rdi: self.user_context.general.rdi,
-            rbp: self.user_context.general.rbp,
-            r8: self.user_context.general.r8,
-            r9: self.user_context.general.r9,
-            r10: self.user_context.general.r10,
-            r11: self.user_context.general.r11,
-            r12: self.user_context.general.r12,
-            r13: self.user_context.general.r13,
-            r14: self.user_context.general.r14,
-            r15: self.user_context.general.r15,
-            trap_num: self.user_context.trap_num,
-            error_code: self.user_context.error_code,
-            rip: self.user_context.general.rip,
-            cs: 0,
-            rflags: self.user_context.rflags,
-            rsp: self.user_context.general.rsp,
-            ss: 0,
-        }
+        self.trap_frame
     }
 }
 
@@ -541,13 +551,13 @@ macro_rules! cpu_context_impl_getter_setter {
                 #[doc = concat!("Gets the value of ", stringify!($field))]
                 #[inline(always)]
                 pub fn $field(&self) -> usize {
-                    self.user_context.general.$field
+                    self.trap_frame.general.$field
                 }
 
                 #[doc = concat!("Sets the value of ", stringify!(field))]
                 #[inline(always)]
                 pub fn $setter_name(&mut self, $field: usize) {
-                    self.user_context.general.$field = $field;
+                    self.trap_frame.general.$field = $field;
                 }
             )*
         }
@@ -562,7 +572,6 @@ cpu_context_impl_getter_setter!(
     [rsi, set_rsi],
     [rdi, set_rdi],
     [rbp, set_rbp],
-    [rsp, set_rsp],
     [r8, set_r8],
     [r9, set_r9],
     [r10, set_r10],
@@ -570,8 +579,7 @@ cpu_context_impl_getter_setter!(
     [r12, set_r12],
     [r13, set_r13],
     [r14, set_r14],
-    [r15, set_r15],
-    [rip, set_rip]
+    [r15, set_r15]
 );
 
 /// The FPU context of a user task.
