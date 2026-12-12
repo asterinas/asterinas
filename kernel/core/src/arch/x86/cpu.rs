@@ -106,7 +106,6 @@ macro_rules! copy_gp_regs {
         $dst.rsi = $src.rsi;
         $dst.rdi = $src.rdi;
         $dst.rbp = $src.rbp;
-        $dst.rsp = $src.rsp;
         $dst.r8 = $src.r8;
         $dst.r9 = $src.r9;
         $dst.r10 = $src.r10;
@@ -115,7 +114,6 @@ macro_rules! copy_gp_regs {
         $dst.r13 = $src.r13;
         $dst.r14 = $src.r14;
         $dst.r15 = $src.r15;
-        $dst.rip = $src.rip;
     };
 }
 
@@ -123,6 +121,8 @@ impl SigContext {
     pub(crate) fn copy_user_regs_to(&self, dst: &mut UserContext) {
         let gp_regs = dst.general_regs_mut();
         copy_gp_regs!(self, gp_regs);
+        dst.set_rsp(self.rsp);
+        dst.set_rip(self.rip);
         dst.set_rflags(
             (dst.rflags() & !SIGRETURN_RFLAGS_MASK) | (self.rflags & SIGRETURN_RFLAGS_MASK),
         );
@@ -131,6 +131,8 @@ impl SigContext {
     pub(crate) fn copy_user_regs_from(&mut self, src: &UserContext) {
         let gp_regs = src.general_regs();
         copy_gp_regs!(gp_regs, self);
+        self.rsp = src.rsp();
+        self.rip = src.rip();
         self.rflags = src.rflags();
 
         // TODO: Fill exception information in `SigContext`.
