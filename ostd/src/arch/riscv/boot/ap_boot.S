@@ -30,11 +30,12 @@ ap_boot_start:
     # Save hart ID in t4 for later use (t4 is caller-saved but we'll be careful).
     mv      t4, a0
 
-    # Load the page table address in Sv48 mode and set SATP.
+    # Load the root page table's physical address supplied by the boot hart.
     lla     t0, __ap_boot_page_table_pointer - KERNEL_VMA_OFFSET
     ld      t1, 0(t0)                   # Load page table physical address.
-    li      t2, SATP_MODE_SV48          # Sv48 mode.
     srli    t1, t1, PAGE_SHIFT - SATP_PPN_SHIFT
+.if {sv39_mode} == 0
+    li      t2, SATP_MODE_SV48          # Sv48 mode.
     or      t1, t1, t2
     csrw    satp, t1
 
@@ -43,10 +44,8 @@ ap_boot_start:
     csrr    t3, satp
     beq     t3, t1, ap_flush_tlb
 
-    # This AP doesn't support Sv48. So the `__ap_boot_page_table_pointer` must
-    # point to a Sv39 page table since we assume that all harts support a same
-    # paging mode.
     xor     t1, t1, t2                  # Clear previous mode bits.
+.endif
     li      t2, SATP_MODE_SV39          # Sv39 mode.
     or      t1, t1, t2
     csrw    satp, t1
