@@ -39,7 +39,14 @@ cfg_select! {
     }
 }
 
-/// Trap frame of kernel interrupt
+/// The registers saved on a trap.
+///
+/// For a trap from kernel mode, `trap.S` pushes a `TrapFrame` onto the kernel stack
+/// and passes it to the trap handler.
+/// A [`UserContext`] keeps the user-mode registers in a `TrapFrame`,
+/// into which a trap from user mode pushes them directly (see `syscall.rs`).
+///
+/// [`UserContext`]: crate::arch::cpu::context::UserContext
 ///
 /// # Trap handler
 ///
@@ -59,30 +66,18 @@ cfg_select! {
 /// }
 /// ```
 #[expect(missing_docs)]
-#[repr(C)]
+#[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TrapFrame {
-    // Pushed by 'trap.S'
-    pub rax: usize,
-    pub rbx: usize,
-    pub rcx: usize,
-    pub rdx: usize,
-    pub rsi: usize,
-    pub rdi: usize,
-    pub rbp: usize,
-    pub r8: usize,
-    pub r9: usize,
-    pub r10: usize,
-    pub r11: usize,
-    pub r12: usize,
-    pub r13: usize,
-    pub r14: usize,
-    pub r15: usize,
+    // Pushed by `trap.S`, or by `syscall.S` for a trap from user mode
+    pub general: GeneralRegs,
 
+    // Pushed by `trap.S` (or by the CPU for `error_code` of some exceptions),
+    // or by `syscall.S` for a system call
     pub trap_num: usize,
     pub error_code: usize,
 
-    // Pushed by CPU
+    // Pushed by the CPU, or by `syscall.S` for a system call
     pub rip: usize,
     pub cs: usize,
     pub rflags: usize,
@@ -98,6 +93,10 @@ pub struct TrapFrame {
 // to a 16-byte boundary before pushing the stack frame"), so we only need to
 // ensure the size of a `TrapFrame` is also aligned.
 crate::const_assert!(size_of::<TrapFrame>().is_multiple_of(16));
+
+// For the same reason, the end of the `TrapFrame` of a `UserContext`,
+// to which `TSS.sp0` points while the CPU is in user mode, must be 16-byte aligned.
+crate::const_assert!(align_of::<TrapFrame>() == 16);
 
 impl TrapFrameApi for TrapFrame {
     fn set_instruction_pointer(&mut self, ip: usize) {
@@ -137,16 +136,6 @@ pub(crate) unsafe fn init_on_cpu() {
     // 1. Since there's no traps, no preemption can occur.
     // 2. `gdt::init_on_cpu` has been called before.
     unsafe { syscall::init_on_cpu() };
-}
-
-/// Userspace context.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct RawUserContext {
-    pub(super) general: GeneralRegs,
-    pub(super) rflags: usize,
-    pub(super) trap_num: usize,
-    pub(super) error_code: usize,
 }
 
 /// Handle traps (only from kernel).
