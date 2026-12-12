@@ -111,7 +111,7 @@ syscall_entry:
     pop rsp                 # load rsp <- UserContext
     add rsp, 19*8           # rsp -> error code of UserContext
 
-    push 0x100              # push trap_num
+    push {SYSCALL_TRAP_NUM} # push trap_num
     # push general registers
     push r11                # push rflags
     push rcx                # push rip

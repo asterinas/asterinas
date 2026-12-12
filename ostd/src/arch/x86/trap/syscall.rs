@@ -33,7 +33,13 @@ global_asm!(
     include_str!("syscall.S"),
     USER_CS = const gdt::USER_CS.0,
     USER_SS = const gdt::USER_SS.0,
+    SYSCALL_TRAP_NUM = const SYSCALL_TRAP_NUM,
 );
+
+/// The trap number that `syscall_entry` records in [`RawUserContext::trap_num`].
+///
+/// It is outside the range of the interrupt and exception vectors.
+pub(in crate::arch) const SYSCALL_TRAP_NUM: usize = 0x100;
 
 /// # Safety
 ///
@@ -111,10 +117,11 @@ impl RawUserContext {
     /// On return, the context will be reset to the status before the trap.
     /// Trap reason and error code will be placed at `trap_num` and `error_code`.
     ///
-    /// If the trap was triggered by `syscall` instruction, the `trap_num` will be set to `0x100`.
+    /// If the trap was triggered by `syscall` instruction,
+    /// the `trap_num` will be set to [`SYSCALL_TRAP_NUM`].
     ///
-    /// If `trap_num` is `0x100`, it will go user by `sysret` (`rcx` and `r11` are dropped),
-    /// otherwise it will use `iret`.
+    /// If `trap_num` is [`SYSCALL_TRAP_NUM`], it will go user by `sysret`
+    /// (`rcx` and `r11` are dropped), otherwise it will use `iret`.
     ///
     /// If `rip` is not a canonical address, user space is not entered at all.
     /// Instead, this method returns as if a general protection fault occurred in user space.
