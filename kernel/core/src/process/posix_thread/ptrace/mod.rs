@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use ostd::{arch::cpu::context::UserContext, sync::Waiter};
 
 use super::{AsPosixThread, PosixThread};
-#[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 use crate::arch::ptrace as arch_ptrace;
 use crate::{
     prelude::*,
@@ -23,8 +23,13 @@ use crate::{
     thread::{Thread, Tid},
 };
 
+mod state;
 mod util;
 
+#[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
+use state::PtraceState;
+#[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
+pub(crate) use state::{PtraceState, Regset};
 pub(in crate::process) use util::PtraceEvent;
 use util::StopDeliverySignal;
 pub(crate) use util::{PtraceContRequest, PtraceOptions, PtraceStopResult, PtraceWaitStatus};
@@ -172,11 +177,7 @@ impl PosixThread {
     ///
     /// Returns `ESRCH` if this thread is not ptrace-stopped.
     #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-    pub(crate) fn ptrace_get_regset(
-        &self,
-        regset: arch_ptrace::Regset,
-        writer: &mut VmWriter,
-    ) -> Result<()> {
+    pub(crate) fn ptrace_get_regset(&self, regset: Regset, writer: &mut VmWriter) -> Result<()> {
         let status = self.get_tracee_status()?;
         status.get_regset(regset, writer)
     }
@@ -187,11 +188,7 @@ impl PosixThread {
     ///
     /// Returns `ESRCH` if this thread is not ptrace-stopped.
     #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-    pub(crate) fn ptrace_set_regset(
-        &self,
-        regset: arch_ptrace::Regset,
-        reader: &mut VmReader,
-    ) -> Result<()> {
+    pub(crate) fn ptrace_set_regset(&self, regset: Regset, reader: &mut VmReader) -> Result<()> {
         let status = self.get_tracee_status()?;
         status.set_regset(regset, reader)
     }
@@ -405,8 +402,8 @@ impl TraceeStatus {
         state.tracer = Weak::new();
         #[cfg(target_arch = "x86_64")]
         {
-            if let Some(arch_state) = state.arch_state.as_mut() {
-                arch_state.disable_single_step();
+            if let Some(ptrace_state) = state.ptrace_state.as_mut() {
+                ptrace_state.disable_single_step();
             }
         }
         state.is_tracing_syscall = false;
@@ -503,21 +500,15 @@ impl TraceeStatus {
         ctx: &Context,
         user_ctx: &mut UserContext,
     ) -> PtraceStopResult {
-        #[cfg(not(any(target_arch = "riscv64", target_arch = "x86_64")))]
-        let _ = user_ctx;
-
         debug_assert!(!self.is_ptrace_stopped());
 
         state.signal.stop(signal, wait_status);
         state.event = event;
-        #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-        {
-            state.arch_state = Some(arch_ptrace::PtraceState::new(
-                user_ctx,
-                ctx.thread_local.supp_user_context(),
-                ctx.thread_local.orig_syscall_ret(),
-            ));
-        }
+        state.ptrace_state = Some(PtraceState::new(
+            user_ctx,
+            ctx.thread_local.supp_user_context(),
+            ctx.thread_local.orig_syscall_ret(),
+        ));
         self.is_stopped.store(true, Ordering::Relaxed);
         drop(state);
 
@@ -541,10 +532,7 @@ impl TraceeStatus {
             let mut state = self.state.lock();
             state.signal.clear();
             state.event = None;
-            #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-            {
-                state.arch_state = None;
-            }
+            state.ptrace_state = None;
             state.is_tracing_syscall = false;
             self.is_stopped.store(false, Ordering::Relaxed);
             return PtraceStopResult::Interrupted;
@@ -554,13 +542,10 @@ impl TraceeStatus {
         let signal = state.signal.clear();
         state.event = None;
 
-        #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-        {
-            let arch_state = state.arch_state.take().unwrap();
-            ctx.thread_local
-                .set_orig_syscall_ret(arch_state.orig_syscall_ret());
-            arch_state.restore(user_ctx, ctx.thread_local.supp_user_context());
-        }
+        let ptrace_state = state.ptrace_state.take().unwrap();
+        ctx.thread_local
+            .set_orig_syscall_ret(ptrace_state.orig_syscall_ret);
+        ptrace_state.restore(user_ctx, ctx.thread_local.supp_user_context());
 
         PtraceStopResult::Continued(signal)
     }
@@ -622,11 +607,11 @@ impl TraceeStatus {
 
         #[cfg(target_arch = "x86_64")]
         {
-            let arch_state = state.arch_state.as_mut().unwrap();
+            let ptrace_state = state.ptrace_state.as_mut().unwrap();
             if matches!(request, PtraceContRequest::SingleStep(_)) {
-                arch_state.enable_single_step();
+                ptrace_state.enable_single_step();
             } else {
-                arch_state.disable_single_step();
+                ptrace_state.disable_single_step();
             }
         }
 
@@ -643,7 +628,7 @@ impl TraceeStatus {
         let state = self.state.lock();
         self.check_ptrace_stopped(&state)?;
 
-        Ok(state.arch_state.as_ref().unwrap().get_user_regs())
+        Ok(state.ptrace_state.as_ref().unwrap().get_user_regs())
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -652,28 +637,28 @@ impl TraceeStatus {
         let mut state = self.state.lock();
         self.check_ptrace_stopped(&state)?;
 
-        state.arch_state.as_mut().unwrap().set_user_regs(regs)
+        state.ptrace_state.as_mut().unwrap().set_user_regs(regs)
     }
 
     #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-    fn get_regset(&self, regset: arch_ptrace::Regset, writer: &mut VmWriter) -> Result<()> {
+    fn get_regset(&self, regset: Regset, writer: &mut VmWriter) -> Result<()> {
         let state = self.state.lock();
         self.check_ptrace_stopped(&state)?;
 
         state
-            .arch_state
+            .ptrace_state
             .as_ref()
             .unwrap()
             .get_regset(regset, writer)
     }
 
     #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-    fn set_regset(&self, regset: arch_ptrace::Regset, reader: &mut VmReader) -> Result<()> {
+    fn set_regset(&self, regset: Regset, reader: &mut VmReader) -> Result<()> {
         let mut state = self.state.lock();
         self.check_ptrace_stopped(&state)?;
 
         state
-            .arch_state
+            .ptrace_state
             .as_mut()
             .unwrap()
             .set_regset(regset, reader)
@@ -684,7 +669,7 @@ impl TraceeStatus {
         // Hold the lock first to avoid race conditions.
         let state = self.state.lock();
         self.check_ptrace_stopped(&state)?;
-        state.arch_state.as_ref().unwrap().peek_user(offset)
+        state.ptrace_state.as_ref().unwrap().peek_user(offset)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -692,7 +677,11 @@ impl TraceeStatus {
         // Hold the lock first to avoid race conditions.
         let mut state = self.state.lock();
         self.check_ptrace_stopped(&state)?;
-        state.arch_state.as_mut().unwrap().poke_user(offset, value)
+        state
+            .ptrace_state
+            .as_mut()
+            .unwrap()
+            .poke_user(offset, value)
     }
 
     fn peek_data(&self, process: &Weak<Process>, addr: usize) -> Result<usize> {
@@ -769,9 +758,8 @@ struct TraceeState {
     options: PtraceOptions,
     /// Whether the tracee should stop at the next syscall enter or exit.
     is_tracing_syscall: bool,
-    /// Architecture-specific register state captured at the current ptrace-stop.
-    #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-    arch_state: Option<arch_ptrace::PtraceState>,
+    /// Register state captured at the current ptrace-stop.
+    ptrace_state: Option<PtraceState>,
 }
 
 impl TraceeState {
@@ -782,8 +770,7 @@ impl TraceeState {
             event: None,
             options: PtraceOptions::empty(),
             is_tracing_syscall: false,
-            #[cfg(any(target_arch = "riscv64", target_arch = "x86_64"))]
-            arch_state: None,
+            ptrace_state: None,
         }
     }
 
