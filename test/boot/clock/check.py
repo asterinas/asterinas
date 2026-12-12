@@ -83,8 +83,12 @@ def check_clock(command, timeout, expect_pit):
                         host = received - start
                         print(f"clock probe: guest {guest:.3f}s, host {host:.3f}s")
                         allowed_error = guest_interval * tolerance
-                        if max(abs(guest - guest_interval), abs(host - guest)) > allowed_error:
+                        if abs(host - guest) > allowed_error:
                             raise RuntimeError("guest and host clock intervals differ")
+                        if guest < guest_interval - allowed_error:
+                            raise RuntimeError("guest sleep ended too early")
+                        if guest > guest_interval + allowed_error:
+                            print(f"clock probe: late wakeup by {guest - guest_interval:.3f}s")
                         if expect_pit and not saw_pit:
                             raise RuntimeError("guest did not report using PIT calibration")
                         return

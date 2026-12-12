@@ -199,12 +199,44 @@ pub(in crate::arch) fn enable_interrupt(irq_line: IrqLine) -> MappedIrqLine {
 ///
 /// Only called on the BSP during early boot, before the APIC timer uses channel 0.
 pub(in crate::arch) fn determine_tsc_freq() -> u64 {
-    const MAX_ATTEMPTS: usize = 5;
-
-    let tsc_freq = select_tsc_freq((0..MAX_ATTEMPTS).filter_map(|_| sample_tsc_freq()))
-        .expect("PIT could not calibrate the TSC frequency");
+    let samples = tsc_freq_samples(sample_tsc_freq);
+    let tsc_freq = select_tsc_freq(samples).expect("PIT could not calibrate the TSC frequency");
     info!("TSC frequency source: PIT channel 0");
     tsc_freq
+}
+
+const MAX_SAMPLE_ATTEMPTS: usize = 5;
+
+#[derive(Debug, PartialEq, Eq)]
+enum SampleError {
+    Expired,
+    Unusable,
+}
+
+fn tsc_freq_samples(
+    mut sample: impl FnMut() -> Result<u64, SampleError>,
+) -> impl Iterator<Item = u64> {
+    let mut warned = false;
+    (0..MAX_SAMPLE_ATTEMPTS).filter_map(move |_| {
+        let mut previous_window_expired = false;
+        loop {
+            match sample() {
+                Ok(tsc_freq) => return Some(tsc_freq),
+                // A descheduled vCPU can miss an entire window. Expirations alone
+                // do not consume attempts, so persistent expiry can delay boot indefinitely.
+                Err(SampleError::Expired) => {
+                    if previous_window_expired && !warned {
+                        warn!(
+                            "PIT windows repeatedly expired without a usable TSC sample, retrying"
+                        );
+                        warned = true;
+                    }
+                    previous_window_expired = true;
+                }
+                Err(SampleError::Unusable) => return None,
+            }
+        }
+    })
 }
 
 fn select_tsc_freq(mut tsc_freq_samples: impl Iterator<Item = u64>) -> Option<u64> {
@@ -228,71 +260,108 @@ fn select_tsc_freq(mut tsc_freq_samples: impl Iterator<Item = u64>) -> Option<u6
     None
 }
 
-fn sample_tsc_freq() -> Option<u64> {
-    const RELOAD_COUNT: u16 = u16::MAX;
-    // Measure at least 25 ms, leaving room before the 16-bit counter expires.
-    const MIN_PIT_TICKS: u16 = (TIMER_RATE / 40) as u16;
+const RELOAD_COUNT: u16 = u16::MAX;
+const COUNTER_CONFIG: u8 = ((AccessMode::LowAndHighByte as u8) << 4)
+    | ((OperatingMode::InterruptOnTerminalCount as u8) << 1);
+
+fn sample_tsc_freq() -> Result<u64, SampleError> {
     const MAX_POLL_ITERATIONS: usize = 2_000_000;
-    const MAX_RELATIVE_UNCERTAINTY_DIVISOR: u64 = 100;
-    const OUTPUT_HIGH: u8 = 1 << 7;
-    const NULL_COUNT: u8 = 1 << 6;
 
     // Channel 0 is available even on machines without a PC speaker port.
     // No handler is connected at this point. APIC calibration reprograms the PIT.
-    MODE_COMMAND_PORT.write(
-        ((Channel::Channel0 as u8) << 6)
-            | ((AccessMode::LowAndHighByte as u8) << 4)
-            | ((OperatingMode::InterruptOnTerminalCount as u8) << 1),
-    );
+    MODE_COMMAND_PORT.write(((Channel::Channel0 as u8) << 6) | COUNTER_CONFIG);
     let [low, high] = RELOAD_COUNT.to_le_bytes();
     CHANNEL0_PORT.write(low);
     CHANNEL0_PORT.write(high);
 
-    // Take both timestamps after the counter has loaded so its initial clock
-    // phase does not enter the measurement.
+    measure_tsc_freq(core::iter::repeat_with(latch_count).take(MAX_POLL_ITERATIONS))
+}
+
+fn measure_tsc_freq(
+    latches: impl Iterator<Item = (u8, u16, u64, u64)>,
+) -> Result<u64, SampleError> {
+    // Prefer 25 ms. Keep a shorter measurement only for use on expiry.
+    const TARGET_PIT_TICKS: u16 = (TIMER_RATE / 40) as u16;
+    const MAX_RELATIVE_UNCERTAINTY_DIVISOR: u128 = 100;
+    const OUTPUT_HIGH: u8 = 1 << 7;
+    const NULL_COUNT: u8 = 1 << 6;
+    const STATUS_CONFIG_MASK: u8 = 0b0011_1111;
+
     let mut first_sample = None;
-    for _ in 0..MAX_POLL_ITERATIONS {
-        let (status, pit_current_count, tsc_before, tsc_after) = latch_count();
+    let mut narrower_start = None;
+    let mut fallback = None;
+    for (status, pit_current_count, tsc_before, tsc_after) in latches {
+        // Verify the mode and access bits so an invalid port read cannot look like an expiration.
+        if status & STATUS_CONFIG_MASK != COUNTER_CONFIG {
+            return Err(SampleError::Unusable);
+        }
+        if status & NULL_COUNT != 0 {
+            continue;
+        }
         // In mode 0, OUT stays high once the counter expires, including after wrap.
         if status & OUTPUT_HIGH != 0 {
-            return None;
+            let (delta, ticks) = fallback.ok_or(SampleError::Expired)?;
+            return frequency_from_delta(delta, ticks);
         }
-        if status & NULL_COUNT != 0 || pit_current_count == RELOAD_COUNT {
+        if pit_current_count == RELOAD_COUNT {
             continue;
         }
-        let (pit_first_count, tsc_first_before, tsc_first_after) =
-            *first_sample.get_or_insert((pit_current_count, tsc_before, tsc_after));
-        let pit_ticks = pit_first_count.checked_sub(pit_current_count)?;
-        if pit_ticks < MIN_PIT_TICKS {
-            continue;
-        }
-
-        // The inner timestamps bound the cycle interval from below, and the
-        // outer ones bound it from above. A stall at either latch widens it.
-        let min_tsc_delta = tsc_before.checked_sub(tsc_first_after)?;
-        let max_tsc_delta = tsc_after.checked_sub(tsc_first_before)?;
-        let uncertainty = max_tsc_delta.checked_sub(min_tsc_delta)?;
-        if min_tsc_delta == 0 || uncertainty > min_tsc_delta / MAX_RELATIVE_UNCERTAINTY_DIVISOR {
-            // Keep polling after a late end latch. If the start was wider,
-            // restart the measurement with this narrower latch instead.
-            if pit_current_count > MIN_PIT_TICKS
-                && tsc_first_after.saturating_sub(tsc_first_before)
-                    > tsc_after.saturating_sub(tsc_before)
-            {
-                first_sample = Some((pit_current_count, tsc_before, tsc_after));
+        let current = (pit_current_count, tsc_before, tsc_after);
+        let first = *first_sample.get_or_insert(current);
+        // Try the longest interval first. A wide first latch must not
+        // prevent two later, narrower latches from forming a usable sample.
+        for (pit_first_count, tsc_first_before, tsc_first_after) in
+            core::iter::once(first).chain(narrower_start)
+        {
+            let pit_ticks = pit_first_count
+                .checked_sub(pit_current_count)
+                .ok_or(SampleError::Unusable)?;
+            if pit_ticks <= 1 {
+                continue;
             }
-            continue;
+
+            // The inner timestamps bound the cycle interval from below, and the
+            // outer ones bound it from above. A stall at either latch widens it.
+            let min_tsc_delta = tsc_before
+                .checked_sub(tsc_first_after)
+                .ok_or(SampleError::Unusable)?;
+            let max_tsc_delta = tsc_after
+                .checked_sub(tsc_first_before)
+                .ok_or(SampleError::Unusable)?;
+            let uncertainty = max_tsc_delta
+                .checked_sub(min_tsc_delta)
+                .ok_or(SampleError::Unusable)?;
+            // The elapsed PIT time lies between ticks - 1 and ticks + 1.
+            // Cross multiply the frequency bounds to require an upper/lower
+            // ratio of at most 1.01 without rounding or dividing on every poll.
+            let ticks = u128::from(pit_ticks);
+            let lower = u128::from(min_tsc_delta) * (ticks - 1);
+            let upper = u128::from(max_tsc_delta) * (ticks + 1);
+            if lower == 0 || (upper - lower) * MAX_RELATIVE_UNCERTAINTY_DIVISOR > lower {
+                continue;
+            }
+            let tsc_delta = min_tsc_delta + uncertainty / 2;
+            if pit_ticks >= TARGET_PIT_TICKS {
+                return frequency_from_delta(tsc_delta, pit_ticks);
+            }
+            fallback = Some((tsc_delta, pit_ticks));
+            break;
         }
 
-        // Taking the difference between latched counts leaves at most one PIT
-        // tick of quantization error, less than 0.004% at the minimum interval.
-        let tsc_delta = min_tsc_delta + uncertainty / 2;
-        let tsc_freq = u128::from(tsc_delta) * u128::from(TIMER_RATE) / u128::from(pit_ticks);
-        return u64::try_from(tsc_freq)
-            .ok()
-            .filter(|tsc_freq| *tsc_freq != 0);
+        let (_, before, after) = narrower_start.unwrap_or(first);
+        if tsc_after.saturating_sub(tsc_before) < after.saturating_sub(before) {
+            narrower_start = Some(current);
+        }
     }
-    None
+    Err(SampleError::Unusable)
+}
+
+fn frequency_from_delta(tsc_delta: u64, pit_ticks: u16) -> Result<u64, SampleError> {
+    let tsc_freq = u128::from(tsc_delta) * u128::from(TIMER_RATE) / u128::from(pit_ticks);
+    u64::try_from(tsc_freq)
+        .ok()
+        .filter(|tsc_freq| *tsc_freq != 0)
+        .ok_or(SampleError::Unusable)
 }
 
 fn latch_count() -> (u8, u16, u64, u64) {
@@ -324,8 +393,80 @@ fn read_ordered_tsc() -> u64 {
 
 #[cfg(ktest)]
 mod tests {
-    use super::select_tsc_freq;
+    use super::{SampleError, measure_tsc_freq, select_tsc_freq, tsc_freq_samples};
     use crate::prelude::*;
+
+    const START: (u8, u16, u64, u64) = (0x30, 60_000, 0, 0);
+    const EXPIRED: (u8, u16, u64, u64) = (0xb0, 0, 0, 0);
+
+    #[ktest]
+    fn pit_frequency_recovers_after_expired_windows() {
+        let mut windows = core::iter::repeat_with(|| measure_tsc_freq([EXPIRED].into_iter()))
+            .take(64)
+            .chain([Ok(3_000_000_000), Ok(3_000_004_000)]);
+        let samples = tsc_freq_samples(|| windows.next().unwrap());
+        assert_eq!(select_tsc_freq(samples), Some(3_000_002_000));
+    }
+
+    #[ktest]
+    fn pit_frequency_recovers_after_wide_first_latch() {
+        let wide = (0x30, 60_000, 0, 3_000_000);
+        let start = (0x30, 58_000, 5_000_000, 5_000_100);
+        let end = (0x30, 48_000, 30_000_000, 30_000_100);
+        assert_eq!(
+            measure_tsc_freq([wide, start, end, EXPIRED].into_iter()),
+            Ok(u64::from(super::TIMER_RATE) * 2500)
+        );
+    }
+
+    #[ktest]
+    fn pit_frequency_prefers_full_interval() {
+        let short = (0x30, 59_000, 2_500_000, 2_500_000);
+        let full = (0x30, 30_000, 75_030_000, 75_030_000);
+        let late = (0x30, 58_000, 5_000_000, 6_000_000);
+        assert_eq!(
+            measure_tsc_freq([START, short, full].into_iter()),
+            Ok(u64::from(super::TIMER_RATE) * 2501)
+        );
+        assert_eq!(
+            measure_tsc_freq([START, short, late, EXPIRED].into_iter()),
+            Ok(u64::from(super::TIMER_RATE) * 2500)
+        );
+    }
+
+    #[ktest]
+    fn pit_frequency_bounds_combined_uncertainty() {
+        // Even perfect TSC reads need 201 ticks for (ticks + 1)/(ticks - 1) <= 1.01.
+        let short = (0x30, 59_800, 500_000, 500_000);
+        let exact = (0x30, 59_799, 502_500, 502_500);
+        let wide = (0x30, 59_799, 502_500, 502_501);
+        for invalid in [short, wide] {
+            assert_eq!(
+                measure_tsc_freq([START, invalid, EXPIRED].into_iter()),
+                Err(SampleError::Expired)
+            );
+        }
+        assert_eq!(
+            measure_tsc_freq([START, exact, EXPIRED].into_iter()),
+            Ok(u64::from(super::TIMER_RATE) * 2500)
+        );
+    }
+
+    #[ktest]
+    fn pit_frequency_bounds_unusable_attempts() {
+        let mut attempts = 0;
+        let samples = tsc_freq_samples(|| {
+            attempts += 1;
+            assert!(attempts <= super::MAX_SAMPLE_ATTEMPTS);
+            measure_tsc_freq([(0xff, 0, 0, 0)].into_iter())
+        });
+        assert_eq!(select_tsc_freq(samples), None);
+        assert_eq!(attempts, super::MAX_SAMPLE_ATTEMPTS);
+        assert_eq!(
+            measure_tsc_freq([START; 3].into_iter()),
+            Err(SampleError::Unusable)
+        );
+    }
 
     #[ktest]
     fn pit_frequency_with_one_usable_sample() {
