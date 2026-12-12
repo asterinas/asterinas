@@ -96,13 +96,12 @@ pub(in crate::arch) fn tss_base(_guard: &DisabledLocalIrqGuard) -> Vaddr {
 }
 
 // The linker script makes sure that the `.cpu_local_tss` section is at the beginning of the area
-// that stores CPU-local variables. This is important because `trap.S` and `syscall.S` will assume
-// this and treat the beginning of the CPU-local area as a TSS for loading and saving the kernel
-// stack!
+// that stores CPU-local variables. This is important because `syscall.S` will assume this and
+// access the stack pointers in the TSS through the kernel `gs` base!
 //
-// No other special initialization is required because the kernel stack information is stored in
-// the TSS when we start the userspace program. However, to ensure the store's safety, we should
-// wrap the TSS in an `UnsafeCell`. See `syscall.S` for details.
+// No other special initialization is required because `syscall.S` stores the stack pointers in
+// the TSS every time it enters user mode. However, to ensure the store's safety, we should wrap
+// the TSS in an `UnsafeCell`. See `syscall.S` for details.
 //
 // SAFETY: This is properly handled in the linker script.
 #[unsafe(link_section = ".cpu_local_tss")]

@@ -40,7 +40,7 @@ hold every time before entering user space:
    or running in kernel mode.
 
 2. **IRQ disabling before transition**:
-   Local IRQs are disabled before calling the assembly `syscall_return` routine.
+   Local IRQs are disabled before jumping to the assembly `enter_user_mode` routine.
    This is critical:
    the `swapgs` instruction
    (which switches between kernel and user GS base)
