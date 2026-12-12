@@ -73,11 +73,9 @@ syscall_return: # (regs: &mut RawUserContext)
     test r11, 0x10100             # sysret requires rflags not contain RF and TF flags
     jnz _syscall_iret
 
-    shl rcx, 64 - {ADDRESS_WIDTH}
-    sar rcx, 64 - {ADDRESS_WIDTH}
-    cmp qword ptr [rsp], rcx      # sysret requires rip be a canonical address
-    je _syscall_sysret
-    mov rcx, [rsp]
+    # sysret also requires rip be a canonical address,
+    # which `RawUserContext::run` has checked.
+    jmp _syscall_sysret
 
 _syscall_iret:
     # construct trap frame
