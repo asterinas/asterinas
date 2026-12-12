@@ -30,7 +30,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::page_cache::{Readahead, Vmo},
+    vm::page_cache::{Readahead, VmoHandle},
 };
 
 impl FileOps for Ext2Inode {
@@ -148,7 +148,7 @@ impl Inode for Ext2Inode {
         self.set_ctime(time)
     }
 
-    fn page_cache(&self) -> Option<Arc<Vmo>> {
+    fn page_cache(&self) -> Option<VmoHandle> {
         self.page_cache()
     }
 

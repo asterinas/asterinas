@@ -13,7 +13,7 @@
 //! - Filesystem buffered I/O, invalidation, and resize should usually stay at
 //!   [`crate::vm::page_cache::PageCache`].
 //! - Memory-mapping, page-fault, and other lower-level VM paths that need
-//!   direct page-oriented access should work with [`Vmo`].
+//!   direct page-oriented access should work with [`VmoHandle`].
 
 use core::{
     cmp::min,
@@ -24,7 +24,7 @@ use core::{
 use align_ext::AlignExt;
 use io_util::batch::IoBatch;
 use ostd::{
-    mm::{HasPaddr, io::util::HasVmReaderWriter},
+    mm::{FrameAllocOptions, HasPaddr, frame::linked_list::Link, io::util::HasVmReaderWriter},
     task::disable_preempt,
 };
 use xarray::{Cursor, LockedXArray, XArray};
@@ -33,16 +33,21 @@ use crate::{
     prelude::*,
     vm::{
         page_cache::{
-            CachePage, CachePageExt, ErrorRecord, LockedCachePage, PageCacheBackend, PageRun,
-            Readahead, cache_page::PageState, readahead::ReadaheadTrigger,
+            CachePage, CachePageExt, CachePageMeta, ErrorRecord, LockedCachePage, PageCacheBackend,
+            PageRun, Readahead, cache_page::PageFlags, readahead::ReadaheadTrigger,
+            reclaim as page_reclaim,
         },
         vmar::Rmap,
     },
 };
 
+mod handle;
 mod options;
+mod reclaim;
 
+pub use handle::VmoHandle;
 pub(crate) use options::VmoOptions;
+pub(super) use reclaim::ReclaimResult;
 
 /// Page-indexed memory object used by the page cache and mapping code.
 ///
@@ -100,22 +105,14 @@ pub(crate) use options::VmoOptions;
 ///
 /// # Backend Page Lifecycle
 ///
-/// For pages with a backend, the state machine is:
+/// For pages with a backend, the main state changes are:
 ///
-/// - `Uninit -> UpToDate`: the page is populated from the backend, or a hole is
-///   materialized as zeros.
-/// - `Uninit -> Dirty`: a full-page overwrite commits and keeps the page
-///   locked until the writer has copied its new contents.
-/// - `UpToDate -> Dirty`: buffered writes modify the page under the page lock,
-///   or the page is mapped writably to userspace.
-/// - `Dirty -> UpToDate`: the VMO writeback path hands the page to the backend.
-/// - `UpToDate -> Evicted`: the page is evicted and the page lock is held until
-///   the page is removed from the VMO.
-///
-/// The auxiliary `is_writing_back` bit is set under the page lock, then cleared
-/// later by the I/O completion callback after the writeback state has been
-/// handed off. Anonymous VMOs stay `UpToDate` in steady state once a page is
-/// committed.
+/// - Initialization: backend reads set `INITIALIZED` when the contents are ready.
+/// - Modification: buffered or mapped writes set `INITIALIZED | DIRTY`.
+/// - Writeback: preparation clears `DIRTY` under the page lock;
+///   submission sets `WRITEBACK`, which is cleared on completion.
+/// - Detachment: sets `EVICTED` while preserving the initialization state,
+///   allowing existing readers to finish using initialized pages.
 pub struct Vmo {
     /// The backend that provides disk I/O operations, if any.
     //
@@ -142,6 +139,8 @@ pub struct Vmo {
     pub(super) writable_mapping_status: WritableMappingStatus,
     /// Reverse mappings.
     pub(super) rmap: Mutex<Rmap>,
+    /// Logical owners, excluding temporary references held by reclaim.
+    num_handles: AtomicUsize,
 }
 
 impl Debug for Vmo {
@@ -247,24 +246,19 @@ pub(crate) enum VmoMapMode {
 impl VmoMapMode {
     /// Ensures that the page can be mapped to a page table.
     fn ensure(self, page: CachePage) {
-        match page.state() {
-            PageState::UpToDate if self.is_write() => {
-                let locked_page = page.lock_guard();
-                if locked_page.state().is_up_to_date() {
-                    locked_page.set_dirty();
-                }
-            }
-            PageState::UpToDate | PageState::Dirty => (),
-            PageState::Evicted if !self.is_shared() => (),
-            state @ (PageState::Uninit | PageState::Evicted) => {
-                // We shouldn't reach this point if the page is not initialized. `CommitMode::Read`
-                // should have been specified earlier to either read the page from the backend
-                // storage or report an error if reading fails.
-                debug_assert_eq!(state, PageState::Evicted);
-                // The page may be evicted. It still contains valid data. However, it cannot be
-                // mapped to a page table. We acquire the page lock here so that, when the caller
-                // retries, it won't see this page anymore.
-                let _ = page.lock_guard();
+        let state = page.state();
+        // We shouldn't reach this point if the page is not initialized. `CommitMode::Read`
+        // should have been specified earlier to either read the page from the backend
+        // storage or report an error if reading fails.
+        debug_assert!(!state.is_uninit());
+
+        if state.is_evicted() && self.is_shared() {
+            // Wait for detachment before the fault retries the current entry.
+            let _ = page.lock_guard();
+        } else if self.is_write() && state.is_up_to_date() {
+            let locked_page = page.lock_guard();
+            if locked_page.state().is_up_to_date() {
+                locked_page.set_dirty();
             }
         }
     }
@@ -274,23 +268,27 @@ impl VmoMapMode {
     /// On success, returns a mode that satisfies `self` but may grant the caller more permissions
     /// when mapping `page`. See also the "Map modes" section in [`Vmo::try_commit_page`].
     fn try_ensure(self, page_idx: usize, page: &CachePage) -> Result<Self, VmoCommitError> {
-        match page.state() {
-            PageState::UpToDate if self.is_write() => {
-                if let Some(locked_page) = page.try_lock_guard()
-                    && locked_page.state().is_up_to_date()
-                {
-                    locked_page.set_dirty();
-                    Ok(Self::SharedWrite)
-                } else {
-                    Err(VmoCommitError::NeedIo { index: page_idx })
-                }
-            }
-            PageState::UpToDate => Ok(Self::SharedRead),
-            PageState::Dirty => Ok(Self::SharedWrite),
-            PageState::Evicted if !self.is_shared() => Ok(Self::Private),
-            PageState::Uninit | PageState::Evicted => {
-                Err(VmoCommitError::NeedIo { index: page_idx })
-            }
+        let state = page.state();
+        if state.is_uninit() || (state.is_evicted() && self.is_shared()) {
+            return Err(VmoCommitError::NeedIo { index: page_idx });
+        }
+        if state.is_evicted() {
+            return Ok(Self::Private);
+        }
+        if state.is_dirty() {
+            return Ok(Self::SharedWrite);
+        }
+        if !self.is_write() {
+            return Ok(Self::SharedRead);
+        }
+
+        if let Some(locked_page) = page.try_lock_guard()
+            && locked_page.state().is_up_to_date()
+        {
+            locked_page.set_dirty();
+            Ok(Self::SharedWrite)
+        } else {
+            Err(VmoCommitError::NeedIo { index: page_idx })
         }
     }
 
@@ -308,13 +306,17 @@ impl Vmo {
     ///
     /// For anonymous VMOs the page is zero-filled on first access.
     /// For VMOs with a backend this may perform synchronous I/O.
-    pub(crate) fn commit_on(&self, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
+    pub(crate) fn commit_on(self: &Arc<Self>, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
         let page = self.commit_on_internal(page_idx, CommitMode::Read)?;
         map_mode.ensure(page);
         Ok(())
     }
 
-    fn commit_on_internal(&self, page_idx: usize, commit_mode: CommitMode) -> Result<CachePage> {
+    fn commit_on_internal(
+        self: &Arc<Self>,
+        page_idx: usize,
+        commit_mode: CommitMode,
+    ) -> Result<CachePage> {
         if let Some(backed_vmo) = self.as_backed_vmo() {
             return backed_vmo.commit_on_internal(page_idx, commit_mode);
         }
@@ -322,7 +324,7 @@ impl Vmo {
         self.commit_on_anonymous(page_idx)
     }
 
-    fn commit_on_anonymous(&self, page_idx: usize) -> Result<CachePage> {
+    fn commit_on_anonymous(self: &Arc<Self>, page_idx: usize) -> Result<CachePage> {
         let mut locked_pages = self.pages.lock();
         if page_idx >= self.size().div_ceil(PAGE_SIZE) {
             return Err(errno!(EINVAL, "the offset is outside the VMO"));
@@ -333,9 +335,31 @@ impl Vmo {
             return Ok(page.clone());
         }
 
-        let new_page = CachePage::alloc_zero()?;
+        let new_page = self.alloc_zero(page_idx)?;
         cursor.store(new_page.clone());
         Ok(new_page)
+    }
+
+    /// Allocates an uninitialized cache page owned by this VMO at `index`.
+    ///
+    /// The page is not inserted into the VMO's page array or reclaim queues.
+    pub(super) fn alloc_uninit(self: &Arc<Self>, index: usize) -> Result<CachePage> {
+        let meta = CachePageMeta::new(Arc::downgrade(self), index, PageFlags::empty());
+        let page = FrameAllocOptions::new()
+            .zeroed(false)
+            .alloc_frame_with(Link::new(meta))?;
+        Ok(page)
+    }
+
+    /// Allocates a zeroed, initialized cache page owned by this VMO at `index`.
+    ///
+    /// The page is not inserted into the VMO's page array or reclaim queues.
+    fn alloc_zero(self: &Arc<Self>, index: usize) -> Result<CachePage> {
+        let meta = CachePageMeta::new(Arc::downgrade(self), index, PageFlags::INITIALIZED);
+        let page = FrameAllocOptions::new()
+            .zeroed(true)
+            .alloc_frame_with(Link::new(meta))?;
+        Ok(page)
     }
 
     /// Tries to commit the page covering byte `offset` without blocking on I/O.
@@ -360,7 +384,7 @@ impl Vmo {
     /// case, the requested mode (`map_mode`) is [`VmoMapMode::SharedRead`] but
     /// the granted mode (the return value) is [`VmoMapMode::SharedWrite`].
     pub(crate) fn try_commit_page(
-        &self,
+        self: &Arc<Self>,
         offset: usize,
         map_mode: VmoMapMode,
     ) -> Result<(CachePage, VmoMapMode), VmoCommitError> {
@@ -383,11 +407,17 @@ impl Vmo {
     }
 
     fn try_commit_with_cursor(
-        &self,
+        self: &Arc<Self>,
         cursor: &mut Cursor<'_, CachePage>,
     ) -> Result<(usize, CachePage), VmoCommitError> {
         let index = cursor.index() as usize;
         if let Some(page) = cursor.load() {
+            if self.has_backend() {
+                page.metadata().mark_referenced();
+            }
+            if page.state().is_evicted() {
+                return Err(VmoCommitError::NeedIo { index });
+            }
             // Mapping callers check initialization through `VmoMapMode`.
             return Ok((index, page.clone()));
         }
@@ -413,7 +443,7 @@ impl Vmo {
     /// lock and insert the committed page atomically to the page table inside
     /// the operation.
     pub(crate) fn try_operate_on_range<F>(
-        &self,
+        self: &Arc<Self>,
         range: &Range<usize>,
         mut operate: F,
         map_mode: VmoMapMode,
@@ -474,7 +504,7 @@ impl Vmo {
 
     /// Decommits pages with no live backend in the specified byte range.
     pub(super) fn decommit_unbacked_pages(
-        &self,
+        self: &Arc<Self>,
         mut locked_rmap: MutexGuard<Rmap>,
         mut locked_pages: LockedXArray<CachePage>,
         range: Range<usize>,
@@ -488,7 +518,12 @@ impl Vmo {
         // synchronize via the page table lock. Either the mapped item will be unmapped below or the
         // page fault handler will commit the page and be blocked on the reverse-mapping lock.
         loop {
-            cursor.remove();
+            if let Some(page) = cursor.remove()
+                && self.has_backend()
+            {
+                // The backend may have expired after the page entered the reclaim queues.
+                page_reclaim::cancel(&page);
+            }
             let page_idx = cursor.next_present();
             if page_idx.is_none_or(|idx| idx >= page_idx_range.end as u64) {
                 break;
@@ -497,7 +532,7 @@ impl Vmo {
 
         drop(locked_pages);
 
-        locked_rmap.unmap(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         Ok(())
     }
@@ -509,7 +544,7 @@ impl Vmo {
     /// If `marker_idx` is specified and that page is newly inserted, it is
     /// marked to trigger the next readahead window.
     pub(super) fn readahead(
-        &self,
+        self: &Arc<Self>,
         page_idx_range: Range<usize>,
         marker_idx: Option<usize>,
     ) -> Result<()> {
@@ -526,7 +561,10 @@ impl Vmo {
     /// Returns `None` for cached pages without a consumable marker,
     /// out-of-bounds indices, or VMOs without a backend.
     /// Does not wait for I/O.
-    pub(super) fn take_readahead_trigger(&self, page_idx: usize) -> Option<ReadaheadTrigger> {
+    pub(super) fn take_readahead_trigger(
+        self: &Arc<Self>,
+        page_idx: usize,
+    ) -> Option<ReadaheadTrigger> {
         self.as_backed_vmo()?;
         let mut locked_pages = self.pages.lock();
         if page_idx >= self.size().div_ceil(PAGE_SIZE) {
@@ -564,7 +602,7 @@ impl Vmo {
     /// Converts this VMO to a backend VMO wrapper if it has a backend.
     ///
     /// Returns `None` if this is an anonymous VMO.
-    pub(super) fn as_backed_vmo(&self) -> Option<BackedVmo<'_>> {
+    pub(super) fn as_backed_vmo(self: &Arc<Self>) -> Option<BackedVmo<'_>> {
         self.backend.as_ref().and_then(|weak_backend| {
             weak_backend
                 .upgrade()
@@ -585,7 +623,7 @@ impl Vmo {
 
     /// Reads data, using the supplied readahead for VMOs with a backend.
     pub(crate) fn read(
-        &self,
+        self: &Arc<Self>,
         offset: usize,
         writer: &mut VmWriter,
         readahead: Option<&Readahead>,
@@ -611,7 +649,7 @@ impl Vmo {
     }
 
     /// Writes data from `reader` into the VMO at `offset`.
-    pub(crate) fn write(&self, offset: usize, reader: &mut VmReader) -> Result<()> {
+    pub(crate) fn write(self: &Arc<Self>, offset: usize, reader: &mut VmReader) -> Result<()> {
         let write_len = reader.remain().min(self.size().saturating_sub(offset));
         if write_len == 0 {
             return Ok(());
@@ -633,7 +671,7 @@ impl Vmo {
     }
 
     /// Fills the specified range with zeros.
-    pub(super) fn fill_zeros(&self, range: Range<usize>) -> Result<()> {
+    pub(super) fn fill_zeros(self: &Arc<Self>, range: Range<usize>) -> Result<()> {
         if range.is_empty() {
             return Ok(());
         }
@@ -658,7 +696,7 @@ impl Vmo {
 
     /// Reads anonymous pages, zero-filling missing pages on demand.
     fn read_anonymous_pages(
-        &self,
+        self: &Arc<Self>,
         range: &Range<usize>,
         page_offset: &mut usize,
         writer: &mut VmWriter,
@@ -692,10 +730,9 @@ impl Vmo {
 
     /// Writes data to pages without dirty tracking.
     ///
-    /// Used for anonymous VMO writes where pages are always in the `UpToDate`
-    /// state.
+    /// Used for anonymous VMOs, whose initialized pages do not track dirty state.
     fn write_anonymous_pages(
-        &self,
+        self: &Arc<Self>,
         range: &Range<usize>,
         page_offset: &mut usize,
         reader: &mut VmReader,
@@ -746,6 +783,9 @@ impl Vmo {
                 return Some(index);
             };
 
+            if self.has_backend() {
+                page.metadata().mark_referenced();
+            }
             pages.push((index, page.clone()));
             if stop_fn(&page) {
                 return None;
@@ -760,12 +800,11 @@ impl Vmo {
     /// Collects a bounded batch of consecutive pages, initializing them when requested.
     ///
     /// This helper keeps the returned pages alive, but it does not pin them in
-    /// the `XArray`. Callers must still serialize against `evict_range()` /
-    /// `invalidate_range()` with a higher-level invalidation lock before they
-    /// take per-page locks, otherwise buffered writes may dirty a page that has
-    /// already been detached from the page cache.
+    /// the `XArray`. Writers must check `EVICTED` under each page lock and retry
+    /// detached pages. Filesystem callers still serialize against explicit
+    /// invalidation and resize with their higher-level locks.
     fn collect_write_pages(
-        &self,
+        self: &Arc<Self>,
         start_idx: usize,
         end_idx: usize,
         commit_mode: CommitMode,
@@ -803,7 +842,7 @@ impl Vmo {
 /// access to backend-specific functionality like reading from storage and
 /// managing dirty pages.
 pub(crate) struct BackedVmo<'a> {
-    vmo: &'a Vmo,
+    vmo: &'a Arc<Vmo>,
     backend: Arc<dyn PageCacheBackend>,
 }
 
@@ -866,7 +905,7 @@ impl<'a> BackedVmo<'a> {
             {
                 if let Some(readahead) = readahead {
                     readahead.on_read_miss(
-                        self,
+                        self.vmo,
                         missing_idx..page_idx_range.end,
                         page_idx_range.start,
                     );
@@ -889,27 +928,26 @@ impl<'a> BackedVmo<'a> {
             if let Some(readahead) = readahead {
                 let (index, page) = page_batch.last().unwrap();
                 if page.has_readahead_marker() {
-                    readahead.on_read_marker(self, *index, page, page_idx_range.end - index);
+                    readahead.on_read_marker(self.vmo, *index, page, page_idx_range.end - index);
                 }
             }
 
-            // Now we start handling the copy for this patch.
-            // Previously, we would stop when we hit either a marker page or a missed/uninitialized page, so now we need to
-            // `ensure_init` on the last page in the batch. We do this inside the loop rather than outside it,
-            // so that asynchronous readahead has a chance to help complete the page initialization.
+            // Only the last page in a batch can still need initialization.
+            // Copy earlier pages first to overlap their reads with readahead I/O.
             let last_index = page_batch.last().unwrap().0;
-            for (index, page) in page_batch.iter() {
-                if *index == last_index {
-                    page.ensure_init(|locked_page| self.backend.read_page(*index, locked_page))?;
+            for (index, mut page) in page_batch.drain(..) {
+                if index == last_index
+                    && !page
+                        .ensure_init(|locked_page| self.backend.read_page(index, locked_page))?
+                {
+                    page = self.commit_on_internal(index, CommitMode::Read)?;
                 }
 
                 page.reader().skip(*page_offset).read_fallible(writer)?;
                 *page_offset = 0;
             }
 
-            // `current_idx < page_idx_range.end` guarantees at least one page is successfully
-            // collected here.
-            current_idx = page_batch.last().unwrap().0 + 1;
+            current_idx = last_index + 1;
         }
 
         Ok(())
@@ -983,7 +1021,7 @@ impl<'a> BackedVmo<'a> {
                 if state.is_evicted() {
                     // Retry. We will not see this page again because we've acquired the page lock.
                     next_idx = idx;
-                    continue;
+                    break;
                 }
 
                 let written_size = match locked_page
@@ -1051,9 +1089,9 @@ impl<'a> BackedVmo<'a> {
             }
         }
 
-        locked_rmap.freeze(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.freeze_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
-        // As long as the pages are locked and their state is `UpToDate`, no one can write to them.
+        // While these clean pages are locked, writers cannot modify their contents.
         // Therefore, we can release the reverse-mapping lock now.
         drop(locked_rmap);
 
@@ -1098,7 +1136,7 @@ impl<'a> BackedVmo<'a> {
 
     /// Removes up-to-date (clean) pages in the specified byte range from the page cache.
     ///
-    /// Only pages in the `UpToDate` state are removed. Dirty and uninitialized
+    /// Only initialized clean pages are removed. Dirty and uninitialized
     /// pages are left in place.
     pub(super) fn evict_up_to_date_pages(&self, range: &Range<usize>) -> Result<()> {
         if range.start >= self.size() {
@@ -1114,7 +1152,7 @@ impl<'a> BackedVmo<'a> {
         }
 
         // We need to lock all pages and ensure they are up to date under the page lock. In
-        // addition, we mark pages to be removed as `Evicted` before unmapping them in the page
+        // addition, we set `EVICTED` before unmapping pages in the page
         // table. A concurrent page fault will synchronize via the page table lock. Either the
         // mapped item will be unmapped below or the page fault handler will see the page as removed
         // and be blocked on the page lock.
@@ -1133,9 +1171,9 @@ impl<'a> BackedVmo<'a> {
             return Ok(());
         }
 
-        locked_rmap.unmap(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
-        // As long as the pages are locked and their state is `Evicted`, no one can read from them.
+        // While these evicted pages are locked, no new shared mapping can use them.
         // Therefore, we can release the reverse-mapping lock now.
         drop(locked_rmap);
 
@@ -1143,15 +1181,13 @@ impl<'a> BackedVmo<'a> {
             page.wait_until_finish_writing_back();
             let mut locked_pages = self.pages.lock();
             let mut cursor_mut = locked_pages.cursor_mut(idx as u64);
-            let removed_page = cursor_mut.remove();
-            // The page won't be evicted because it has already been marked as `Evicted`. It won't
-            // be decommitted either, as the caller should hold a file system lock that prevents
-            // concurrent resizing.
-            //
-            // TODO: If we allowing pages to be evicted without holding the file system lock, the
-            // old page may be decommitted and replaced by another page. In this case, we must
-            // reload and recheck the page before removing it.
-            debug_assert_eq!(removed_page.unwrap().paddr(), page.paddr());
+            if cursor_mut
+                .load()
+                .is_some_and(|entry| entry.paddr() == page.paddr())
+            {
+                let removed_page = cursor_mut.remove().unwrap();
+                page_reclaim::cancel(&removed_page);
+            }
         }
 
         Ok(())
@@ -1180,7 +1216,7 @@ impl<'a> BackedVmo<'a> {
             return Ok(());
         }
 
-        locked_rmap.unmap(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
+        locked_rmap.unmap_shared(page_idx_range.start * PAGE_SIZE..page_idx_range.end * PAGE_SIZE);
 
         drop(locked_rmap);
 
@@ -1194,26 +1230,36 @@ impl<'a> BackedVmo<'a> {
 
     /// Commits a page at the given index for a VMO with a backend.
     fn commit_on_internal(&self, page_idx: usize, commit_mode: CommitMode) -> Result<CachePage> {
-        let mut locked_pages = self.pages.lock();
-        if page_idx >= self.size().div_ceil(PAGE_SIZE) {
-            return Err(errno!(EINVAL, "the offset is outside the VMO"));
+        loop {
+            let page = {
+                let mut locked_pages = self.pages.lock();
+                if page_idx >= self.size().div_ceil(PAGE_SIZE) {
+                    return Err(errno!(EINVAL, "the offset is outside the VMO"));
+                }
+
+                let mut cursor = locked_pages.cursor_mut(page_idx as u64);
+                if let Some(page) = cursor.load() {
+                    page.metadata().mark_referenced();
+                    page.clone()
+                } else {
+                    let page = self.vmo.alloc_uninit(page_idx)?;
+                    cursor.store(page.clone());
+                    // Publish before releasing the `XArray` lock so removal cannot
+                    // cancel a page before it enters reclaim tracking.
+                    if self.is_reclaimable() {
+                        page_reclaim::publish(&page);
+                    }
+                    page
+                }
+            };
+
+            if commit_mode.skips_init()
+                || page.ensure_init(|locked_page| self.backend.read_page(page_idx, locked_page))?
+            {
+                return Ok(page);
+            }
+            // An uninitialized detached page cannot be populated. Retry its index.
         }
-
-        let mut cursor = locked_pages.cursor_mut(page_idx as u64);
-
-        let page = if let Some(page) = cursor.load() {
-            page.clone()
-        } else {
-            let page = CachePage::alloc_uninit()?;
-            cursor.store(page.clone());
-            page
-        };
-        drop(locked_pages);
-
-        if !commit_mode.skips_init() {
-            page.ensure_init(|locked_page| self.backend.read_page(page_idx, locked_page))?;
-        }
-        Ok(page)
     }
 
     /// Collects pages in the specified page index range.
@@ -1270,6 +1316,7 @@ impl<'a> BackedVmo<'a> {
 
         loop {
             if let Some(page) = cursor_mut.remove() {
+                page_reclaim::cancel(&page);
                 removed_pages.push((index, page.clone()));
             }
 
@@ -1335,7 +1382,7 @@ impl<'a> BackedVmo<'a> {
                 break;
             }
 
-            let page = CachePage::alloc_uninit()?;
+            let page = self.vmo.alloc_uninit(page_idx)?;
             let Some(locked_page) = page.try_lock() else {
                 break;
             };
@@ -1344,6 +1391,9 @@ impl<'a> BackedVmo<'a> {
             }
 
             cursor.store(locked_page.clone());
+            if self.is_reclaimable() {
+                page_reclaim::publish(&locked_page);
+            }
             pages.push(locked_page);
             page_idx += 1;
         }
