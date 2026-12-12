@@ -140,6 +140,7 @@ TARGETS="x86_64-unknown-none"
 for TARGET in $TARGETS; do
     do_publish_for ostd/libs/ostd-macros --target $TARGET
     do_publish_for ostd/libs/ostd-test --target $TARGET
+    do_publish_for ostd/libs/mp-table --target $TARGET
     do_publish_for ostd --target $TARGET
     do_publish_for osdk/deps/frame-allocator --target $TARGET
     do_publish_for osdk/deps/heap-allocator --target $TARGET

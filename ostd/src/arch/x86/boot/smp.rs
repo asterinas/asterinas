@@ -38,6 +38,7 @@ use crate::{
                 self, Apic, ApicId, DeliveryMode, DeliveryStatus, DestinationMode,
                 DestinationShorthand, Icr, Level, TriggerMode,
             },
+            mp_table,
         },
     },
     boot::{
@@ -50,8 +51,12 @@ use crate::{
 
 /// Counts the number of processors.
 ///
-/// This function needs to be called after the OS initializes the ACPI table.
+/// This function needs to be called after the OS initializes the ACPI or MP tables.
 pub(crate) fn count_processors() -> Option<u32> {
+    count_processors_from_madt().or_else(mp_table::count_processors)
+}
+
+fn count_processors_from_madt() -> Option<u32> {
     let acpi_tables = get_acpi_tables()?;
     let madt_table = acpi_tables.find_table::<acpi::madt::Madt>().ok()?;
 

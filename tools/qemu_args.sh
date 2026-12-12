@@ -7,6 +7,7 @@
 #  - scheme: "normal", "test", "microvm" or "iommu";
 # Other arguments are configured via environmental variables:
 #  - OVMF: "on" or "off";
+#  - ACPI: "on" or "off"; "off" removes the ACPI tables of the q35 machine and needs a BIOS boot;
 #  - OVMF_DIR: directory containing OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd;
 #  - BOOT_METHOD: "vmm-direct", "grub-rescue-iso" or "grub-qcow2";
 #  - BOOT_PROTOCOL: "multiboot", "multiboot2", "pvh", "linux-legacy32", "linux-efi-pe64" or "linux-efi-handover64";
@@ -29,9 +30,18 @@
 #    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
 
 OVMF=${OVMF:-"on"}
+ACPI=${ACPI:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
 # Docker image's path; the Nix dev shell exports this to the Nix store instead.
 OVMF_DIR=${OVMF_DIR:-/root/ovmf/release}
+Q35_ACPI_ARGS=""
+SMP_TOPOLOGY_ARGS=""
+if [ "$ACPI" = "off" ]; then
+    # SeaBIOS then describes the processors and the I/O APIC with the MP tables only.
+    Q35_ACPI_ARGS=",acpi=off"
+    # Its MP tables list only the first CPU of each socket, so give each CPU its own socket.
+    SMP_TOPOLOGY_ARGS=",sockets=${SMP:-1},cores=1,threads=1"
+fi
 VHOST=${VHOST:-"off"}
 VSOCK=${VSOCK:-"off"}
 VIRTIOFS=${VIRTIOFS:-"off"}
@@ -224,7 +234,7 @@ fi
 
 COMMON_QEMU_ARGS="\
     -cpu Icelake-Server,+x2apic,+vmx \
-    -smp ${SMP:-1} \
+    -smp ${SMP:-1}$SMP_TOPOLOGY_ARGS \
     -m ${MEM:-8G} \
     --no-reboot \
     -nographic \
@@ -290,7 +300,7 @@ if [ "$1" = "microvm" ]; then
 else
     QEMU_ARGS="\
         $COMMON_QEMU_ARGS \
-        -machine q35,kernel-irqchip=split \
+        -machine q35,kernel-irqchip=split$Q35_ACPI_ARGS \
         -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
@@ -372,6 +382,11 @@ fi
 # could only be loaded by OVMF.
 if [ "$BOOT_METHOD" = "grub-rescue-iso" ] || [ "$BOOT_METHOD" = "grub-qcow2" ]; then
     OVMF="on"
+fi
+
+if [ "$ACPI" = "off" ] && [ "$OVMF" = "on" ]; then
+    echo "Error: ACPI=off needs a BIOS boot (BOOT_METHOD=vmm-direct with BOOT_PROTOCOL=multiboot or pvh)." 1>&2
+    exit 1
 fi
 
 if [ "$OVMF" = "on" ]; then
