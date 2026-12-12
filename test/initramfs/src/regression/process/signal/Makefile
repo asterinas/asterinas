@@ -7,7 +7,8 @@ C_OBJS_FILTER += \
 	signal_fpu \
 	signal_rflags_df \
 	signal_test \
-	sigtrap
+	sigtrap \
+	user_regs
 endif
 
 include ../../common/Makefile

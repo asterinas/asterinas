@@ -79,6 +79,7 @@ if [ "$(uname -m)" = "x86_64" ]; then
     ./signal/signal_rflags_df
     ./signal/signal_test
     ./signal/sigtrap
+    ./signal/user_regs
 fi
 
 ./cgroup.sh
