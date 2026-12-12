@@ -142,6 +142,7 @@ confstr01
 
 # connect01
 # connect02
+# connect03
 
 creat01
 creat03
@@ -177,14 +178,16 @@ dup3_02
 
 epoll_create01
 epoll_create02
+epoll_create03
 epoll_create1_01
 epoll_create1_02
-epoll01
 epoll_ctl01
 # epoll_ctl02
 epoll_ctl03
 # epoll_ctl04
 # epoll_ctl05
+# epoll_ctl06
+# epoll_ctl07
 epoll_wait01
 # epoll_wait02
 epoll_wait03
@@ -192,6 +195,15 @@ epoll_wait04
 # epoll_wait05
 # epoll_wait06
 epoll_wait07
+epoll_wait08
+epoll_wait09
+# epoll_wait10
+epoll_wait11
+epoll_wait12
+epoll_wait13
+epoll_wait14
+epoll_wait15
+# epoll_wait16
 epoll_pwait01
 epoll_pwait02
 # epoll_pwait03
@@ -299,6 +311,20 @@ fchown05
 fchownat01
 fchownat02
 # fchownat03
+
+# fchroot01
+# fchroot02
+# fchroot03
+# fchroot04
+# fchroot05
+# fchroot06
+# fchroot07
+# fchroot08
+# fchroot09
+# fchroot10
+# fchroot11
+# fchroot12
+# fchroot13
 
 fcntl01
 fcntl01_64
@@ -515,7 +541,6 @@ getpgid01
 getpgrp01
 
 # getpid01
-getpid02
 
 # getppid01
 getppid02
@@ -647,6 +672,7 @@ getxattr01
 # inotify10
 # inotify11
 # inotify12
+# inotify13
 
 # fanotify01
 # fanotify02
@@ -673,6 +699,8 @@ getxattr01
 # fanotify23
 # fanotify24
 # fanotify25
+# fanotify26
+# fanotify27
 
 # ioperm01
 # ioperm02
@@ -711,6 +739,27 @@ ioprio_set02
 # keyctl07
 # keyctl08
 # keyctl09
+# keyctl10
+# keyctl11
+# keyctl12
+# keyctl13
+# keyctl14
+# keyctl15
+# keyctl16
+# keyctl17
+# keyctl18
+# keyctl19
+# keyctl20
+# keyctl21
+# keyctl22
+# keyctl23
+# keyctl24
+# keyctl25
+# keyctl26
+# keyctl27
+# keyctl28
+# keyctl29
+# keyctl30
 
 # kcmp01
 # kcmp02
@@ -874,6 +923,8 @@ mmap19
 mmap21_01
 mmap21_02
 # mmap22
+# mmap23
+# mmap24
 
 # modify_ldt01
 # modify_ldt02
@@ -929,6 +980,8 @@ mremap03
 mremap05
 # mremap06
 mremap07
+mremap08
+# mremap09
 
 # mseal01
 # mseal02
@@ -973,8 +1026,8 @@ msync02
 # munlockall01
 
 munmap01
-munmap02
 munmap03
+# munmap04
 
 # nanosleep01
 nanosleep02
@@ -1007,6 +1060,7 @@ open09
 # open13
 # open14
 open15
+# open16
 
 openat01
 # openat02
@@ -1027,6 +1081,7 @@ openat01
 # mincore02
 # mincore03
 # mincore04
+# mincore05
 
 # madvise01
 # madvise02
@@ -1039,6 +1094,7 @@ openat01
 # madvise10
 # madvise11
 # madvise12
+# madvise13
 
 newuname01
 
@@ -1132,6 +1188,9 @@ preadv201_64
 # preadv203_64
 
 # profil01
+
+# process_mrelease01
+# process_mrelease02
 
 # process_vm_readv01
 # process_vm_readv02
@@ -1319,6 +1378,7 @@ sched_yield01
 # sched_getaffinity01
 
 # sched_setattr01
+# sched_setattr02
 # sched_getattr01
 # sched_getattr02
 
@@ -1514,6 +1574,7 @@ setsockopt04
 # setsockopt08
 # setsockopt09
 # setsockopt10
+# setsockopt11
 
 # settimeofday01
 # settimeofday02
@@ -1657,6 +1718,7 @@ string01
 # swapon01
 # swapon02
 # swapon03
+# swapon04
 
 #Exclusive syscall() for POWER6 machines only
 # switch01
@@ -1677,6 +1739,7 @@ symlinkat01
 # sync_file_range02
 
 syscall01
+# syscall02
 
 sysconf01
 
@@ -1783,6 +1846,7 @@ unshare04
 # userfaultfd04
 # userfaultfd05
 # userfaultfd06
+# userfaultfd07
 
 # ustat01
 # ustat02
@@ -1862,11 +1926,14 @@ writev06
 
 # futex_cmp_requeue01
 # futex_cmp_requeue02
+# futex_cmp_requeue03
 futex_wait01
 futex_wait02
 futex_wait03
 futex_wait04
 # futex_wait05
+# futex_wait06
+# futex_wait07
 # futex_waitv01
 # futex_waitv02
 # futex_waitv03
@@ -1874,6 +1941,7 @@ futex_wake01
 futex_wake02
 futex_wake03
 # futex_wake04
+# futex_wake05
 futex_wait_bitset01
 
 # memfd_create01
@@ -1903,6 +1971,7 @@ statx03
 # io_uring01
 # io_uring02
 # io_uring03
+# io_uring04
 
 # Tests below may cause kernel memory leak
 # perf_event_open03

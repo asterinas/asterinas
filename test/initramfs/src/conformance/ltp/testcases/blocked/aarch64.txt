@@ -23,7 +23,7 @@ rename15
 
 # The following tests will produce warnings. All warnings are of the same kind:
 # "tst_tmpdir.c:339: tst_rmdir: rmobj(/tmp/LTP_symkYW5pj) failed: Cannot open directory stream for oldfile (via fd 7); errno=20: ENOTDIR"
-fallocate01
+epoll_create03
 fcntl22
 fcntl22_64
 fdatasync01
