@@ -15,7 +15,7 @@ use crate::{
     net::socket::{
         util::SendFlags,
         vsock::transport::{
-            Connection, DEFAULT_TX_BUF_SIZE,
+            Connection, DEFAULT_TX_MEM_LIMIT,
             connection::{ConnectionInner, ConnectionState},
         },
     },
@@ -74,7 +74,7 @@ impl Connection {
         }
 
         let pending_queue_room =
-            DEFAULT_TX_BUF_SIZE - self.inner.pending_tx_bytes.load(Ordering::Relaxed);
+            DEFAULT_TX_MEM_LIMIT - self.inner.pending_tx_bytes.load(Ordering::Relaxed);
         if pending_queue_room == 0 {
             return Err(errno!(EAGAIN, "the pending queue is full"));
         }
@@ -164,7 +164,7 @@ impl Connection {
             .inner
             .pending_tx_bytes
             .fetch_add(num_bytes_in_pending, Ordering::Relaxed);
-        debug_assert!(old_pending_bytes + num_bytes_in_pending <= DEFAULT_TX_BUF_SIZE);
+        debug_assert!(old_pending_bytes + num_bytes_in_pending <= DEFAULT_TX_MEM_LIMIT);
 
         state.consume_peer_credit(num_bytes);
 

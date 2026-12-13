@@ -8,7 +8,7 @@ use crate::{
     events::IoEvents,
     net::socket::vsock::{
         VsockSocketAddr,
-        transport::{Connection, DEFAULT_TX_BUF_SIZE},
+        transport::{Connection, DEFAULT_TX_MEM_LIMIT},
     },
     prelude::*,
     process::signal::Pollee,
@@ -66,7 +66,7 @@ impl Connection {
         // the logic for vsock appears to be different.
         if !state.shutdown.local_write_closed {
             if state.peer_credit() != 0
-                && self.inner.pending_tx_bytes.load(Ordering::Relaxed) < DEFAULT_TX_BUF_SIZE
+                && self.inner.pending_tx_bytes.load(Ordering::Relaxed) < DEFAULT_TX_MEM_LIMIT
             {
                 events |= IoEvents::OUT;
             }

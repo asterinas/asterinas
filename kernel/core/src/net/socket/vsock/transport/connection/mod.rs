@@ -34,7 +34,7 @@ use takeable::Takeable;
 use crate::{
     events::IoEvents,
     net::socket::vsock::transport::{
-        BoundPort, DEFAULT_CONNECT_TIMEOUT, DEFAULT_RX_BUF_SIZE, conn_id::ConnId,
+        BoundPort, DEFAULT_CONNECT_TIMEOUT, DEFAULT_RX_MEM_LIMIT, conn_id::ConnId,
     },
     prelude::*,
     process::signal::Pollee,
@@ -63,10 +63,10 @@ pub(super) struct ConnectionInner {
     ///
     /// See [`TxQueue`] for more information on the pending queue. This counter is used for
     /// accounting purposes to ensure that the total number of bytes does not exceed the upper
-    /// bound, [`DEFAULT_TX_BUF_SIZE`].
+    /// bound, [`DEFAULT_TX_MEM_LIMIT`].
     ///
     /// [`TxQueue`]: aster_virtio::device::socket::queue::TxQueue
-    /// [`DEFAULT_TX_BUF_SIZE`]: super::DEFAULT_TX_BUF_SIZE
+    /// [`DEFAULT_TX_MEM_LIMIT`]: super::DEFAULT_TX_MEM_LIMIT
     pending_tx_bytes: AtomicUsize,
 }
 
@@ -308,7 +308,7 @@ impl ConnectionInner {
         }
 
         let len = packet.payload_len();
-        if state.rx_queue.used_bytes + len > DEFAULT_RX_BUF_SIZE {
+        if state.rx_queue.used_bytes + len > DEFAULT_RX_MEM_LIMIT {
             state.active_rst(self);
             return Err(errno!(ENOMEM, "the receive queue is full"));
         }

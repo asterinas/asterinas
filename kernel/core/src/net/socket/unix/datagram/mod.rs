@@ -3,5 +3,5 @@
 mod message;
 mod socket;
 
-pub(in crate::net) use message::UNIX_DATAGRAM_DEFAULT_BUF_SIZE;
+pub(in crate::net) use message::UNIX_DATAGRAM_DEFAULT_MEM_LIMIT;
 pub(crate) use socket::UnixDatagramSocket;

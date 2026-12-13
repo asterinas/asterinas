@@ -36,13 +36,13 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 // Reference: <https://elixir.bootlin.com/linux/v6.16.8/source/net/vmw_vsock/virtio_transport_common.c#L24>
 const DEFAULT_CLOSE_TIMEOUT: Duration = Duration::from_secs(8);
 // Reference: <https://elixir.bootlin.com/linux/v6.16.8/source/net/vmw_vsock/af_vsock.c#L138>
-const DEFAULT_RX_BUF_SIZE: usize = 256 * 1024;
+const DEFAULT_RX_MEM_LIMIT: usize = 256 * 1024;
 // Reference: <https://elixir.bootlin.com/linux/v6.16.8/source/net/vmw_vsock/af_vsock.c#L138>
-const DEFAULT_TX_BUF_SIZE: usize = 256 * 1024;
+const DEFAULT_TX_MEM_LIMIT: usize = 256 * 1024;
 // Reference: <https://elixir.bootlin.com/linux/v6.16.8/source/include/linux/socket.h#L298>
 const MAX_BACKLOG: usize = 4096;
 
-const CREDIT_UPDATE_THRESHOLD: u32 = (DEFAULT_RX_BUF_SIZE / 4) as u32;
+const CREDIT_UPDATE_THRESHOLD: u32 = (DEFAULT_RX_MEM_LIMIT / 4) as u32;
 
 fn process_rx_callback() {
     if let Ok(vsock_space) = space::vsock_space() {
