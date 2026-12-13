@@ -168,3 +168,33 @@ FN_TEST(rename_dir_replace_nlink)
 	remove_if_exists(BASE_DIR);
 }
 END_TEST()
+
+FN_TEST(rename_dir_across_parents_updates_only_ctime)
+{
+	const char *src_parent = BASE_DIR "/src_parent";
+	const char *src_child = BASE_DIR "/src_parent/child";
+	const char *dst_parent = BASE_DIR "/dst_parent";
+	const char *dst_child = BASE_DIR "/dst_parent/child";
+	struct stat st_before;
+	struct stat st_after;
+
+	ensure_dir(BASE_DIR);
+	ensure_dir(src_parent);
+	ensure_dir(src_child);
+	ensure_dir(dst_parent);
+
+	TEST_SUCC(stat(src_child, &st_before));
+	sleep(1);
+	TEST_SUCC(rename(src_child, dst_child));
+	TEST_RES(stat(dst_child, &st_after),
+		 st_after.st_mtim.tv_sec == st_before.st_mtim.tv_sec &&
+			 st_after.st_mtim.tv_nsec ==
+				 st_before.st_mtim.tv_nsec &&
+			 st_after.st_ctime > st_before.st_ctime);
+
+	remove_if_exists(dst_child);
+	remove_if_exists(dst_parent);
+	remove_if_exists(src_parent);
+	remove_if_exists(BASE_DIR);
+}
+END_TEST()
