@@ -641,6 +641,11 @@ impl ExfatInodeInner {
         Ok(())
     }
 
+    fn update_ctime(&mut self) -> Result<()> {
+        self.ctime = DosTimestamp::now()?;
+        Ok(())
+    }
+
     fn update_mtime_and_ctime(&mut self) -> Result<()> {
         let now = DosTimestamp::now()?;
         self.mtime = now;
@@ -1556,7 +1561,7 @@ impl Inode for ExfatInode {
 
     fn set_mode(&self, _self_dentry: &Dentry, mode: InodeMode) -> Result<()> {
         //Pass through
-        Ok(())
+        self.inner.write().update_ctime()
     }
 
     fn atime(&self) -> Duration {
@@ -1591,7 +1596,7 @@ impl Inode for ExfatInode {
 
     fn set_owner(&self, _self_dentry: &Dentry, uid: Uid) -> Result<()> {
         // Pass through.
-        Ok(())
+        self.inner.write().update_ctime()
     }
 
     fn group(&self) -> Result<Gid> {
@@ -1602,7 +1607,7 @@ impl Inode for ExfatInode {
 
     fn set_group(&self, _self_dentry: &Dentry, gid: Gid) -> Result<()> {
         // Pass through.
-        Ok(())
+        self.inner.write().update_ctime()
     }
 
     fn fs(&self) -> Arc<dyn FileSystem> {

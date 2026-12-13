@@ -123,6 +123,7 @@ TEST_TMPDIR=/ext2 TEST_DIRECT=1 ./empty_write/empty_write
 
 ./exfat/file_io
 ./exfat/namei
+./exfat/permissions
 ./exfat/read_eof
 
 ./getcwd/getcwd
