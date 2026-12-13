@@ -66,18 +66,17 @@ impl VirtioFsConfig {
 
 impl ConfigManager<VirtioFsConfig> {
     /// Reads the virtio-fs device configuration from config space.
-    pub(super) fn read_config(&self) -> VirtioFsConfig {
+    pub(super) fn read_config(
+        &self,
+    ) -> Result<VirtioFsConfig, crate::transport::VirtioTransportError> {
         let mut config = VirtioFsConfig::new_zeroed();
 
         for (index, byte) in config.tag.iter_mut().enumerate() {
-            *byte = self
-                .read_once::<u8>(offset_of!(VirtioFsConfig, tag) + index)
-                .unwrap();
+            *byte = self.read_once::<u8>(offset_of!(VirtioFsConfig, tag) + index)?;
         }
-        config.num_request_queues = self
-            .read_once::<u32>(offset_of!(VirtioFsConfig, num_request_queues))
-            .unwrap();
+        config.num_request_queues =
+            self.read_once::<u32>(offset_of!(VirtioFsConfig, num_request_queues))?;
 
-        config
+        Ok(config)
     }
 }

@@ -13,7 +13,7 @@ use ostd::{
 };
 use spin::Once;
 
-use super::PciDeviceLocation;
+use super::{PciDeviceLocation, mmio};
 
 /// Offset in PCI device's common configuration space.
 #[repr(u16)]
@@ -269,23 +269,47 @@ impl Bar {
         }
     }
 
-    pub(super) fn new(location: PciDeviceLocation, index: u8) -> Result<Self> {
-        if index >= 6 {
-            return Err(Error::InvalidArgs);
-        }
-
-        let offset = index as u16 * 4 + PciGeneralDeviceCfgOffset::Bar0 as u16;
-        let raw = location.read32(offset);
-
+    pub(super) fn new(
+        location: PciDeviceLocation,
+        index: u8,
+        raw: u32,
+        allocation: &mut mmio::BarAllocation<'_>,
+    ) -> Result<Option<Self>> {
         // Check the "Space Indicator" bit.
-        let result = if raw & 1 == 0 {
+        if Self::is_memory(raw) {
             // Memory BAR
-            Self::Memory(MemoryBar::new(&location, index, raw)?)
+            Ok(MemoryBar::new(&location, index, raw, allocation)?.map(Self::Memory))
         } else {
             // I/O port BAR
-            Self::Io(IoBar::new(&location, index, raw)?)
-        };
-        Ok(result)
+            Ok(Some(Self::Io(IoBar::new(&location, index, raw)?)))
+        }
+    }
+
+    pub(super) const fn is_memory(raw: u32) -> bool {
+        raw & 1 == 0
+    }
+
+    pub(super) fn slot_width(raw: u32) -> u8 {
+        if AddrLen::from_bar(raw) == Some(AddrLen::Bits64) {
+            2
+        } else {
+            1
+        }
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(super) fn firmware_memory_range(
+        location: &PciDeviceLocation,
+        index: u8,
+        raw: u32,
+    ) -> Option<core::ops::RangeInclusive<u64>> {
+        let (address_length, offset, base) = MemoryBar::read_address(location, index, raw)?;
+        if base == 0 {
+            return None;
+        }
+        let size = MemoryBar::probe_size(location, offset, raw, address_length)?;
+        mmio::translate_firmware_bar(base, size).ok()?;
+        Some(base..=base.checked_add(size - 1)?)
     }
 }
 
@@ -322,6 +346,7 @@ impl BarAccess {
 #[derive(Debug)]
 pub struct MemoryBar {
     base: u64,
+    cpu_base: u64,
     size: u64,
     prefetchable: bool,
     address_length: AddrLen,
@@ -340,7 +365,7 @@ impl MemoryBar {
         self.prefetchable
     }
 
-    /// Returns the BAR's base address.
+    /// Returns the BAR's base address on the PCI bus.
     pub fn base(&self) -> u64 {
         self.base
     }
@@ -355,7 +380,10 @@ impl MemoryBar {
         self.io_memory.try_call_once(|| {
             // Use the `Uncacheable` cache policy for PCI device BARs by default.
             // Device-specific drivers may remap with different cache policies if needed.
-            IoMem::acquire((self.base as usize)..((self.base + self.size) as usize))
+            let start = usize::try_from(self.cpu_base).map_err(|_| Error::InvalidArgs)?;
+            let size = usize::try_from(self.size).map_err(|_| Error::InvalidArgs)?;
+            let end = start.checked_add(size).ok_or(Error::InvalidArgs)?;
+            IoMem::acquire(start..end)
         })
     }
 
@@ -368,101 +396,122 @@ impl MemoryBar {
         self.io_memory.get()
     }
 
-    /// Creates a memory BAR structure.
-    fn new(location: &PciDeviceLocation, index: u8, raw: u32) -> Result<Self> {
-        debug_assert_eq!(raw & 1, 0);
+    fn read_address(
+        location: &PciDeviceLocation,
+        index: u8,
+        raw: u32,
+    ) -> Option<(AddrLen, u16, u64)> {
+        let address_length = AddrLen::from_bar(raw)?;
+        let offset = index as u16 * 4 + PciGeneralDeviceCfgOffset::Bar0 as u16;
+        let upper = match address_length {
+            AddrLen::Bits32 => 0,
+            AddrLen::Bits64 => location.read32(offset + 4),
+        };
+        let base = ((u64::from(upper) << 32) | u64::from(raw)) & MEMORY_ADDRESS_MASK;
+        Some((address_length, offset, base))
+    }
 
-        // Quoted sentences below are from "7.5.1.2.1 Base Address Registers (Offset 10h - 24h)" in
+    fn probe_size(
+        location: &PciDeviceLocation,
+        offset: u16,
+        raw: u32,
+        address_length: AddrLen,
+    ) -> Option<u64> {
+        // See "7.5.1.2.1 Base Address Registers (Offset 10h - 24h)" in
         // "PCI Express(R) Base Specification Revision 5.0 Version 1.0".
 
-        // Check the "Memory Type" bitfield.
-        let address_length = match (raw >> 1) & 3 {
-            // "Base register is 32 bits wide and can be mapped anywhere in the 32 address bit
-            // Memory Space."
-            0b00 => AddrLen::Bits32,
-            // "Base register is 64 bits wide and can be mapped anywhere in the 64 address bit
-            // Memory Space."
-            0b10 => AddrLen::Bits64,
-            // "Reserved."
-            _ => return Err(Error::InvalidArgs),
+        // Save and restore the BAR while decoding is disabled, before any allocation can fail.
+        let upper = match address_length {
+            AddrLen::Bits32 => u32::MAX,
+            AddrLen::Bits64 => location.read32(offset + 4),
         };
-
-        let offset = index as u16 * 4 + PciGeneralDeviceCfgOffset::Bar0 as u16;
-
-        // "Software saves the original value of the Base Address register, writes a value of all
-        // 1's to the register, then reads it back."
         location.write32(offset, !0);
-
-        let size_encoded = location.read32(offset);
-
-        // "Unimplemented Base Address registers are hardwired to zero."
-        if size_encoded == 0 {
-            return Err(Error::InvalidArgs);
+        if address_length == AddrLen::Bits64 {
+            location.write32(offset + 4, !0);
         }
 
-        // "64-bit (memory) Base Address registers can be handled the same, except that the second
-        // 32 bit register is considered an extension of the first (i.e., bits 63:32). Software
-        // writes a value of all 1's to both registers, reads them back, and combines the result
-        // into a 64-bit value."
-        #[cfg_attr(target_arch = "loongarch64", expect(unused_variables))]
-        let (raw64, size_encoded64) = match address_length {
-            AddrLen::Bits32 => (raw as u64, size_encoded as u64 | ((u32::MAX as u64) << 32)),
-            AddrLen::Bits64 => {
-                let raw64 = raw as u64 | ((location.read32(offset + 4) as u64) << 32);
-                location.write32(offset + 4, !0);
-                let size_encoded64 =
-                    size_encoded as u64 | ((location.read32(offset + 4) as u64) << 32);
-                (raw64, size_encoded64)
-            }
+        let lower_mask = location.read32(offset);
+        let upper_mask = match address_length {
+            AddrLen::Bits32 => u32::MAX,
+            AddrLen::Bits64 => location.read32(offset + 4),
         };
+        location.write32(offset, raw);
+        if address_length == AddrLen::Bits64 {
+            location.write32(offset + 4, upper);
+        }
 
-        // Decode the BAR's size.
-        let size = decode_size(size_encoded64, BarKind::Memory);
+        if lower_mask == 0 {
+            return None;
+        }
+        let size = decode_size(
+            (u64::from(upper_mask) << 32) | u64::from(lower_mask),
+            BarKind::Memory,
+        );
+        (size != 0).then_some(size)
+    }
 
-        // Restore the original base address.
-        #[cfg(not(target_arch = "loongarch64"))]
-        let base = raw64 & MEMORY_ADDRESS_MASK;
-        // In LoongArch, the BAR base address needs to be allocated manually.
-        #[cfg(target_arch = "loongarch64")]
-        let base = {
-            use core::alloc::Layout;
-            crate::arch::alloc_mmio(Layout::from_size_align(size as usize, size as usize).unwrap())
-                .unwrap() as u64
+    /// Creates a memory BAR structure.
+    fn new(
+        location: &PciDeviceLocation,
+        index: u8,
+        raw: u32,
+        allocation: &mut mmio::BarAllocation<'_>,
+    ) -> Result<Option<Self>> {
+        let (address_length, offset, original_base) =
+            Self::read_address(location, index, raw).ok_or(Error::InvalidArgs)?;
+        let Some(size) = Self::probe_size(location, offset, raw, address_length) else {
+            return Ok(None);
         };
-        match address_length {
-            AddrLen::Bits32 => location.write32(offset, base as u32),
-            AddrLen::Bits64 => {
-                location.write32(offset, base as u32);
-                location.write32(offset + 4, (base >> 32) as u32);
-            }
-        }
-
-        // FIXME: At least on some x86 laptops, it has been found that the BIOS does not properly
-        // initialize all PCI devices. Consequently, the base address reported by uninitialized PCI
-        // devices is zero. To address this, we may need to add the ability to manually allocate
-        // the base address.
-        #[cfg(not(target_arch = "loongarch64"))]
-        if base == 0 {
-            ostd::info!(
-                "presumably uninitialized BAR {} (Memory {:?}, size={}) of PCI device {:?}",
-                index,
-                address_length,
-                size,
-                location,
-            );
+        let firmware_address = if cfg!(target_arch = "riscv64") && original_base != 0 {
+            mmio::translate_firmware_bar(original_base, size).ok()
+        } else {
+            None
+        };
+        let (base, cpu_base) = if let Some(cpu_base) = firmware_address {
+            (original_base, cpu_base)
+        } else if cfg!(target_arch = "riscv64") && location.bus != crate::ROOT_BUS {
+            // Only firmware configures BARs and forwarding windows below PCI bridges.
             return Err(Error::InvalidArgs);
-        }
+        } else if let Some(addresses) = allocation.allocate(size)? {
+            addresses
+        } else {
+            if original_base == 0 {
+                ostd::info!(
+                    "presumably uninitialized BAR {} (Memory {:?}, size={}) of PCI device {:?}",
+                    index,
+                    address_length,
+                    size,
+                    location,
+                );
+                return Err(Error::InvalidArgs);
+            }
+            (original_base, original_base)
+        };
 
         // Check the "Prefetchable" bit.
         let prefetchable = raw & 0b1000 != 0;
 
-        Ok(MemoryBar {
+        Ok(Some(MemoryBar {
             base,
+            cpu_base,
             size,
             prefetchable,
             address_length,
             io_memory: Once::new(),
-        })
+        }))
+    }
+
+    /// Programs the committed assignment while memory decoding is disabled.
+    pub(super) fn program(&self, location: &PciDeviceLocation, index: u8) {
+        let offset = u16::from(index) * 4 + PciGeneralDeviceCfgOffset::Bar0 as u16;
+        let raw = location.read32(offset);
+        if Self::read_address(location, index, raw).is_some_and(|(_, _, base)| base == self.base) {
+            return;
+        }
+        location.write32(offset, self.base as u32);
+        if self.address_length == AddrLen::Bits64 {
+            location.write32(offset + 4, (self.base >> 32) as u32);
+        }
     }
 }
 
@@ -473,6 +522,17 @@ pub enum AddrLen {
     Bits32,
     /// 64 bits
     Bits64,
+}
+
+impl AddrLen {
+    fn from_bar(raw: u32) -> Option<Self> {
+        // The space indicator (bit 0) is clear for memory BARs.
+        match raw & 0b111 {
+            0b000 => Some(Self::Bits32),
+            0b100 => Some(Self::Bits64),
+            _ => None,
+        }
+    }
 }
 
 /// I/O port BAR.
@@ -555,5 +615,5 @@ fn decode_size(size_encoded: u64, kind: BarKind) -> u64 {
     // significant bit for the size. This approach is also used in Linux. For more details, see
     // <https://github.com/asterinas/asterinas/pull/2893>.
     let size_masked = size_encoded & mask;
-    size_masked & !(size_masked - 1)
+    size_masked & size_masked.wrapping_neg()
 }

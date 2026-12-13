@@ -26,6 +26,9 @@ pub mod capability;
 pub mod cfg_space;
 pub mod common_device;
 mod device_info;
+#[cfg(any(target_arch = "loongarch64", target_arch = "riscv64"))]
+mod host_fdt;
+mod mmio;
 
 extern crate alloc;
 
@@ -105,26 +108,9 @@ fn scan_bus(
     }
     visited[bus as usize] = true;
 
-    for device in PciDeviceLocation::MIN_DEVICE..=PciDeviceLocation::MAX_DEVICE {
-        let mut location = PciDeviceLocation {
-            bus,
-            device,
-            function: PciDeviceLocation::MIN_FUNCTION,
-        };
-        let Some(common_device) = PciCommonDevice::new(location) else {
-            continue;
-        };
-        let has_multi_function = common_device.has_multi_funcs();
-        register_function(bus_handle, range, common_device, &parent, visited)?;
-
-        if !has_multi_function {
-            continue;
-        }
-        for function in (PciDeviceLocation::MIN_FUNCTION + 1)..=PciDeviceLocation::MAX_FUNCTION {
-            location.function = function;
-            if let Some(common_device) = PciCommonDevice::new(location) {
-                register_function(bus_handle, range, common_device, &parent, visited)?;
-            }
+    for location in PciDeviceLocation::bus_functions(bus) {
+        if let Some(common_device) = PciCommonDevice::new(location) {
+            register_function(bus_handle, range, common_device, &parent, visited)?;
         }
     }
     Ok(())

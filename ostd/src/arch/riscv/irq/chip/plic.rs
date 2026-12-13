@@ -27,13 +27,13 @@ impl Plic {
         self.phandle
     }
 
-    fn num_interrupt_sources(&self) -> u32 {
+    fn source_id_limit(&self) -> u32 {
         self.interrupt_number_mappings.len() as u32
     }
 
     /// Sets the priority of an interrupt source.
     pub(super) fn set_priority(&mut self, interrupt_source: u32, priority: u32) {
-        assert!(interrupt_source > 0 && interrupt_source < self.num_interrupt_sources());
+        assert!(interrupt_source > 0 && interrupt_source < self.source_id_limit());
 
         let offset = Self::PRIORITY_OFFSET + 4 * interrupt_source as usize;
         // SAFETY: The calculation of `offset` follows RISC-V PLIC's
@@ -44,7 +44,7 @@ impl Plic {
 
     /// Checks if an interrupt source is pending.
     pub(super) fn is_pending(&self, interrupt_source: u32) -> bool {
-        assert!(interrupt_source > 0 && interrupt_source < self.num_interrupt_sources());
+        assert!(interrupt_source > 0 && interrupt_source < self.source_id_limit());
 
         let word_index = interrupt_source as usize / 32;
         let bit_index = interrupt_source as usize % 32;
@@ -58,7 +58,7 @@ impl Plic {
 
     /// Sets whether an interrupt source is enabled for a specific target (hart).
     pub(super) fn set_interrupt_enabled(&self, hart: u32, interrupt_source: u32, enabled: bool) {
-        assert!(interrupt_source > 0 && interrupt_source < self.num_interrupt_sources());
+        assert!(interrupt_source > 0 && interrupt_source < self.source_id_limit());
 
         let target = *self.hart_to_target_mapping.get(&hart).unwrap();
         let word_index = interrupt_source as usize / 32;
@@ -97,7 +97,7 @@ impl Plic {
 
     /// Completes the interrupt for a specific target (hart) and interrupt source.
     pub(super) fn complete_interrupt(&self, hart: u32, interrupt_source: u32) {
-        assert!(interrupt_source > 0 && interrupt_source < self.num_interrupt_sources());
+        assert!(interrupt_source > 0 && interrupt_source < self.source_id_limit());
 
         let target = *self.hart_to_target_mapping.get(&hart).unwrap();
         let offset = Self::CLAIM_COMPLETE_OFFSET + Self::CLAIM_COMPLETE_STRIDE * target as usize;
@@ -116,13 +116,13 @@ impl Plic {
     /// Initializes the PLIC.
     pub(super) fn init(&mut self) {
         // Initialize priorities of all interrupt sources to 0.
-        for interrupt_source in 1..self.num_interrupt_sources() {
+        for interrupt_source in 1..self.source_id_limit() {
             self.set_priority(interrupt_source, 0);
         }
 
         for hart in self.managed_harts() {
             // Disable all interrupt sources for all targets.
-            for interrupt_source in 1..self.num_interrupt_sources() {
+            for interrupt_source in 1..self.source_id_limit() {
                 self.set_interrupt_enabled(hart, interrupt_source, false);
             }
 
@@ -217,6 +217,8 @@ impl Plic {
     // |  +-------------------------------------------------------------+  |
     // |                                                                   |
     // +-------------------------------------------------------------------+
+    const MAX_SOURCE_ID: u32 = 1023;
+    const MAX_CONTEXTS: usize = 15872;
     const PRIORITY_OFFSET: usize = 0x0;
     const PENDING_OFFSET: usize = 0x1000;
     const ENABLE_OFFSET: usize = 0x2000;
@@ -247,33 +249,23 @@ impl Plic {
                         .any(|compatible| Self::POSSIBLE_DT_COMPATIBLES.contains(&compatible))
                 })
             })
-            .map(|plic_node| {
-                let phandle = plic_node
-                    .property("phandle")
-                    .and_then(|prop| prop.as_usize())
-                    .expect("Failed to read 'phandle' property from PLIC node")
-                    as u32;
+            .filter_map(|plic_node| {
+                let phandle = plic_node.property("phandle")?.as_usize()?.try_into().ok()?;
+                let region = plic_node.reg()?.next()?;
+                let base = region.starting_address as usize;
+                let size = region.size?;
+                let range = base..base.checked_add(size)?;
 
-                let range = {
-                    let region = plic_node
-                        .reg()
-                        .expect("Failed to read 'reg' property from PLIC node")
-                        .next()
-                        .expect("Empty 'reg' property found in PLIC node");
-
-                    let base = region.starting_address as usize;
-                    let size = region
-                        .size
-                        .expect("Incomplete 'reg' property found in PLIC node");
-
-                    base..(base + size)
-                };
-
-                let num_interrupt_sources = plic_node
-                    .property("riscv,ndev")
-                    .and_then(|prop| prop.as_usize())
-                    .expect("Failed to read 'riscv,ndev' property from PLIC node")
-                    as u32;
+                let num_interrupt_sources: u32 = plic_node
+                    .property("riscv,ndev")?
+                    .as_usize()?
+                    .try_into()
+                    .ok()?;
+                if !(1..=Self::MAX_SOURCE_ID).contains(&num_interrupt_sources)
+                    || !base.is_multiple_of(size_of::<u32>())
+                {
+                    return None;
+                }
 
                 let hart_to_target_mapping = {
                     let cpu_nodes = fdt
@@ -283,12 +275,14 @@ impl Plic {
                         .filter(|node| node.name.split('@').next().unwrap() == "cpu")
                         .collect::<Vec<_>>();
 
-                    plic_node
-                        .property("interrupts-extended")
-                        .expect("Failed to read 'interrupts-extended' property from PLIC node")
+                    let (contexts, trailing) = plic_node
+                        .property("interrupts-extended")?
                         .value
-                        .as_chunks::<8>()
-                        .0
+                        .as_chunks::<8>();
+                    if !trailing.is_empty() || contexts.len() > Self::MAX_CONTEXTS {
+                        return None;
+                    }
+                    contexts
                         .iter()
                         .enumerate()
                         .filter_map(|(idx, chunk)| {
@@ -307,33 +301,45 @@ impl Plic {
                                         child
                                             .compatible()
                                             .is_some_and(|c| c.all().any(|s| s == "riscv,cpu-intc"))
-                                            && child.property("phandle").is_some_and(|ph| {
-                                                ph.as_usize().unwrap() as u32 == target[0]
-                                            })
+                                            && child
+                                                .property("phandle")
+                                                .and_then(|ph| ph.as_usize())
+                                                == Some(target[0] as usize)
                                     })
                                     .and_then(|_| node.property("reg").and_then(|p| p.as_usize()))
                             })?;
 
                             Some((hart_id as u32, idx as u32))
                         })
-                        .collect()
+                        .collect::<BTreeMap<_, _>>()
                 };
+                let max_context = *hart_to_target_mapping.values().max()? as usize;
+                let last_claim_register =
+                    Self::CLAIM_COMPLETE_OFFSET + Self::CLAIM_COMPLETE_STRIDE * max_context;
+                // The last claim register follows all source priority and enable registers.
+                if size < last_claim_register + size_of::<u32>() {
+                    return None;
+                }
 
-                Self {
+                Some(Self {
                     phandle,
                     io_mem: io_mem_builder.reserve(range, crate::mm::CachePolicy::Uncacheable),
                     hart_to_target_mapping,
-                    interrupt_number_mappings: (0..num_interrupt_sources)
+                    // Source IDs run from 1 through riscv,ndev, with zero reserved.
+                    interrupt_number_mappings: (0..=num_interrupt_sources)
                         .map(|_| None)
                         .collect::<Vec<Option<u8>>>()
                         .into_boxed_slice(),
-                }
+                })
             })
             .collect()
     }
 
     pub(super) fn interrupt_number_mapping(&self, interrupt_source: u32) -> Option<u8> {
-        self.interrupt_number_mappings[interrupt_source as usize]
+        self.interrupt_number_mappings
+            .get(interrupt_source as usize)
+            .copied()
+            .flatten()
     }
 
     pub(super) fn map_interrupt_source_to(
@@ -341,13 +347,13 @@ impl Plic {
         interrupt_source: u32,
         irq_line: &IrqLine,
     ) -> Result<()> {
-        // An interrupt source number of 0 is reserved to mean “no interrupt”.
-        // Reference: <https://github.com/riscv/riscv-plic-spec>.
-        assert_ne!(interrupt_source, 0);
-
-        match self.interrupt_number_mappings[interrupt_source as usize] {
+        if interrupt_source == 0 || interrupt_source >= self.source_id_limit() {
+            return Err(Error::InvalidArgs);
+        }
+        let mapping = &mut self.interrupt_number_mappings[interrupt_source as usize];
+        match mapping {
             None => {
-                self.interrupt_number_mappings[interrupt_source as usize] = Some(irq_line.num());
+                *mapping = Some(irq_line.num());
                 Ok(())
             }
             Some(_) => Err(Error::AccessDenied),

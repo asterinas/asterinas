@@ -41,20 +41,21 @@ impl VirtioConsoleConfig {
 }
 
 impl ConfigManager<VirtioConsoleConfig> {
-    pub(super) fn read_config(&self) -> VirtioConsoleConfig {
+    pub(super) fn read_config(
+        &self,
+        features: ConsoleFeatures,
+    ) -> Result<VirtioConsoleConfig, crate::transport::VirtioTransportError> {
         let mut console_config = VirtioConsoleConfig::new_zeroed();
-        // Only following fields are defined in legacy interface.
-        console_config.cols = self
-            .read_once::<u16>(offset_of!(VirtioConsoleConfig, cols))
-            .unwrap();
-        console_config.rows = self
-            .read_once::<u16>(offset_of!(VirtioConsoleConfig, rows))
-            .unwrap();
-        console_config.max_nr_ports = self
-            .read_once::<u32>(offset_of!(VirtioConsoleConfig, max_nr_ports))
-            .unwrap();
+        if features.contains(ConsoleFeatures::VIRTIO_CONSOLE_F_SIZE) {
+            console_config.cols = self.read_once(offset_of!(VirtioConsoleConfig, cols))?;
+            console_config.rows = self.read_once(offset_of!(VirtioConsoleConfig, rows))?;
+        }
+        if features.contains(ConsoleFeatures::VIRTIO_CONSOLE_F_MULTIPORT) {
+            console_config.max_nr_ports =
+                self.read_once(offset_of!(VirtioConsoleConfig, max_nr_ports))?;
+        }
 
-        console_config
+        Ok(console_config)
     }
 
     /// Performs an emergency write.

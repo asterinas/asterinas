@@ -1,67 +1,73 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 
 use aster_pci::capability::msix::CapabilityMsixData;
-use ostd::irq::IrqLine;
+use ostd::{
+    Result,
+    irq::{IrqCallbackFunction, IrqLine},
+};
 
 pub(super) struct VirtioMsixManager {
     config_msix_vector: u16,
     /// Shared interrupt vector used by queue.
     shared_interrupt_vector: u16,
-    /// The MSI-X vectors allocated to queue interrupt except `shared_interrupt_vector`. All the
-    /// vector are considered to be occupied by only one queue.
-    unused_msix_vectors: Vec<u16>,
-    /// Used MSI-X vectors.
-    used_msix_vectors: Vec<u16>,
+    next_queue_vector: u16,
     msix: CapabilityMsixData,
+    pending_callbacks: Vec<(u16, Box<IrqCallbackFunction>)>,
 }
 
 impl VirtioMsixManager {
-    pub(super) fn new(mut msix: CapabilityMsixData) -> Self {
-        let mut msix_vector_list: Vec<u16> = (0..msix.table_size()).collect();
-        for i in msix_vector_list.iter() {
-            let irq = IrqLine::alloc().unwrap();
-            msix.set_interrupt_vector(irq, *i);
+    pub(super) fn new(mut msix: CapabilityMsixData) -> Result<Self> {
+        let shared_interrupt_vector = msix.table_size() - 1;
+        let mut config_msix_vector = shared_interrupt_vector;
+        msix.set_interrupt_vector(IrqLine::alloc()?, shared_interrupt_vector);
+        if let Some(vector) = shared_interrupt_vector.checked_sub(1)
+            && let Ok(irq) = IrqLine::alloc()
+        {
+            msix.set_interrupt_vector(irq, vector);
+            config_msix_vector = vector;
         }
-        let config_msix_vector = msix_vector_list.pop().unwrap();
-        let shared_interrupt_vector = msix_vector_list.pop().unwrap();
-        Self {
+        Ok(Self {
             config_msix_vector,
             shared_interrupt_vector,
-            unused_msix_vectors: msix_vector_list,
-            used_msix_vectors: Vec::new(),
+            next_queue_vector: config_msix_vector,
             msix,
+            pending_callbacks: Vec::new(),
+        })
+    }
+
+    pub(super) fn config_vector(&self) -> u16 {
+        self.config_msix_vector
+    }
+
+    pub(super) fn queue_vector(&mut self, single_interrupt: bool) -> u16 {
+        if single_interrupt {
+            if let Some(next) = self.next_queue_vector.checked_sub(1)
+                && let Ok(irq) = IrqLine::alloc()
+            {
+                self.msix.set_interrupt_vector(irq, next);
+                self.next_queue_vector = next;
+                return next;
+            }
+            ostd::warn!("No IRQ line available for a dedicated virtio queue interrupt");
         }
+        self.shared_interrupt_vector
     }
 
-    /// Get config space change MSI-X IRQ, this function will return the MSI-X vector and corresponding IRQ.
-    pub(super) fn config_msix_irq(&mut self) -> (u16, &mut IrqLine) {
-        (
-            self.config_msix_vector,
-            self.msix.irq_mut(self.config_msix_vector as usize).unwrap(),
-        )
+    pub(super) fn stage_callback(&mut self, vector: u16, callback: Box<IrqCallbackFunction>) {
+        self.pending_callbacks.push((vector, callback));
     }
 
-    /// Get shared IRQ line used by virtqueue. If a virtqueue will not send interrupt frequently.
-    /// Then this virtqueue should use shared interrupt IRQ.
-    /// This function will return the MSI-X vector and corresponding IRQ.
-    pub(super) fn shared_irq_line(&mut self) -> (u16, &mut IrqLine) {
-        (
-            self.shared_interrupt_vector,
+    pub(super) fn install_callbacks(&mut self) {
+        // A later vector assignment can fail. Keep callbacks off the IRQ lines
+        // until setup succeeds so a failed probe cannot race an in-flight handler.
+        for (vector, callback) in self.pending_callbacks.drain(..) {
             self.msix
-                .irq_mut(self.shared_interrupt_vector as usize)
-                .unwrap(),
-        )
-    }
-
-    /// Pop unused vector. If a virtqueue will send interrupt frequently.
-    /// Then this virtqueue should use the single IRQ that this function provides.
-    /// this function will return the MSI-X vector and corresponding IRQ.
-    pub(super) fn pop_unused_irq(&mut self) -> Option<(u16, &mut IrqLine)> {
-        let vector = self.unused_msix_vectors.pop()?;
-        self.used_msix_vectors.push(vector);
-        Some((vector, self.msix.irq_mut(vector as usize).unwrap()))
+                .irq_mut(usize::from(vector))
+                .unwrap()
+                .on_active(callback);
+        }
     }
 
     /// Returns whether MSI-X is enabled.

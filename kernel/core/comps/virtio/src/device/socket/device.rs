@@ -48,7 +48,7 @@ impl SocketDevice {
     /// Initializes a virtio-vsock device from `transport` and registers it globally.
     pub(crate) fn init(mut device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
         let config_manager = VirtioVsockConfig::new_manager(device_transport.as_ref());
-        let guest_cid = VirtioVsockConfig::read_guest_cid(&config_manager);
+        let guest_cid = VirtioVsockConfig::read_guest_cid(&config_manager)?;
 
         let tx_queue = TxQueue::new(device_transport.as_mut())?;
         let rx_queue = RxQueue::new(device_transport.as_mut())?;
@@ -159,8 +159,9 @@ impl SocketDevice {
     ///
     /// This is used after transport reset events, which may change the local CID.
     pub fn reload_guest_id(&self) {
-        let guest_cid = VirtioVsockConfig::read_guest_cid(&self.config_manager);
-        self.guest_cid.store(guest_cid, Ordering::Relaxed);
+        if let Ok(guest_cid) = VirtioVsockConfig::read_guest_cid(&self.config_manager) {
+            self.guest_cid.store(guest_cid, Ordering::Relaxed);
+        }
     }
 }
 

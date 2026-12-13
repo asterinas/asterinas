@@ -350,7 +350,6 @@ dependencies = [
  "bitflags 2.13.0",
  "component",
  "fdt",
- "fdt-util",
  "int-to-c-enum",
  "ostd",
  "spin",

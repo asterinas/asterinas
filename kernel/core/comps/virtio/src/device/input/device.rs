@@ -90,7 +90,7 @@ impl InputDevice {
 
         let device = {
             let mut device = Self {
-                config: VirtioInputConfig::new(device_transport.as_ref()),
+                config: VirtioInputConfig::new(device_transport.as_ref())?,
                 event_queue: SpinLock::new(event_queue),
                 status_queue,
                 event_table,
@@ -201,7 +201,9 @@ impl InputDevice {
         if size == 0 {
             return None;
         }
-        assert!(size == 1);
+        if size != 1 {
+            return None;
+        }
 
         let data_ptr = field_ptr!(&self.config, VirtioInputConfig, data);
         InputProp::from_bits(data_ptr.cast::<u8>().read_once().unwrap())
@@ -215,9 +217,10 @@ impl InputDevice {
         field_ptr!(&self.config, VirtioInputConfig, subsel)
             .write_once(&subsel)
             .unwrap();
-        field_ptr!(&self.config, VirtioInputConfig, size)
+        let size = field_ptr!(&self.config, VirtioInputConfig, size)
             .read_once()
-            .unwrap() as usize
+            .unwrap();
+        usize::from(size).min(128)
     }
 
     fn handle_irq(&self, registered_device: &RegisteredInputDevice) {

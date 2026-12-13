@@ -41,7 +41,7 @@ impl FileSystemDevice {
     /// Initializes one virtio-fs device from its virtio transport.
     pub(crate) fn init(mut device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
         let config_manager = VirtioFsConfig::new_manager(device_transport.as_ref());
-        let config = config_manager.read_config();
+        let config = config_manager.read_config()?;
 
         let negotiated_features = FileSystemFeatures::from_bits_truncate(Self::negotiate_features(
             device_transport.read_device_features(),
@@ -103,9 +103,11 @@ impl FileSystemDevice {
 
         // Register the callback for the high-priority queue.
         let hiprio_queue_callback = {
-            let device = device.clone();
+            let weak_device = Arc::downgrade(&device);
             move |_: &TrapFrame| {
-                device.handle_queue_irq(device.hiprio_queue.as_ref());
+                if let Some(device) = weak_device.upgrade() {
+                    device.handle_queue_irq(device.hiprio_queue.as_ref());
+                }
             }
         };
         transport.register_queue_callback(
@@ -121,9 +123,11 @@ impl FileSystemDevice {
             let queue_index = request_queue_start_idx + idx as u16;
 
             let request_queue_callback = {
-                let device = device.clone();
+                let weak_device = Arc::downgrade(&device);
                 move |_: &TrapFrame| {
-                    device.handle_queue_irq(device.request_queues[idx].as_ref());
+                    if let Some(device) = weak_device.upgrade() {
+                        device.handle_queue_irq(device.request_queues[idx].as_ref());
+                    }
                 }
             };
             transport.register_queue_callback(

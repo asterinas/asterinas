@@ -3,45 +3,41 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::fmt::Debug;
 
-use aster_pci::{
-    bus::{PciDevice, PciDeviceExt},
-    cfg_space::BarAccess,
-};
+use aster_device::common::Error;
+use aster_pci::{bus::PciDevice, cfg_space::BarAccess};
 use aster_util::{field_ptr, safe_ptr::SafePtr};
 use ostd::{
     info,
     io::IoMem,
     irq::IrqCallbackFunction,
-    mm::{HasDaddr, dma::DmaCoherent},
+    mm::{HasDaddr, HasSize, dma::DmaCoherent},
     warn,
 };
 
 use super::{
+    VirtioPciInterrupt,
+    capability::VirtioPciCapability,
     common_cfg::{VirtioPciCfgU64Ext, VirtioPciCommonCfg},
-    msix::VirtioMsixManager,
+    intx::IsrRegister,
 };
 use crate::{
     VirtioDeviceType,
     queue::{AvailRing, Descriptor, UsedRing},
-    transport::{
-        ConfigManager, DeviceStatus, VirtioTransport, VirtioTransportError,
-        pci::capability::{VirtioPciCapabilityData, VirtioPciCpabilityType},
-    },
+    transport::{DeviceStatus, QueueNotifier, VirtioTransport, VirtioTransportError},
 };
 
 struct VirtioPciNotify {
-    offset_multiplier: u32,
-    offset: u32,
-    io_memory: IoMem,
+    multiplier: usize,
+    region: IoMem,
 }
 
 pub(super) struct VirtioPciModernTransport {
     device_type: VirtioDeviceType,
     common_device: Arc<PciDevice>,
     common_cfg: SafePtr<VirtioPciCommonCfg, IoMem>,
-    device_cfg: VirtioPciCapabilityData,
+    device_cfg: Option<IoMem>,
     notify: VirtioPciNotify,
-    msix_manager: VirtioMsixManager,
+    interrupt: VirtioPciInterrupt,
 }
 
 impl Debug for VirtioPciModernTransport {
@@ -99,14 +95,26 @@ impl VirtioTransport for VirtioPciModernTransport {
         Ok(())
     }
 
-    fn notify_config(&self, idx: usize) -> ConfigManager<u32> {
-        debug_assert!(idx < self.num_queues() as usize);
-        let safe_ptr = Some(SafePtr::new(
-            self.notify.io_memory.clone(),
-            (self.notify.offset + self.notify.offset_multiplier * idx as u32) as usize,
-        ));
-
-        ConfigManager::new(safe_ptr, None)
+    fn queue_notifier(&self, index: u16) -> Result<QueueNotifier, VirtioTransportError> {
+        if index >= self.num_queues() {
+            return Err(VirtioTransportError::InvalidArgs);
+        }
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
+            .write_once(&index)
+            .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+        let notify_off = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_notify_off)
+            .read_once()
+            .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+        let offset = usize::from(notify_off)
+            .checked_mul(self.notify.multiplier)
+            .ok_or(VirtioTransportError::InvalidArgs)?;
+        if size_of::<u16>() > self.notify.region.size().saturating_sub(offset) {
+            return Err(VirtioTransportError::InvalidArgs);
+        }
+        Ok(QueueNotifier::Pci(SafePtr::new(
+            self.notify.region.clone(),
+            offset,
+        )))
     }
 
     fn num_queues(&self) -> u16 {
@@ -116,15 +124,7 @@ impl VirtioTransport for VirtioPciModernTransport {
     }
 
     fn device_config_mem(&self) -> Option<IoMem> {
-        let offset = self.device_cfg.offset() as usize;
-        let length = self.device_cfg.length() as usize;
-        let io_mem = self
-            .device_cfg
-            .memory_bar()
-            .unwrap()
-            .slice(offset..offset + length);
-
-        Some(io_mem)
+        self.device_cfg.clone()
     }
 
     fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
@@ -197,6 +197,10 @@ impl VirtioTransport for VirtioPciModernTransport {
             .unwrap())
     }
 
+    fn install_interrupt_callbacks(&mut self) {
+        self.interrupt.install_callbacks();
+    }
+
     fn register_queue_callback(
         &mut self,
         index: u16,
@@ -206,42 +210,36 @@ impl VirtioTransport for VirtioPciModernTransport {
         if index >= self.num_queues() {
             return Err(VirtioTransportError::InvalidArgs);
         }
-        let (vector, irq) = if single_interrupt {
-            if let Some(unused_irq) = self.msix_manager.pop_unused_irq() {
-                unused_irq
-            } else {
-                warn!(
-                    "{:?}: `single_interrupt` ignored: no more IRQ lines available",
-                    self.device_type
-                );
-                self.msix_manager.shared_irq_line()
-            }
-        } else {
-            self.msix_manager.shared_irq_line()
-        };
-        irq.on_active(func);
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
-            .write_once(&index)
-            .unwrap();
-        debug_assert_eq!(
-            field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
-                .read_once()
-                .unwrap(),
-            index
-        );
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_msix_vector)
-            .write_once(&vector)
-            .unwrap();
-        Ok(())
+        self.interrupt
+            .register_queue_callback(func, single_interrupt, |vector| {
+                field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
+                    .write_once(&index)
+                    .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+                let register = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_msix_vector);
+                register
+                    .write_once(&vector)
+                    .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+                if register.read_once() != Ok(vector) {
+                    return Err(VirtioTransportError::DeviceStatusError);
+                }
+                Ok(())
+            })
     }
 
     fn register_cfg_callback(
         &mut self,
         func: Box<IrqCallbackFunction>,
     ) -> Result<(), VirtioTransportError> {
-        let (_, irq) = self.msix_manager.config_msix_irq();
-        irq.on_active(func);
-        Ok(())
+        self.interrupt.register_cfg_callback(func, |vector| {
+            let register = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, config_msix_vector);
+            register
+                .write_once(&vector)
+                .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+            if register.read_once() != Ok(vector) {
+                return Err(VirtioTransportError::DeviceStatusError);
+            }
+            Ok(())
+        })
     }
 
     fn is_legacy_version(&self) -> bool {
@@ -251,7 +249,7 @@ impl VirtioTransport for VirtioPciModernTransport {
 }
 
 impl VirtioPciModernTransport {
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
+    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, Error> {
         let device_id = common_device.device_id().device_id;
         let device_type_value = if device_id <= 0x1040 {
             device_id - 0x1000
@@ -263,7 +261,7 @@ impl VirtioPciModernTransport {
             Ok(device) => device,
             Err(_) => {
                 warn!("Unrecognized virtio-pci device ID: {:x?}", device_id);
-                return Err(aster_device::common::Error::ProbeFailed);
+                return Err(Error::ProbeFailed);
             }
         };
 
@@ -272,35 +270,30 @@ impl VirtioPciModernTransport {
         let mut notify = None;
         let mut common_cfg = None;
         let mut device_cfg = None;
+        let mut isr_cfg = None;
         let vndr_caps = common_device.iter_vndr_capability();
         let bar_manager = common_device.bar_manager();
-        for vndr_cap in vndr_caps {
-            let data = VirtioPciCapabilityData::new(bar_manager, vndr_cap);
-            match data.typ() {
-                VirtioPciCpabilityType::CommonCfg => {
-                    common_cfg = Some(VirtioPciCommonCfg::new(&data));
+        for capability in vndr_caps.filter_map(|cap| VirtioPciCapability::parse(bar_manager, cap)) {
+            match capability {
+                VirtioPciCapability::Common(region) if common_cfg.is_none() => {
+                    common_cfg = VirtioPciCommonCfg::new(region);
                 }
-                VirtioPciCpabilityType::NotifyCfg => {
-                    notify = Some(VirtioPciNotify {
-                        offset_multiplier: data.option_value().unwrap(),
-                        offset: data.offset(),
-                        io_memory: data.memory_bar().unwrap().clone(),
-                    });
+                VirtioPciCapability::Notify { region, multiplier } if notify.is_none() => {
+                    notify = Some(VirtioPciNotify { multiplier, region });
                 }
-                VirtioPciCpabilityType::IsrCfg => {}
-                VirtioPciCpabilityType::DeviceCfg => {
-                    device_cfg = Some(data);
+                VirtioPciCapability::Isr(region) if isr_cfg.is_none() => {
+                    isr_cfg = IsrRegister::new(BarAccess::Memory(region), 0);
                 }
-                VirtioPciCpabilityType::PciCfg => {}
+                VirtioPciCapability::Device(region) if device_cfg.is_none() => {
+                    device_cfg = Some(region);
+                }
+                _ => {}
             }
         }
-        let notify = notify.unwrap();
-        let common_cfg = common_cfg.unwrap();
-        let device_cfg = device_cfg.unwrap();
+        let notify = notify.ok_or(Error::ResourceUnavailable)?;
+        let common_cfg = common_cfg.ok_or(Error::ResourceUnavailable)?;
 
-        // TODO: Support interrupt without MSI-X.
-        let msix = common_device.acquire_msix_capability().unwrap().unwrap();
-        let msix_manager = VirtioMsixManager::new(msix);
+        let interrupt = VirtioPciInterrupt::new(&common_device, isr_cfg)?;
 
         Ok(Self {
             device_type,
@@ -308,7 +301,7 @@ impl VirtioPciModernTransport {
             common_cfg,
             device_cfg,
             notify,
-            msix_manager,
+            interrupt,
         })
     }
 }

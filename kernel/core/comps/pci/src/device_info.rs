@@ -21,6 +21,35 @@ impl PciDeviceLocation {
 
     pub const MIN_FUNCTION: u8 = 0;
     pub const MAX_FUNCTION: u8 = 7;
+
+    pub(super) fn bus_functions(bus: u8) -> impl Iterator<Item = Self> {
+        (Self::MIN_DEVICE..=Self::MAX_DEVICE).flat_map(move |device| {
+            let location = Self {
+                bus,
+                device,
+                function: Self::MIN_FUNCTION,
+            };
+            let last_function = if location.read16(PciCommonCfgOffset::VendorId as u16) == u16::MAX
+            {
+                None
+            } else if location.read8(PciCommonCfgOffset::HeaderType as u16) & 0x80 != 0 {
+                Some(Self::MAX_FUNCTION)
+            } else {
+                Some(Self::MIN_FUNCTION)
+            };
+            last_function
+                .into_iter()
+                .flat_map(|last| Self::MIN_FUNCTION..=last)
+                .map(move |function| Self {
+                    function,
+                    ..location
+                })
+                .filter(|location| {
+                    location.function == Self::MIN_FUNCTION
+                        || location.read16(PciCommonCfgOffset::VendorId as u16) != u16::MAX
+                })
+        })
+    }
 }
 
 impl PciDeviceLocation {

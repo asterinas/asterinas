@@ -28,7 +28,7 @@ pub type PciDevice = BusDevice<PciBus>;
 pub trait PciDeviceExt {
     /// Acquires necessary resources to build the MSI-X capability data, if the capability exists.
     ///
-    /// Returns `Ok(None)` if the device has no MSI-X capability.
+    /// Returns `Ok(None)` if the device or platform does not support MSI-X.
     /// Dropping the returned capability disables its interrupts, releases its IRQ lines,
     /// and allows it to be acquired again.
     ///
@@ -39,11 +39,18 @@ pub trait PciDeviceExt {
     /// - [`AccessDenied`](ostd::Error::AccessDenied) if the required BAR I/O memory cannot
     ///   be acquired, or the MSI-X capability is already acquired.
     fn acquire_msix_capability(self: &Arc<Self>) -> Result<Option<CapabilityMsixData>>;
+
+    /// Acquires this function's INTx interrupt with delivery masked, if routed.
+    fn acquire_intx(self: &Arc<Self>) -> Result<Option<crate::common_device::PciIntx>>;
 }
 
 impl PciDeviceExt for PciDevice {
     fn acquire_msix_capability(self: &Arc<Self>) -> Result<Option<CapabilityMsixData>> {
         CapabilityMsixData::new(self)
+    }
+
+    fn acquire_intx(self: &Arc<Self>) -> Result<Option<crate::common_device::PciIntx>> {
+        PciCommonDevice::acquire_intx(self)
     }
 }
 

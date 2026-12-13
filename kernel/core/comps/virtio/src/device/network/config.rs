@@ -6,7 +6,10 @@ use aster_util::safe_ptr::SafePtr;
 use bitflags::bitflags;
 use ostd_pod::FromZeros;
 
-use crate::transport::{ConfigManager, VirtioTransport};
+use crate::{
+    device::VirtioDeviceError,
+    transport::{ConfigManager, VirtioTransport},
+};
 
 bitflags! {
     /// Virtio network feature bits.
@@ -96,46 +99,29 @@ impl VirtioNetConfig {
 }
 
 impl ConfigManager<VirtioNetConfig> {
-    pub(super) fn read_config(&self) -> VirtioNetConfig {
-        let mut net_config = VirtioNetConfig::new_zeroed();
-        // Only following fields are defined in legacy interface.
-        for (i, mac_byte) in net_config.mac.iter_mut().enumerate() {
-            *mac_byte = self
-                .read_once::<u8>(offset_of!(VirtioNetConfig, mac) + i)
-                .unwrap();
+    pub(super) fn read_config(
+        &self,
+        features: NetworkFeatures,
+    ) -> Result<VirtioNetConfig, VirtioDeviceError> {
+        let mut config = VirtioNetConfig::new_zeroed();
+        if features.contains(NetworkFeatures::VIRTIO_NET_F_MAC) {
+            for (index, byte) in config.mac.iter_mut().enumerate() {
+                *byte = self.read_once(offset_of!(VirtioNetConfig, mac) + index)?;
+            }
+        } else {
+            let random = ostd::arch::read_random().ok_or(VirtioDeviceError::UnsupportedConfig)?;
+            config.mac.copy_from_slice(&random.to_le_bytes()[..6]);
+            // Use a locally administered unicast address.
+            config.mac[0] = (config.mac[0] & !1) | 2;
         }
-        net_config.status = Status::from_bits_retain(
-            self.read_once::<u16>(offset_of!(VirtioNetConfig, status))
-                .unwrap(),
-        );
-
-        if self.is_modern() {
-            net_config.max_virtqueue_pairs = self
-                .read_once::<u16>(offset_of!(VirtioNetConfig, max_virtqueue_pairs))
-                .unwrap();
-            net_config.mtu = self
-                .read_once::<u16>(offset_of!(VirtioNetConfig, mtu))
-                .unwrap();
-            net_config.speed = self
-                .read_once::<u32>(offset_of!(VirtioNetConfig, speed))
-                .unwrap();
-            net_config.duplex = self
-                .read_once::<u8>(offset_of!(VirtioNetConfig, duplex))
-                .unwrap();
-            net_config.rss_max_key_size = self
-                .read_once::<u8>(offset_of!(VirtioNetConfig, rss_max_key_size))
-                .unwrap();
-            net_config.rss_max_indirection_table_length = self
-                .read_once::<u16>(offset_of!(
-                    VirtioNetConfig,
-                    rss_max_indirection_table_length
-                ))
-                .unwrap();
-            net_config.supported_hash_types = self
-                .read_once::<u32>(offset_of!(VirtioNetConfig, supported_hash_types))
-                .unwrap();
+        config.status = if features.contains(NetworkFeatures::VIRTIO_NET_F_STATUS) {
+            Status::from_bits_retain(self.read_once(offset_of!(VirtioNetConfig, status))?)
+        } else {
+            Status::VIRTIO_NET_S_LINK_UP
+        };
+        if features.contains(NetworkFeatures::VIRTIO_NET_F_MTU) {
+            config.mtu = self.read_once(offset_of!(VirtioNetConfig, mtu))?;
         }
-
-        net_config
+        Ok(config)
     }
 }

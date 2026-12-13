@@ -77,6 +77,14 @@ pub struct IrqChip {
 }
 
 impl IrqChip {
+    /// Returns whether a device-tree phandle names a PLIC managed by this chip.
+    pub fn has_fdt_controller(&self, phandle: u32) -> bool {
+        self.plics
+            .lock()
+            .iter()
+            .any(|plic| plic.phandle() == phandle)
+    }
+
     /// Maps an IRQ pin specified by `interrupt_source_in_fdt` to an IRQ line.
     pub fn map_fdt_pin_to(
         &self,

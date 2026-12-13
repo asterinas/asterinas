@@ -3,93 +3,60 @@
 use aster_pci::{
     capability::vendor::CapabilityVndrData, cfg_space::BarAccess, common_device::BarManager,
 };
-use ostd::{io::IoMem, warn};
+use ostd::{
+    io::IoMem,
+    mm::{HasPaddr, HasSize},
+};
 
-#[expect(clippy::enum_variant_names)]
-#[repr(u8)]
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum VirtioPciCpabilityType {
-    CommonCfg = 1,
-    NotifyCfg = 2,
-    IsrCfg = 3,
-    DeviceCfg = 4,
-    PciCfg = 5,
+pub(super) enum VirtioPciCapability {
+    Common(IoMem),
+    Notify { region: IoMem, multiplier: usize },
+    Isr(IoMem),
+    Device(IoMem),
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct VirtioPciCapabilityData {
-    cfg_type: VirtioPciCpabilityType,
-    offset: u32,
-    length: u32,
-    option: Option<u32>,
-    memory_bar: Option<IoMem>,
-}
-
-impl VirtioPciCapabilityData {
-    pub(super) fn memory_bar(&self) -> Option<&IoMem> {
-        self.memory_bar.as_ref()
-    }
-
-    pub(super) fn offset(&self) -> u32 {
-        self.offset
-    }
-
-    pub(super) fn length(&self) -> u32 {
-        self.length
-    }
-
-    pub(super) fn typ(&self) -> VirtioPciCpabilityType {
-        self.cfg_type.clone()
-    }
-
-    pub(super) fn option_value(&self) -> Option<u32> {
-        self.option
-    }
-
-    pub(super) fn new(bar_manager: &BarManager, vendor_cap: CapabilityVndrData<'_>) -> Self {
-        let cfg_type = vendor_cap.read8(3).unwrap();
-        let cfg_type = match cfg_type {
-            1 => VirtioPciCpabilityType::CommonCfg,
-            2 => VirtioPciCpabilityType::NotifyCfg,
-            3 => VirtioPciCpabilityType::IsrCfg,
-            4 => VirtioPciCpabilityType::DeviceCfg,
-            5 => VirtioPciCpabilityType::PciCfg,
-            _ => panic!("Unsupported virtio capability type: {:?}", cfg_type),
+impl VirtioPciCapability {
+    /// Returns a usable MMIO representation of a virtio capability.
+    pub(super) fn parse(bars: &BarManager, capability: CapabilityVndrData<'_>) -> Option<Self> {
+        let capability_len = u16::from(capability.read8(2).ok()?);
+        let kind = capability.read8(3).ok()?;
+        let required_len = match kind {
+            1 | 3 | 4 => 16,
+            2 => 20,
+            _ => return None,
         };
+        if capability_len < required_len || capability_len > capability.len() {
+            return None;
+        }
 
-        let offset = vendor_cap.read32(8).unwrap();
-        let length = vendor_cap.read32(12).unwrap();
-
-        let capability_length = vendor_cap.read8(2).unwrap();
-        let option = if capability_length > 0x10 {
-            Some(vendor_cap.read32(16).unwrap())
-        } else {
-            None
+        let BarAccess::Memory(bar) = bars.bar(capability.read8(4).ok()?)?.acquire().ok()? else {
+            return None;
         };
-
-        let bar = vendor_cap.read8(4).unwrap();
-        let memory_bar = if let Some(bar) = bar_manager.bar(bar) {
-            match bar.acquire() {
-                Ok(BarAccess::Memory(io_mem)) => Some(io_mem),
-                Ok(BarAccess::Io) => {
-                    warn!("I/O BAR is not supported");
-                    None
+        let offset = capability.read32(8).ok()? as usize;
+        let length = capability.read32(12).ok()? as usize;
+        let end = offset.checked_add(length)?;
+        if length == 0 || end > bar.size() {
+            return None;
+        }
+        let region = bar.slice(offset..end);
+        match kind {
+            1 => Some(Self::Common(region)),
+            2 => {
+                let multiplier = capability.read32(16).ok()? as usize;
+                if length < size_of::<u16>()
+                    || !offset.is_multiple_of(2)
+                    || !region.paddr().is_multiple_of(2)
+                    || (multiplier != 0 && (multiplier < 2 || !multiplier.is_power_of_two()))
+                {
+                    return None;
                 }
-                Err(err) => {
-                    warn!("BAR is not available: {:?}", err);
-                    None
-                }
+                Some(Self::Notify { region, multiplier })
             }
-        } else {
-            None
-        };
-
-        Self {
-            cfg_type,
-            offset,
-            length,
-            option,
-            memory_bar,
+            3 => Some(Self::Isr(region)),
+            4 if offset.is_multiple_of(4) && region.paddr().is_multiple_of(4) => {
+                Some(Self::Device(region))
+            }
+            _ => None,
         }
     }
 }

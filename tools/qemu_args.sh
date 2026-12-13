@@ -20,6 +20,8 @@
 #  - VIRTIOFS_SCRATCH: "off" or "on", whether to attach a scratch virtio-fs device;
 #  - VIRTIOFS_SCRATCH_TAG: mount tag for the scratch virtio-fs device;
 #  - INITRAMFS: "on" or "off"; when "off", attach `rootfs.img` as an extra block device.
+#  - VIRTIO_PCI: "off" or "on" (RISC-V only; "on" attaches virtio devices over PCI);
+#  - VIRTIO_SINGLE_MSIX: "off" or "on" ("on" gives the first Q35 virtio disk one vector);
 #  - CONSOLE: "hvc0" to enable virtio console;
 #  - SMP: number of CPUs;
 #  - MEM: amount of memory, e.g. "8G";
@@ -113,15 +115,34 @@ VIRTIOFS_SOCKET="$VIRTIOFS_WORK_DIR/vfs.sock"
 VIRTIOFS_SCRATCH_SOCKET="$VIRTIOFS_WORK_DIR/scratch/vfs.sock"
 
 if [ "$1" = "riscv" ]; then
-    # NOTE: The initramfs assumes that ext2.img, exfat.img, and ltp_dev.img appear as
-    # `/dev/vda`, `/dev/vdb`, and `/dev/vdc`, respectively. RISC-V virtio-mmio
-    # block devices are discovered in reverse command-line order, so list them
-    # in the reverse of the desired device-node order.
-    # When booting without initramfs, `rootfs.img` is placed before these devices
-    # so that it is discovered after them as `/dev/vdd`.
-    # TODO: Once UUID-based mounting is implemented, this strict ordering will no longer be required.
-    if [ "$INITRAMFS" = "off" ]; then
-        ROOTFS_RISCV_DEVICE_ARGS="-device virtio-blk-device,drive=rootfs"
+    # The boot scripts expect ext2, exfat, the LTP disk, and the optional rootfs
+    # as /dev/vda through /dev/vdd. PCI devices are scanned by slot, and MMIO
+    # devices are discovered in reverse command-line order.
+    if [ "${VIRTIO_PCI:-off}" = "on" ]; then
+        # Slots 1 and 5 share an INTx route on the QEMU virt host bridge.
+        if [ "$INITRAMFS" = "off" ]; then
+            ROOTFS_RISCV_DEVICE_ARGS="-device virtio-blk-pci,addr=0x6,drive=rootfs,serial=vrootfs,disable-legacy=on"
+        fi
+        VIRTIO_DEVICE_ARGS="\
+        -device virtio-blk-pci,addr=0x1,drive=x0,serial=vext2,disable-legacy=on \
+        -device virtio-blk-pci,addr=0x2,drive=x1,serial=vexfat,disable-legacy=on \
+        -device virtio-keyboard-pci,addr=0x3,disable-legacy=on \
+        -device virtio-serial-pci,addr=0x4,disable-legacy=on \
+        -device virtio-blk-pci,addr=0x5,drive=x2,serial=vltpdev,disable-legacy=on \
+        $ROOTFS_RISCV_DEVICE_ARGS \
+        "
+    else
+        if [ "$INITRAMFS" = "off" ]; then
+            ROOTFS_RISCV_DEVICE_ARGS="-device virtio-blk-device,drive=rootfs"
+        fi
+        VIRTIO_DEVICE_ARGS="\
+        $ROOTFS_RISCV_DEVICE_ARGS \
+        -device virtio-blk-device,drive=x2 \
+        -device virtio-blk-device,drive=x1 \
+        -device virtio-blk-device,drive=x0 \
+        -device virtio-keyboard-device \
+        -device virtio-serial-device \
+        "
     fi
 
     QEMU_ARGS="\
@@ -138,12 +159,7 @@ if [ "$1" = "riscv" ]; then
         -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
-        $ROOTFS_RISCV_DEVICE_ARGS \
-        -device virtio-blk-device,drive=x2 \
-        -device virtio-blk-device,drive=x1 \
-        -device virtio-blk-device,drive=x0 \
-        -device virtio-keyboard-device \
-        -device virtio-serial-device \
+        $VIRTIO_DEVICE_ARGS \
         $CONSOLE_ARGS \
     "
     echo $QEMU_ARGS
@@ -288,10 +304,14 @@ if [ "$1" = "microvm" ]; then
         $CONSOLE_ARGS \
     "
 else
+    FIRST_DISK_VECTOR_ARGS=
+    if [ "${VIRTIO_SINGLE_MSIX:-off}" = "on" ]; then
+        FIRST_DISK_VECTOR_ARGS=",vectors=1"
+    fi
     QEMU_ARGS="\
         $COMMON_QEMU_ARGS \
         -machine q35,kernel-irqchip=split \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$FIRST_DISK_VECTOR_ARGS$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
         $ROOTFS_Q35_DEVICE_ARGS \

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use aster_util::safe_ptr::SafePtr;
-use ostd::{Result, io::IoMem};
-
-use super::capability::VirtioPciCapabilityData;
-use crate::transport::pci::capability::VirtioPciCpabilityType;
+use ostd::{
+    Result,
+    io::IoMem,
+    mm::{HasPaddr, HasSize},
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod)]
@@ -29,9 +30,11 @@ pub(super) struct VirtioPciCommonCfg {
 }
 
 impl VirtioPciCommonCfg {
-    pub(super) fn new(cap: &VirtioPciCapabilityData) -> SafePtr<Self, IoMem> {
-        debug_assert!(cap.typ() == VirtioPciCpabilityType::CommonCfg);
-        SafePtr::new(cap.memory_bar().unwrap().clone(), cap.offset() as usize)
+    pub(super) fn new(region: IoMem) -> Option<SafePtr<Self, IoMem>> {
+        if region.size() < size_of::<Self>() || !region.paddr().is_multiple_of(align_of::<Self>()) {
+            return None;
+        }
+        Some(SafePtr::new(region, 0))
     }
 }
 

@@ -11,16 +11,17 @@ use ostd::{
     mm::{VmReader, dma::DmaStream, io::util::HasVmReaderWriter},
     sync::{Rcu, SpinLock},
 };
+use spin::Once;
 
 use super::{DEVICE_NAME, config::VirtioConsoleConfig};
 use crate::{
     device::{VirtioDeviceError, console::config::ConsoleFeatures},
     queue::VirtQueue,
-    transport::{ConfigManager, DeviceTransport},
+    transport::DeviceTransport,
 };
 
 pub struct ConsoleDevice {
-    config_manager: ConfigManager<VirtioConsoleConfig>,
+    config: Result<VirtioConsoleConfig, crate::transport::VirtioTransportError>,
     transport: SpinLock<DeviceTransport>,
     receive_queue: SpinLock<VirtQueue>,
     transmit_queue: SpinLock<VirtQueue>,
@@ -69,7 +70,7 @@ impl AnyConsoleDevice for ConsoleDevice {
 impl Debug for ConsoleDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ConsoleDevice")
-            .field("config", &self.config_manager.read_config())
+            .field("config", &self.config)
             .field("transport", &self.transport)
             .field("receive_queue", &self.receive_queue)
             .field("transmit_queue", &self.transmit_queue)
@@ -85,9 +86,28 @@ impl ConsoleDevice {
         features.bits()
     }
 
-    pub(crate) fn init(mut device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
-        let config_manager = VirtioConsoleConfig::new_manager(device_transport.as_ref());
-        debug!("virtio_console_config = {:?}", config_manager.read_config());
+    pub(crate) fn init(device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
+        // The console registry uses a fixed name for the system virtio console.
+        static CONSOLE: Once<()> = Once::new();
+        let mut initialized = false;
+        CONSOLE.try_call_once(|| {
+            Self::init_device(device_transport)?;
+            initialized = true;
+            Ok::<(), VirtioDeviceError>(())
+        })?;
+        if !initialized {
+            ostd::warn!("an additional virtio console was ignored");
+        }
+        Ok(())
+    }
+
+    fn init_device(mut device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
+        let features = ConsoleFeatures::from_bits_truncate(Self::negotiate_features(
+            device_transport.read_device_features(),
+        ));
+        let config =
+            VirtioConsoleConfig::new_manager(device_transport.as_ref()).read_config(features);
+        debug!("virtio_console_config = {:?}", config);
 
         const RECV0_QUEUE_INDEX: u16 = 0;
         const TRANSMIT0_QUEUE_INDEX: u16 = 1;
@@ -107,7 +127,7 @@ impl ConsoleDevice {
             DmaStream::alloc(1, false).map_err(VirtioDeviceError::ResourceAlloc)?;
 
         let device = Arc::new(Self {
-            config_manager,
+            config,
             transport: SpinLock::new(device_transport),
             receive_queue,
             transmit_queue,
@@ -121,9 +141,12 @@ impl ConsoleDevice {
         // Register IRQ callbacks.
         let mut transport = device.transport.lock();
         let handle_console_input = {
-            // FIXME: This callback captures a strong `Arc`, creating a reference cycle.
-            let device = device.clone();
-            move |_: &TrapFrame| device.handle_recv_irq()
+            let weak_device = Arc::downgrade(&device);
+            move |_: &TrapFrame| {
+                if let Some(device) = weak_device.upgrade() {
+                    device.handle_recv_irq();
+                }
+            }
         };
         transport.register_queue_callback(
             RECV0_QUEUE_INDEX,

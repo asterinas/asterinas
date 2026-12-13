@@ -28,7 +28,7 @@ pub(crate) fn init() -> Option<RangeInclusive<u8>> {
     None
 }
 
-pub(crate) const MSIX_DEFAULT_MSG_ADDR: u32 = 0x2400_0000;
+pub(crate) const MSIX_DEFAULT_MSG_ADDR: Option<u32> = Some(0x2400_0000);
 
 pub(crate) fn construct_remappable_msix_address(_remapping_index: u32) -> u32 {
     unimplemented!()

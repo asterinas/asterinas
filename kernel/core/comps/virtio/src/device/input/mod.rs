@@ -81,9 +81,17 @@ struct VirtioInputConfig {
 }
 
 impl VirtioInputConfig {
-    pub(self) fn new(transport: &dyn VirtioTransport) -> SafePtr<Self, IoMem> {
-        let memory = transport.device_config_mem().unwrap();
-        SafePtr::new(memory, 0)
+    pub(self) fn new(
+        transport: &dyn VirtioTransport,
+    ) -> Result<SafePtr<Self, IoMem>, super::VirtioDeviceError> {
+        use ostd::mm::HasSize;
+        let memory = transport
+            .device_config_mem()
+            .ok_or(super::VirtioDeviceError::UnsupportedConfig)?;
+        if memory.size() < size_of::<Self>() {
+            return Err(super::VirtioDeviceError::UnsupportedConfig);
+        }
+        Ok(SafePtr::new(memory, 0))
     }
 }
 

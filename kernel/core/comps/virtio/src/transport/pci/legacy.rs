@@ -3,10 +3,8 @@
 use alloc::{boxed::Box, sync::Arc};
 use core::fmt::Debug;
 
-use aster_pci::{
-    bus::{PciDevice, PciDeviceExt},
-    cfg_space::BarAccess,
-};
+use aster_device::common::Error;
+use aster_pci::{bus::PciDevice, cfg_space::BarAccess};
 use aster_util::safe_ptr::SafePtr;
 use ostd::{
     info,
@@ -16,12 +14,12 @@ use ostd::{
     warn,
 };
 
+use super::{VirtioPciInterrupt, intx::IsrRegister};
 use crate::{
     DeviceStatus, VirtioDeviceType,
     queue::UsedElem,
     transport::{
-        AvailRing, ConfigManager, Descriptor, UsedRing, VirtioTransport, VirtioTransportError,
-        pci::msix::VirtioMsixManager,
+        AvailRing, Descriptor, QueueNotifier, UsedRing, VirtioTransport, VirtioTransportError,
     },
 };
 
@@ -54,7 +52,6 @@ const QUEUE_SIZE_OFFSET: usize = 0x0c;
 const QUEUE_SELECT_OFFSET: usize = 0x0e;
 const QUEUE_NOTIFY_OFFSET: usize = 0x10;
 const DEVICE_STATUS_OFFSET: usize = 0x12;
-#[expect(dead_code)]
 const ISR_STATUS_OFFSET: usize = 0x13;
 // If MSI-X is enabled for the device, there are two additional fields.
 const CONFIG_MSIX_VECTOR_OFFSET: usize = 0x14;
@@ -68,13 +65,13 @@ pub(crate) struct VirtioPciLegacyTransport {
     common_device: Arc<PciDevice>,
     config_bar: BarAccess,
     num_queues: u16,
-    msix_manager: VirtioMsixManager,
+    interrupt: VirtioPciInterrupt,
 }
 
 impl VirtioPciLegacyTransport {
     pub(crate) const QUEUE_ALIGN_SIZE: usize = 4096;
 
-    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, aster_device::common::Error> {
+    pub(super) fn new(common_device: Arc<PciDevice>) -> Result<Self, Error> {
         let device_type = match common_device.device_id().device_id {
             0x1000 => VirtioDeviceType::Network,
             0x1001 => VirtioDeviceType::Block,
@@ -88,7 +85,7 @@ impl VirtioPciLegacyTransport {
                     "Unrecognized virtio-pci device ID: {:x?}",
                     common_device.device_id().device_id
                 );
-                return Err(aster_device::common::Error::ProbeFailed);
+                return Err(Error::ProbeFailed);
             }
         };
         info!("Found device: {:?}", device_type);
@@ -96,34 +93,35 @@ impl VirtioPciLegacyTransport {
         let config_bar = common_device
             .bar_manager()
             .bar(0)
-            .unwrap()
+            .ok_or(Error::ResourceUnavailable)?
             .acquire()
-            .unwrap();
+            .map_err(|_| Error::ResourceUnavailable)?;
+        // PCI's BAR access API only supports MMIO at present.
+        let isr = IsrRegister::new(config_bar.clone(), ISR_STATUS_OFFSET)
+            .ok_or(Error::ResourceUnavailable)?;
 
         let mut num_queues = 0u16;
         while num_queues < u16::MAX {
             config_bar
                 .write_once(QUEUE_SELECT_OFFSET, num_queues)
-                .unwrap();
-            let queue_size = config_bar.read_once::<u16>(QUEUE_SIZE_OFFSET).unwrap();
+                .map_err(|_| Error::ResourceUnavailable)?;
+            let queue_size = config_bar
+                .read_once::<u16>(QUEUE_SIZE_OFFSET)
+                .map_err(|_| Error::ResourceUnavailable)?;
             if queue_size == 0 {
                 break;
             }
             num_queues += 1;
         }
 
-        // TODO: Support interrupt without MSI-X.
-        let Ok(Some(msix)) = common_device.acquire_msix_capability() else {
-            return Err(aster_device::common::Error::ResourceUnavailable);
-        };
-        let msix_manager = VirtioMsixManager::new(msix);
+        let interrupt = VirtioPciInterrupt::new(&common_device, Some(isr))?;
 
         Ok(Self {
             device_type,
             common_device,
             config_bar,
             num_queues,
-            msix_manager,
+            interrupt,
         })
     }
 
@@ -184,10 +182,11 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         Ok(())
     }
 
-    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
-        let bar_space = Some((self.config_bar.clone(), QUEUE_NOTIFY_OFFSET));
-
-        ConfigManager::new(None, bar_space)
+    fn queue_notifier(&self, _index: u16) -> Result<QueueNotifier, VirtioTransportError> {
+        Ok(QueueNotifier::LegacyPci(
+            self.config_bar.clone(),
+            QUEUE_NOTIFY_OFFSET,
+        ))
     }
 
     fn num_queues(&self) -> u16 {
@@ -200,7 +199,8 @@ impl VirtioTransport for VirtioPciLegacyTransport {
 
     fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
         let bar = self.config_bar.clone();
-        let base = if self.msix_manager.is_enabled() {
+        let base = if matches!(&self.interrupt, VirtioPciInterrupt::Msix(manager) if manager.is_enabled())
+        {
             DEVICE_CONFIG_OFFSET_WITH_MSIX
         } else {
             DEVICE_CONFIG_OFFSET
@@ -256,6 +256,10 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         Ok(self.config_bar.read_once(QUEUE_SIZE_OFFSET).unwrap())
     }
 
+    fn install_interrupt_callbacks(&mut self) {
+        self.interrupt.install_callbacks();
+    }
+
     fn register_queue_callback(
         &mut self,
         index: u16,
@@ -265,47 +269,34 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         if index >= self.num_queues() {
             return Err(VirtioTransportError::InvalidArgs);
         }
-        let (vector, irq) = if single_interrupt {
-            if let Some(unused_irq) = self.msix_manager.pop_unused_irq() {
-                unused_irq
-            } else {
-                warn!(
-                    "{:?}: `single_interrupt` ignored: no more IRQ lines available",
-                    self.device_type
-                );
-                self.msix_manager.shared_irq_line()
-            }
-        } else {
-            self.msix_manager.shared_irq_line()
-        };
-        irq.on_active(func);
-
-        self.config_bar
-            .write_once(QUEUE_SELECT_OFFSET, index)
-            .unwrap();
-        debug_assert_eq!(
-            self.config_bar
-                .read_once::<u16>(QUEUE_SELECT_OFFSET)
-                .unwrap(),
-            index
-        );
-        self.config_bar
-            .write_once(QUEUE_MSIX_VECTOR_OFFSET, vector)
-            .unwrap();
-        Ok(())
+        self.interrupt
+            .register_queue_callback(func, single_interrupt, |vector| {
+                self.config_bar
+                    .write_once(QUEUE_SELECT_OFFSET, index)
+                    .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+                self.config_bar
+                    .write_once(QUEUE_MSIX_VECTOR_OFFSET, vector)
+                    .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+                if self.config_bar.read_once::<u16>(QUEUE_MSIX_VECTOR_OFFSET) != Ok(vector) {
+                    return Err(VirtioTransportError::DeviceStatusError);
+                }
+                Ok(())
+            })
     }
 
     fn register_cfg_callback(
         &mut self,
         func: Box<IrqCallbackFunction>,
     ) -> Result<(), VirtioTransportError> {
-        let (vector, irq) = self.msix_manager.config_msix_irq();
-        irq.on_active(func);
-
-        self.config_bar
-            .write_once(CONFIG_MSIX_VECTOR_OFFSET, vector)
-            .unwrap();
-        Ok(())
+        self.interrupt.register_cfg_callback(func, |vector| {
+            self.config_bar
+                .write_once(CONFIG_MSIX_VECTOR_OFFSET, vector)
+                .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+            if self.config_bar.read_once::<u16>(CONFIG_MSIX_VECTOR_OFFSET) != Ok(vector) {
+                return Err(VirtioTransportError::DeviceStatusError);
+            }
+            Ok(())
+        })
     }
 
     fn is_legacy_version(&self) -> bool {

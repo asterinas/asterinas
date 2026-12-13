@@ -8,7 +8,6 @@ use aster_block::SECTOR_SIZE;
 use aster_util::safe_ptr::SafePtr;
 use bitflags::bitflags;
 use int_to_c_enum::TryFromInt;
-use ostd_pod::FromZeros;
 
 use crate::transport::{ConfigManager, VirtioTransport};
 
@@ -141,62 +140,13 @@ impl VirtioBlockConfig {
 }
 
 impl ConfigManager<VirtioBlockConfig> {
-    pub(self) fn read_config(&self) -> VirtioBlockConfig {
-        let mut blk_config = VirtioBlockConfig::new_zeroed();
-        // Only following fields are defined in legacy interface.
-        let cap_low = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity))
-            .unwrap() as u64;
-        let cap_high = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity) + 4)
-            .unwrap() as u64;
-        blk_config.capacity = (cap_high << 32) | cap_low;
-        blk_config.size_max = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, size_max))
-            .unwrap();
-        blk_config.seg_max = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, seg_max))
-            .unwrap();
-        blk_config.geometry.cylinders = self
-            .read_once::<u16>(
-                offset_of!(VirtioBlockConfig, geometry)
-                    + offset_of!(VirtioBlockGeometry, cylinders),
-            )
-            .unwrap();
-        blk_config.geometry.heads = self
-            .read_once::<u8>(
-                offset_of!(VirtioBlockConfig, geometry) + offset_of!(VirtioBlockGeometry, heads),
-            )
-            .unwrap();
-        blk_config.geometry.sectors = self
-            .read_once::<u8>(
-                offset_of!(VirtioBlockConfig, geometry) + offset_of!(VirtioBlockGeometry, sectors),
-            )
-            .unwrap();
-        blk_config.blk_size = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, blk_size))
-            .unwrap();
-
-        if self.is_modern() {
-            // TODO: read more field if modern interface exists.
-        }
-
-        blk_config
+    pub(self) fn block_size(&self) -> Result<usize, crate::transport::VirtioTransportError> {
+        Ok(self.read_once::<u32>(offset_of!(VirtioBlockConfig, blk_size))? as usize)
     }
 
-    pub(self) fn block_size(&self) -> usize {
-        self.read_once::<u32>(offset_of!(VirtioBlockConfig, blk_size))
-            .unwrap() as usize
-    }
-
-    pub(self) fn capacity_sectors(&self) -> usize {
-        let cap_low = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity))
-            .unwrap() as usize;
-        let cap_high = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity) + 4)
-            .unwrap() as usize;
-
-        (cap_high << 32) | cap_low
+    pub(self) fn capacity_sectors(&self) -> Result<usize, crate::transport::VirtioTransportError> {
+        let cap_low = self.read_once::<u32>(offset_of!(VirtioBlockConfig, capacity))? as usize;
+        let cap_high = self.read_once::<u32>(offset_of!(VirtioBlockConfig, capacity) + 4)? as usize;
+        Ok((cap_high << 32) | cap_low)
     }
 }

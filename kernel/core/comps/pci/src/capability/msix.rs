@@ -8,12 +8,17 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use ostd::{Error, Result, io::IoMem, irq::IrqLine, mm::VmIoOnce};
+use ostd::{
+    Error, Result,
+    io::IoMem,
+    irq::IrqLine,
+    mm::{HasSize, VmIoOnce},
+};
 
 use crate::{
     arch::{MSIX_DEFAULT_MSG_ADDR, construct_remappable_msix_address},
     bus::PciDevice,
-    cfg_space::{BarAccess, Command, PciCommonCfgOffset},
+    cfg_space::{BarAccess, Command},
     common_device::PciCommonDevice,
 };
 
@@ -42,6 +47,17 @@ impl RawCapabilityMsix {
             is_acquired: AtomicBool::new(false),
         }
     }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(crate) fn disable_for_intx(&self, device: &PciCommonDevice) -> Result<()> {
+        if self.is_acquired.load(Ordering::Acquire) {
+            return Err(Error::AccessDenied);
+        }
+        let loc = device.location();
+        let offset = self.cap_ptr + offset_of!(Cap, msg_ctrl) as u16;
+        loc.write16(offset, loc.read16(offset) & !MsgCtrl::ENABLE);
+        Ok(())
+    }
 }
 
 /// MSI-X capability.
@@ -66,10 +82,14 @@ pub struct CapabilityMsixData {
 
 impl CapabilityMsixData {
     pub(crate) fn new(device: &Arc<PciDevice>) -> Result<Option<Self>> {
+        // The platform supplies the physical destination written into each MSI-X
+        // message address register so devices can signal the interrupt controller.
+        let Some(message_address) = MSIX_DEFAULT_MSG_ADDR else {
+            return Ok(None);
+        };
         let Some(raw_cap) = device.raw_msix_capability() else {
             return Ok(None);
         };
-        let loc = device.location();
         let bar_manager = device.bar_manager();
 
         let pba_bar = match bar_manager
@@ -93,6 +113,13 @@ impl CapabilityMsixData {
         let table_offset = raw_cap.table_info.offset();
 
         let table_size = raw_cap.msg_ctrl.table_size();
+        let table_bytes = usize::from(table_size) * size_of::<Entry>();
+        let pba_bytes = usize::from(table_size).div_ceil(64) * size_of::<u64>();
+        if table_bytes > table_bar.size().saturating_sub(table_offset)
+            || pba_bytes > pba_bar.size().saturating_sub(pba_offset)
+        {
+            return Err(Error::InvalidArgs);
+        }
 
         if raw_cap
             .is_acquired
@@ -115,7 +142,6 @@ impl CapabilityMsixData {
         };
 
         // Set the message address and disable all MSI-X vectors.
-        let message_address = MSIX_DEFAULT_MSG_ADDR;
         let message_upper_address = 0u32;
         for i in 0..table_size {
             let entry_offset = msix.entry_offset(i);
@@ -137,13 +163,10 @@ impl CapabilityMsixData {
             .read_once::<u32>(table_offset + offset_of!(Entry, ctrl))
             .unwrap();
 
-        msix.set_enabled(true);
-        // Disable INTx. Enable bus master.
-        loc.write16(
-            PciCommonCfgOffset::Command as u16,
-            loc.read16(PciCommonCfgOffset::Command as u16)
-                | (Command::INTERRUPT_DISABLE | Command::BUS_MASTER).bits(),
+        device.write_command(
+            device.read_command() | Command::INTERRUPT_DISABLE | Command::BUS_MASTER,
         );
+        msix.set_enabled(true);
 
         Ok(Some(msix))
     }
