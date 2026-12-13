@@ -1,5 +1,4 @@
 StatTimesTest.FileCreation
 StatTimesTest.FileRename
 StatTimesTest.FileRenameOpenFD
-StatTimesTest.FileTruncate
 StatTimesTest.DirRemoveFile

@@ -50,6 +50,31 @@ FN_TEST(write_updates_only_mtime_ctime)
 }
 END_TEST()
 
+FN_TEST(truncate_updates_mtime_ctime)
+{
+	struct stat old, new;
+	int fd;
+
+	TEST_SUCC(stat(TEST_FILE, &old));
+	sleep(1);
+	TEST_SUCC(truncate(TEST_FILE, old.st_size));
+	TEST_RES(stat(TEST_FILE, &new), only_mtime_ctime_changed(&old, &new));
+
+	old = new;
+	sleep(1);
+	fd = TEST_SUCC(open(TEST_FILE, O_WRONLY));
+	TEST_SUCC(ftruncate(fd, old.st_size - 1));
+	TEST_RES(fstat(fd, &new), only_mtime_ctime_changed(&old, &new));
+	TEST_SUCC(close(fd));
+
+	old = new;
+	sleep(1);
+	fd = TEST_SUCC(open(TEST_FILE, O_WRONLY | O_TRUNC));
+	TEST_RES(fstat(fd, &new), only_mtime_ctime_changed(&old, &new));
+	TEST_SUCC(close(fd));
+}
+END_TEST()
+
 FN_SETUP(cleanup)
 {
 	CHECK(unlink(TEST_FILE));

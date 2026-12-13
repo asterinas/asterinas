@@ -1512,6 +1512,7 @@ impl Inode for ExfatInode {
             inner.page_cache.resize(new_size, file_size)?;
         }
         inner.resize(new_size, &fs_guard)?;
+        inner.update_mtime_and_ctime()?;
 
         // Sync this inode since size has changed.
         if inner.is_sync() {
