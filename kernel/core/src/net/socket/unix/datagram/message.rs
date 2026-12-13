@@ -66,10 +66,10 @@ impl MessageQueue {
         }
 
         let len = reader.sum_lens();
-        if len > UNIX_DATAGRAM_DEFAULT_BUF_SIZE {
+        if len > UNIX_DATAGRAM_DEFAULT_MEM_LIMIT {
             return Err(errno!(EMSGSIZE, "the message is too large"));
         }
-        if UNIX_DATAGRAM_DEFAULT_BUF_SIZE - inner.total_length < len {
+        if UNIX_DATAGRAM_DEFAULT_MEM_LIMIT - inner.total_length < len {
             return Err(errno!(
                 EAGAIN,
                 "the receive buffer does not have enough space"
@@ -303,4 +303,4 @@ impl QueueTable {
     }
 }
 
-pub(in crate::net) const UNIX_DATAGRAM_DEFAULT_BUF_SIZE: usize = 65536;
+pub(in crate::net) const UNIX_DATAGRAM_DEFAULT_MEM_LIMIT: usize = 65536;

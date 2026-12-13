@@ -83,7 +83,7 @@ impl<Message: QueueableMessage> MessageQueue<Message> {
     pub(self) fn enqueue(&mut self, message: Message) -> bool {
         let length = message.total_len();
 
-        if NETLINK_DEFAULT_BUF_SIZE - self.total_length < length {
+        if NETLINK_DEFAULT_MEM_LIMIT - self.total_length < length {
             return false;
         }
 
@@ -124,4 +124,4 @@ impl<Message: QueueableMessage> MessageReceiver<Message> {
     }
 }
 
-pub(in crate::net::socket) const NETLINK_DEFAULT_BUF_SIZE: usize = 65536;
+pub(in crate::net::socket) const NETLINK_DEFAULT_MEM_LIMIT: usize = 65536;

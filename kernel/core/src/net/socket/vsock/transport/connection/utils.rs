@@ -9,7 +9,7 @@ use aster_virtio::device::socket::{
 
 use crate::{
     net::socket::vsock::transport::{
-        DEFAULT_RX_BUF_SIZE,
+        DEFAULT_RX_MEM_LIMIT,
         connection::{ConnectionInner, ConnectionState, TimerState},
     },
     prelude::*,
@@ -41,7 +41,7 @@ impl ConnectionState {
             0,
             op,
             flags,
-            DEFAULT_RX_BUF_SIZE as u32,
+            DEFAULT_RX_MEM_LIMIT as u32,
             self.credit.local_fwd_cnt,
         );
 
@@ -68,7 +68,7 @@ impl ConnectionState {
             packet_builder.payload_len() as u32,
             VirtioVsockOp::Rw,
             0,
-            DEFAULT_RX_BUF_SIZE as u32,
+            DEFAULT_RX_MEM_LIMIT as u32,
             self.credit.local_fwd_cnt,
         );
         self.credit.last_reported_fwd_cnt = self.credit.local_fwd_cnt;

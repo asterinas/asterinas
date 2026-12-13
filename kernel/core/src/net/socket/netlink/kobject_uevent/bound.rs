@@ -5,7 +5,7 @@ use crate::{
     events::IoEvents,
     net::socket::{
         netlink::{
-            GroupIdSet, NETLINK_DEFAULT_BUF_SIZE, NetlinkSocketAddr, common::BoundNetlink,
+            GroupIdSet, NETLINK_DEFAULT_MEM_LIMIT, NetlinkSocketAddr, common::BoundNetlink,
             options::NetlinkOptionSet,
         },
         util::{RecvFlags, RecvOutput, SendFlags, datagram_common},
@@ -66,7 +66,7 @@ impl datagram_common::SendRecv for BoundNetlinkUevent {
         let dst_port = remote.port();
 
         let length = reader.sum_lens();
-        if length > NETLINK_DEFAULT_BUF_SIZE {
+        if length > NETLINK_DEFAULT_MEM_LIMIT {
             return Err(errno!(EMSGSIZE, "the message is too large"));
         }
 

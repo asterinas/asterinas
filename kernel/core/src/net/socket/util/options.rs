@@ -13,14 +13,14 @@ use aster_bigtcp::socket::{
 use super::{LingerOption, SocketTimeout};
 use crate::{
     net::socket::{
-        netlink::NETLINK_DEFAULT_BUF_SIZE,
+        netlink::NETLINK_DEFAULT_MEM_LIMIT,
         options::{
             AcceptConn, Broadcast, KeepAlive, Linger, PassCred, PeerCred, PeerGroups, Priority,
             RecvBuf, RecvBufForce, RecvTimeout, ReuseAddr, ReusePort, SendBuf, SendBufForce,
             SendTimeout, SocketOption, SocketProtocol, SocketType,
             macros::{sock_option_mut, sock_option_ref},
         },
-        unix::{CUserCred, UNIX_DATAGRAM_DEFAULT_BUF_SIZE, UNIX_STREAM_DEFAULT_BUF_SIZE},
+        unix::{CUserCred, UNIX_DATAGRAM_DEFAULT_MEM_LIMIT, UNIX_STREAM_DEFAULT_BUF_SIZE},
     },
     prelude::*,
     process::{UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
@@ -90,8 +90,8 @@ impl SocketOptionSet {
     /// Returns the default socket level options for unix datagram socket.
     pub(in crate::net) fn new_unix_datagram() -> Self {
         Self {
-            send_buf: UNIX_DATAGRAM_DEFAULT_BUF_SIZE as u32,
-            recv_buf: UNIX_DATAGRAM_DEFAULT_BUF_SIZE as u32,
+            send_buf: UNIX_DATAGRAM_DEFAULT_MEM_LIMIT as u32,
+            recv_buf: UNIX_DATAGRAM_DEFAULT_MEM_LIMIT as u32,
             ..Default::default()
         }
     }
@@ -99,8 +99,8 @@ impl SocketOptionSet {
     /// Returns the default socket level options for netlink socket.
     pub(in crate::net) fn new_netlink() -> Self {
         Self {
-            send_buf: NETLINK_DEFAULT_BUF_SIZE as u32,
-            recv_buf: NETLINK_DEFAULT_BUF_SIZE as u32,
+            send_buf: NETLINK_DEFAULT_MEM_LIMIT as u32,
+            recv_buf: NETLINK_DEFAULT_MEM_LIMIT as u32,
             ..Default::default()
         }
     }
