@@ -154,6 +154,12 @@ SECTIONS
 
     . = ALIGN(4096);
 
+    .log_sites            : AT(ADDR(.log_sites) - KERNEL_VMA) {
+        __log_sites_start = .;
+        KEEP(*(SORT(.log_sites)))
+        __log_sites_end = .;
+    } : data
+
     .data                   : AT(ADDR(.data) - KERNEL_VMA) {
         *(.data .data.*)
     } : data

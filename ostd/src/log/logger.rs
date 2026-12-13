@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Logger backend trait and global state.
+//!
+//! # Global filtering and Dynamic Debug
+//!
+//! [`STATIC_MAX_LEVEL`] sets the compile-time ceiling.
+//! If it excludes Debug, `debug!` emits no site that can be enabled later.
+//! At boot, the kernel clamps the requested level to this ceiling
+//! and sets only the print flag on each site if the result admits Debug.
+//! Otherwise all site flags start clear.
+//!
+//! At runtime, [`max_level`] filters ordinary log calls,
+//! including explicit `log!(Level::Debug, ...)` calls and the `log` crate bridge.
+//! The `log_enabled!` macro also checks the global filters.
+//! A retained `debug!` call instead checks its own print flag.
+//! For example, a site enabled with `+p` can print at Info,
+//! and a site disabled with `-p` stays silent at Debug.
+//! Guarding `debug!` with `log_enabled!(Level::Debug)` would suppress
+//! the first case.
+//!
+//! [`set_max_level`] preserves all site flags between non-Off levels.
+//! Switching to Off clears every print flag but preserves formatting flags.
+//! While Off, attempts to enable matching sites return [`LoggingOff`].
+//! Leaving Off keeps sites silent until explicitly enabled again.
 
 use core::{
     fmt,
@@ -9,7 +31,12 @@ use core::{
 
 use spin::Once;
 
-use super::{Level, LevelFilter, bridge::sync_log_crate_max_level};
+use super::{
+    Level, LevelFilter,
+    bridge::sync_log_crate_max_level,
+    site::{self, DebugFlags, FlagUpdate, LogSite},
+};
+use crate::sync::Mutex;
 
 static LOGGER: Once<&'static dyn Log> = Once::new();
 
@@ -72,9 +99,8 @@ pub fn __write_log_record(record: &Record) {
 pub trait Log: Sync + Send {
     /// Logs a record.
     ///
-    /// The caller (the `log!` macro) has already verified that the record's
-    /// level passes both the compile-time and runtime level filters. The
-    /// backend does not need to re-check the level.
+    /// The caller has already checked either the global filters or the
+    /// Dynamic Debug site. The backend must not filter the record again.
     fn log(&self, record: &Record);
 }
 
@@ -164,26 +190,86 @@ static DYNAMIC_MAX_LEVEL: AtomicU8 = {
     AtomicU8::new(LevelFilter::Off as u8)
 };
 
-/// Sets the runtime maximum log level.
-///
-/// If the given `filter` argument is greater than [`STATIC_MAX_LEVEL`],
-/// then the runtime maximum log level is set to `STATIC_MAX_LEVEL`.
-///
-/// This function also updates the `log` crate's max level
-/// so that third-party crates using `log::info!()` etc. are filtered consistently.
-///
-/// # Requirements
-///
-/// This function is intended to be called sequentially:
-/// concurrent calls to this function may cause the maximum levels
-/// kept by OSTD and `log` to diverge.
-pub fn set_max_level(mut filter: LevelFilter) {
-    if filter > STATIC_MAX_LEVEL {
-        filter = STATIC_MAX_LEVEL;
-    }
+// Serializes global level changes and control-file updates. Log readers do not take it.
+static LOG_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
+/// Sets the runtime maximum log level, clamped to [`STATIC_MAX_LEVEL`].
+///
+/// Retains Debug site selections except when switching logging off.
+/// Call from task context with local interrupts enabled.
+pub fn set_max_level(filter: LevelFilter) {
+    let _guard = LOG_CONFIG_LOCK.lock();
+    let filter = filter.min(STATIC_MAX_LEVEL);
+    if filter == LevelFilter::Off {
+        update_sites(Selection::All, FlagUpdate::Remove(DebugFlags::PRINT));
+    }
+    store_max_level(filter);
+}
+
+pub(super) fn store_max_level(filter: LevelFilter) {
     DYNAMIC_MAX_LEVEL.store(filter as u8, Ordering::Relaxed);
     sync_log_crate_max_level(filter);
+}
+
+/// Enabling a Debug site while logging is off is forbidden.
+#[derive(Debug)]
+pub struct LoggingOff;
+
+/// Sets every registered Debug site without changing the global log level.
+/// Call in task context with interrupts enabled.
+pub fn update_all_flags(update: FlagUpdate) -> Result<(), LoggingOff> {
+    apply_update(Selection::All, update)
+}
+
+/// Updates the flags of the selected sites.
+/// Readers may observe a partially updated set.
+/// Call in task context
+/// with interrupts enabled.
+pub fn update_flags(selected: &[&'static LogSite], update: FlagUpdate) -> Result<(), LoggingOff> {
+    apply_update(Selection::Selected(selected), update)
+}
+
+enum Selection<'a> {
+    All,
+    Selected(&'a [&'static LogSite]),
+}
+
+fn apply_update(selection: Selection, update: FlagUpdate) -> Result<(), LoggingOff> {
+    let _guard = LOG_CONFIG_LOCK.lock();
+    let is_empty = match selection {
+        Selection::All => site::sites().len() == 0,
+        Selection::Selected(sites) => sites.is_empty(),
+    };
+    // A well-formed query with zero matches succeeds even when logging is off.
+    if is_empty {
+        return Ok(());
+    }
+    if max_level() == LevelFilter::Off
+        && update
+            .apply(DebugFlags::empty())
+            .contains(DebugFlags::PRINT)
+    {
+        return Err(LoggingOff);
+    }
+
+    update_sites(selection, update);
+    Ok(())
+}
+
+// Called under LOG_CONFIG_LOCK, including when set_max_level turns logging off.
+fn update_sites(selection: Selection, update: FlagUpdate) {
+    match selection {
+        Selection::All => {
+            for site in site::sites() {
+                site.set_flags(update.apply(site.flags()));
+            }
+        }
+        Selection::Selected(sites) => {
+            for site in sites {
+                site.set_flags(update.apply(site.flags()));
+            }
+        }
+    }
 }
 
 /// Returns the current runtime maximum log level.

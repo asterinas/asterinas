@@ -10,7 +10,10 @@
 //! Every crate that uses the logging macros
 //! must define a `__log_prefix` macro at its crate root (`lib.rs`),
 //! before any `mod` declarations.
-//! This prefix is prepended to every log message from the crate.
+//! The generic logging path prepends this prefix to each message.
+//! The `debug!` macro uses the site's Dynamic Debug flags instead.
+//! Only `p` is set when booting with Debug enabled.
+//! Add `m` for the Rust module path or `sl` for the source file and line.
 //!
 //! ```rust,ignore
 //! // Set this crate's log prefix for `ostd::log`.
@@ -108,16 +111,21 @@
 //! Before a backend is registered, messages are printed through the early-boot console.
 
 mod bridge;
+mod debug;
 mod level;
 mod logger;
 mod macros;
+mod site;
 
 use self::bridge::LogCrateBridge;
 pub use self::{
+    debug::{__write_debug, register_thread_id_provider},
     level::{Level, LevelFilter},
     logger::{
-        __write_log_record, Log, Record, STATIC_MAX_LEVEL, inject_logger, max_level, set_max_level,
+        __write_log_record, Log, LoggingOff, Record, STATIC_MAX_LEVEL, inject_logger, max_level,
+        set_max_level, update_all_flags, update_flags,
     },
+    site::{DebugFlags, FlagUpdate, LogSite, sites},
 };
 use crate::boot::EarlyCmdline;
 
@@ -126,7 +134,16 @@ use crate::boot::EarlyCmdline;
 /// Sets the runtime max level from [`EarlyCmdline::log_level`] and
 /// registers the `log` crate bridge.
 pub(crate) fn init(early_cmdline: &EarlyCmdline) {
-    set_max_level(early_cmdline.log_level);
+    let level = early_cmdline.log_level.min(STATIC_MAX_LEVEL);
+    let enabled = level.is_enabled(Level::Debug);
+    for site in sites() {
+        site.set_flags(if enabled {
+            DebugFlags::PRINT
+        } else {
+            DebugFlags::empty()
+        });
+    }
+    logger::store_max_level(level);
     static BRIDGE: LogCrateBridge = LogCrateBridge;
     let _ = ::log::set_logger(&BRIDGE);
 }

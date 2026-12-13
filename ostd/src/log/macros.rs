@@ -63,15 +63,41 @@ macro_rules! info {
     ($($arg:tt)+) => { $crate::log!($crate::log::Level::Info, $($arg)+) };
 }
 
-/// Logs a message at the [`Debug`] level.
+/// Logs a message at the [`Debug`] level through a Dynamic Debug site.
+///
+/// The boot level initializes the site. Subsequent non-Off global level
+/// changes preserve its selection. Disabled sites skip argument evaluation.
 ///
 /// [`Debug`]: crate::log::Level::Debug
 #[macro_export]
 macro_rules! debug {
-    ($($arg:tt)+) => { $crate::log!($crate::log::Level::Debug, $($arg)+) };
+    ($($arg:tt)+) => {{
+        // The compile-time ceiling determines whether this site exists.
+        // When Debug is excluded, the array has length zero, so even
+        // #[used] adds no descriptor to .log_sites and first() returns None.
+        const __DEBUG: bool = $crate::log::STATIC_MAX_LEVEL.is_enabled($crate::log::Level::Debug);
+        const __MODULE: &str = ::core::module_path!();
+        #[unsafe(link_section = ".log_sites")]
+        #[used]
+        static __SITE: [$crate::log::LogSite; __DEBUG as usize] =
+            [const { $crate::log::LogSite::new(__MODULE, ::core::file!(), ::core::line!()) }; __DEBUG as usize];
+
+        if let Some(site) = __SITE.first() {
+            let flags = site.flags();
+            if flags.contains($crate::log::DebugFlags::PRINT) {
+                // The `f` flag infers the enclosing function from the suffix
+                // `...::function::__debug_marker` without calling the marker.
+                // This is best-effort because Rust does not guarantee the format.
+                fn __debug_marker() {}
+                $crate::log::__write_debug(site, flags, ::core::any::type_name_of_val(&__debug_marker), format_args!($($arg)+));
+            }
+        }
+    }};
 }
 
-/// Returns `true` if a message at the given level would be logged.
+/// Returns whether the global filters admit a level for [`log!`](crate::log!).
+///
+/// This does not query individual [`debug!`](crate::debug) sites.
 ///
 /// Checks both the compile-time [`STATIC_MAX_LEVEL`] and the runtime
 /// [`max_level`] filters.
@@ -90,7 +116,8 @@ macro_rules! log_enabled {
 /// Logs a message at the given level.
 ///
 /// This is the core logging macro.
-/// All level-specific macros delegate to it.
+/// Uses the compile-time and global log filters, including for `Level::Debug`.
+/// Use [`debug!`](crate::debug!) to register a Dynamic Debug site.
 ///
 /// The macro references a bare `__log_prefix!()` which resolves at
 /// the call site via Rust's textual macro scoping.

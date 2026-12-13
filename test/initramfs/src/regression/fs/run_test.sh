@@ -155,6 +155,7 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./overlayfs/xino_dino_identity
 
 ./procfs/dentry_cache
+./procfs/dynamic_debug
 ./procfs/fd
 ./procfs/getdents
 ./procfs/mounts

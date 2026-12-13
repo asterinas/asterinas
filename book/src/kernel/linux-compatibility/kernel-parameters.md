@@ -185,6 +185,10 @@ Set either a numeric value (`0` to `8`) or a lowercase level name.
 Each value acts as a cutoff: messages at that severity and all more urgent levels are printed.
 For example, `loglevel=4` shows emergencies through errors, but not warnings or routine info.
 
+For `ostd::debug!`, the cutoff sets the initial state of each site.
+At any nonzero level, `/proc/dynamic_debug/control` can enable or disable individual sites.
+Level zero disables all sites and prevents enabling them.
+
 This uses the same `0`–`8` scale as the Linux kernel `loglevel` parameter,
 with string aliases for convenience.
 
