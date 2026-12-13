@@ -4,12 +4,14 @@
 
 #include <fcntl.h>
 #include <stdbool.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "../../common/test.h"
 
 #define BASE_DIR "/exfat/namei"
+#define FILE_A BASE_DIR "/a"
 #define FILE_B BASE_DIR "/b"
 #define SUB_DIR BASE_DIR "/dir"
 
@@ -34,7 +36,11 @@ static bool only_mtime_ctime_changed(const struct stat *old,
 
 FN_SETUP(init)
 {
+	int fd;
+
 	CHECK(mkdir(BASE_DIR, 0755));
+	fd = CHECK(creat(FILE_A, 0644));
+	CHECK(close(fd));
 }
 END_SETUP()
 
@@ -64,8 +70,22 @@ FN_TEST(namespace_changes_update_only_parent_mtime_ctime)
 }
 END_TEST()
 
+FN_TEST(lookup_does_not_update_dir_atime)
+{
+	struct stat old, new;
+
+	TEST_SUCC(umount("/exfat"));
+	TEST_SUCC(mount("/dev/vdb", "/exfat", "exfat", 0, NULL));
+	TEST_SUCC(stat(BASE_DIR, &old));
+	sleep(1);
+	TEST_SUCC(access(FILE_A, F_OK));
+	TEST_RES(stat(BASE_DIR, &new), ts_eq(new.st_atim, old.st_atim));
+}
+END_TEST()
+
 FN_SETUP(cleanup)
 {
+	CHECK(unlink(FILE_A));
 	CHECK(rmdir(BASE_DIR));
 }
 END_SETUP()

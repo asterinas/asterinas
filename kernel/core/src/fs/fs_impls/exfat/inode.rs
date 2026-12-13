@@ -1723,21 +1723,14 @@ impl Inode for ExfatInode {
     }
 
     fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        // FIXME: Readdir should be immutable instead of mutable, but there will be no performance issues due to the global fs lock.
-        let inner = self.inner.upread();
+        let inner = self.inner.read();
         if !inner.inode_type.is_directory() {
             return Err(errno!(ENOTDIR));
         }
 
-        let inode = {
-            let fs = inner.fs();
-            let fs_guard = fs.lock();
-            inner.lookup_by_name(name, true, &fs_guard)?
-        };
-
-        inner.upgrade().update_atime()?;
-
-        Ok(inode)
+        let fs = inner.fs();
+        let fs_guard = fs.lock();
+        Ok(inner.lookup_by_name(name, true, &fs_guard)?)
     }
 
     fn rename(
