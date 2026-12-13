@@ -27,10 +27,7 @@ use file::{
 };
 use spin::Once;
 
-use super::{
-    Device, DeviceType,
-    registry::char::{MajorIdOwner, acquire_major, register, unregister},
-};
+use super::{CharDevice, Device, DeviceType, registry::char};
 use crate::{
     fs::{devtmpfs::DevtmpfsNodeMeta, file::PerOpenFileOps},
     prelude::*,
@@ -38,7 +35,11 @@ use crate::{
 };
 
 /// Major device number for evdev devices.
-const EVDEV_MAJOR_ID: u16 = 13;
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/major.h#L30>.
+const EVDEV_MAJOR_ID: MajorId = MajorId::new(13);
+
+static EVDEV_MAJOR: Once<char::DeviceIdRegionOwner> = Once::new();
 
 /// Global minor number allocator for evdev devices.
 static EVDEV_MINOR_COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -76,13 +77,10 @@ impl Debug for EvdevDevice {
 
 impl EvdevDevice {
     pub(self) fn new(minor: u32, device: Arc<dyn InputDevice>) -> Self {
-        let major = MajorId::new(EVDEV_MAJOR_ID);
-        let minor_id = MinorId::new(minor);
-
         Self {
             device,
             opened_files: SpinLock::new(Vec::new()),
-            id: DeviceId::new(major, minor_id),
+            id: DeviceId::new(EVDEV_MAJOR_ID, MinorId::new(minor)),
         }
     }
 
@@ -220,6 +218,12 @@ impl Device for EvdevDevice {
     }
 }
 
+impl CharDevice for EvdevDevice {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        EVDEV_MAJOR.get().unwrap()
+    }
+}
+
 /// The evdev handler class that creates device nodes for input devices.
 #[derive(Debug)]
 struct EvdevHandlerClass;
@@ -238,7 +242,7 @@ impl InputHandlerClass for EvdevHandlerClass {
         let evdev = Arc::new(EvdevDevice::new(minor, dev.clone()));
 
         // Register the device with the char device subsystem.
-        register(evdev.clone()).map_err(|_| ConnectError::InternalError)?;
+        char::register(evdev.clone()).map_err(|_| ConnectError::InternalError)?;
 
         // Add to our registry for looking up during disconnection.
         EVDEV_DEVICES.lock().insert(minor_id, evdev.clone());
@@ -272,7 +276,7 @@ impl InputHandlerClass for EvdevHandlerClass {
         let device_id = evdev.id();
 
         // Unregister from the char device subsystem.
-        if let Err(err) = unregister(device_id) {
+        if let Err(err) = char::unregister(device_id) {
             ostd::warn!(
                 "Failed to unregister evdev device '{}' (minor: {}): {:?}",
                 device_name,
@@ -294,8 +298,7 @@ impl InputHandlerClass for EvdevHandlerClass {
 pub(super) fn init_in_first_kthread() {
     use aster_input::input_handler::RegisteredInputHandlerClass;
 
-    static EVDEV_MAJOR: Once<MajorIdOwner> = Once::new();
-    EVDEV_MAJOR.call_once(|| acquire_major(MajorId::new(EVDEV_MAJOR_ID), "input").unwrap());
+    EVDEV_MAJOR.call_once(|| char::acquire_major(EVDEV_MAJOR_ID, "input").unwrap());
 
     static REGISTERED_EVDDEV_CLASS: Once<RegisteredInputHandlerClass> = Once::new();
     let handler_class = Arc::new(EvdevHandlerClass);

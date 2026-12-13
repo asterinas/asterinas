@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::format;
-use core::mem::ManuallyDrop;
 
 use aster_console::AnyConsoleDevice;
-use device_id::{MajorId, MinorId};
+use device_id::{DeviceId, MinorId};
 use ostd::mm::Infallible;
 use spin::Once;
 
-use super::{Tty, TtyDriver};
+use super::{TTY_MAJOR_ID, Tty, TtyDriver};
 use crate::{
     device::{
         registry::char,
@@ -19,18 +18,20 @@ use crate::{
 };
 
 /// The driver for serial devices.
-#[derive(Clone)]
 pub(super) struct SerialDriver {
+    region: char::DeviceIdRegionOwner,
     console: Arc<dyn AnyConsoleDevice>,
 }
 
 impl SerialDriver {
+    // Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L137>.
     const MINOR_ID_BASE: u32 = 64;
 }
 
 impl TtyDriver for SerialDriver {
-    // Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/major.h#L18>.
-    const DEVICE_MAJOR_ID: u32 = 4;
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        &self.region
+    }
 
     fn devtmpfs_meta(&self, index: u32) -> Option<DevtmpfsNodeMeta> {
         Some(DevtmpfsNodeMeta::new(format!("ttyS{}", index - Self::MINOR_ID_BASE)).unwrap())
@@ -78,19 +79,15 @@ pub(super) fn init_in_first_process() -> Result<()> {
         .map(|(_, device)| device.clone());
 
     if let Some(serial_console) = serial_console {
+        let id = DeviceId::new(TTY_MAJOR_ID, MinorId::new(SerialDriver::MINOR_ID_BASE));
         let driver = SerialDriver {
+            region: char::acquire_device_id(id, "ttyS")?,
             console: serial_console.clone(),
         };
-        let serial0 = Tty::new(SerialDriver::MINOR_ID_BASE, driver);
+        let serial0 = Tty::new(id.minor().get(), driver);
 
-        SERIAL0.call_once(|| serial0.clone());
-        // The reservation is held for the lifetime of the kernel.
-        let _region = ManuallyDrop::new(char::acquire_device_id(
-            MajorId::new(SerialDriver::DEVICE_MAJOR_ID as u16),
-            MinorId::new(SerialDriver::MINOR_ID_BASE),
-            "ttyS",
-        )?);
         char::register(serial0.clone())?;
+        SERIAL0.call_once(|| serial0.clone());
 
         serial_console.register_callback(Box::leak(Box::new(
             move |mut reader: VmReader<Infallible>| {

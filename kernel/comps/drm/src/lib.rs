@@ -24,7 +24,9 @@ use aster_core::{
     process::{UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
     security::lsm::hooks::{self as lsm_hook, CapableContext},
 };
+use device_id::MajorId;
 use ostd::task::Task;
+use spin::Once;
 
 use crate::{
     device::{DrmDevice, DrmFeatures, RegisteredDrmDevice},
@@ -51,12 +53,14 @@ mod minor;
 pub mod utils;
 
 /// The major number shared by all DRM devices.
-const DRM_MAJOR_ID: u16 = 226;
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/drm/drm_ioctl.h#L72>.
+const DRM_MAJOR_ID: MajorId = MajorId::new(226);
+
+static DRM_MAJOR: Once<char::DeviceIdRegionOwner> = Once::new();
 
 pub fn register_device(device: Arc<dyn DrmDevice>) -> Result<()> {
-    // All DRM devices share one subsystem-wide number reservation.
-    static MAJOR: spin::Once<char::MajorIdOwner> = spin::Once::new();
-    MAJOR.try_call_once(|| char::acquire_major(device_id::MajorId::new(DRM_MAJOR_ID), "drm"))?;
+    DRM_MAJOR.try_call_once(|| char::acquire_major(DRM_MAJOR_ID, "drm"))?;
 
     let registered_device = Arc::new(RegisteredDrmDevice::new(device)?);
     let render_minor = if registered_device.device().has_features(DrmFeatures::RENDER) {

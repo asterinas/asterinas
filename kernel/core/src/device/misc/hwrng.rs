@@ -9,7 +9,7 @@ use aster_virtio::device::entropy::{self, device::EntropyDevice};
 use device_id::{DeviceId, MinorId};
 
 use crate::{
-    device::{Device, DeviceType, registry::char},
+    device::{CharDevice, Device, DeviceType, registry::char},
     events::IoEvents,
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
@@ -20,6 +20,7 @@ use crate::{
     process::signal::{PollHandle, Pollable},
 };
 
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L320>.
 const HWRNG_MINOR: u32 = 183;
 
 /// The currently in-use hardware RNG device.
@@ -30,19 +31,7 @@ static RNG_CURRENT: Mutex<Option<Arc<EntropyDevice>>> = Mutex::new(None);
 
 /// The `/dev/hwrng` device.
 #[derive(Debug)]
-struct HwRngDevice {
-    id: DeviceId,
-}
-
-impl HwRngDevice {
-    fn new() -> Arc<Self> {
-        let major = super::MISC_MAJOR.get().unwrap().get();
-        let minor = MinorId::new(HWRNG_MINOR);
-
-        let id = DeviceId::new(major, minor);
-        Arc::new(Self { id })
-    }
-}
+struct HwRngDevice;
 
 impl Device for HwRngDevice {
     fn type_(&self) -> DeviceType {
@@ -50,7 +39,7 @@ impl Device for HwRngDevice {
     }
 
     fn id(&self) -> DeviceId {
-        self.id
+        DeviceId::new(super::MISC_MAJOR_ID, MinorId::new(HWRNG_MINOR))
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -62,6 +51,12 @@ impl Device for HwRngDevice {
         // once device `open` callbacks receive `AccessMode`.
         // Reference: <https://elixir.bootlin.com/linux/v6.18/source/drivers/char/hw_random/core.c#L169>.
         Ok(Box::new(HwRngFile))
+    }
+}
+
+impl CharDevice for HwRngDevice {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        super::MISC_MAJOR.get().unwrap()
     }
 }
 
@@ -163,5 +158,5 @@ pub(super) fn init_in_first_kthread() {
         *RNG_CURRENT.lock() = Some(device);
     }
 
-    char::register(HwRngDevice::new()).unwrap();
+    char::register(Arc::new(HwRngDevice)).unwrap();
 }

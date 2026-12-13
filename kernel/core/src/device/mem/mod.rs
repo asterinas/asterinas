@@ -35,10 +35,7 @@ use file::MemFile;
 pub(crate) use file::{getrandom, geturandom};
 use spin::Once;
 
-use super::{
-    Device, DeviceType,
-    registry::char::{self, MajorIdOwner},
-};
+use super::{CharDevice, Device, DeviceType, registry::char};
 use crate::{
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
@@ -47,8 +44,14 @@ use crate::{
     prelude::*,
 };
 
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/major.h#L11>.
+const MEM_MAJOR_ID: MajorId = MajorId::new(1);
+
+static MEM_MAJOR: Once<char::DeviceIdRegionOwner> = Once::new();
+static MEM_CLASS: Once<Arc<ClassHandle<MemClass>>> = Once::new();
+
 pub(super) fn init_in_first_kthread() {
-    MEM_MAJOR.call_once(|| char::acquire_major(MajorId::new(1), "mem").unwrap());
+    MEM_MAJOR.call_once(|| char::acquire_major(MEM_MAJOR_ID, "mem").unwrap());
     MEM_CLASS.call_once(|| class::register(MemClass).unwrap());
 
     add_device(MemFile::Full).unwrap();
@@ -117,16 +120,20 @@ impl Device for MemDevice {
     }
 }
 
-static MEM_MAJOR: Once<MajorIdOwner> = Once::new();
-static MEM_CLASS: Once<Arc<ClassHandle<MemClass>>> = Once::new();
+impl CharDevice for MemDevice {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        MEM_MAJOR.get().unwrap()
+    }
+}
 
 fn add_device(file: MemFile) -> Result<()> {
     let class = MEM_CLASS.get().unwrap();
-    let id = DeviceId::new(MEM_MAJOR.get().unwrap().get(), MinorId::new(file.minor()));
+    let id = DeviceId::new(MEM_MAJOR_ID, MinorId::new(file.minor()));
     let device = MemDevice::builder(class, file.name(), file)
         .devnum(DevNum::char(id))
         .build();
     aster_device::add_device(&device)?;
+
     // The number-to-open map is the second registry; if it refuses the
     // device, the first registration is undone rather than left dangling.
     if let Err(error) = char::register(device.clone()) {

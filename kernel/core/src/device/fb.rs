@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use core::mem::ManuallyDrop;
-
 use aster_framebuffer::{
     framebuffer::{ColorMapEntry, FRAMEBUFFER, FrameBuffer, MAX_CMAP_SIZE},
     pixel::PixelFormat,
 };
 use device_id::{DeviceId, MajorId, MinorId};
 use ostd::mm::{HasPaddr, HasSize, VmIo};
+use spin::Once;
 
-use super::{Device, DeviceType, registry::char};
+use super::{CharDevice, Device, DeviceType, registry::char};
 use crate::{
     context::current_userspace,
     dispatch_ioctl,
@@ -25,7 +24,10 @@ use crate::{
     vm::vmar::{FileMmapRequest, MapHandle},
 };
 
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/major.h#L55>.
 const FB_MAJOR_ID: MajorId = MajorId::new(29);
+
+static FB_MAJOR: Once<char::DeviceIdRegionOwner> = Once::new();
 
 #[derive(Debug)]
 struct Fb;
@@ -251,6 +253,12 @@ impl Device for Fb {
         };
         let framebuffer = framebuffer.clone();
         Ok(Box::new(FbHandle { framebuffer }))
+    }
+}
+
+impl CharDevice for Fb {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        FB_MAJOR.get().unwrap()
     }
 }
 
@@ -589,9 +597,9 @@ pub(super) fn init_in_first_kthread() {
         return;
     }
 
-    // The reservation is held for the lifetime of the kernel.
-    let _major = ManuallyDrop::new(
-        char::acquire_major(FB_MAJOR_ID, "fb").expect("failed to reserve framebuffer major"),
-    );
+    FB_MAJOR.call_once(|| {
+        char::acquire_major(FB_MAJOR_ID, "fb").expect("failed to reserve framebuffer major")
+    });
+
     char::register(Arc::new(Fb)).expect("failed to register framebuffer char device");
 }

@@ -11,7 +11,7 @@ pub(crate) mod tty;
 
 use device_id::DeviceId;
 pub(crate) use mem::{getrandom, geturandom};
-pub(crate) use pty::{PtyDriver, PtyMaster, PtySlave, new_pty_pair};
+pub(crate) use pty::{MAX_PTY_NUM, PtyMaster, PtySlave, new_pty_pair};
 pub(crate) use registry::lookup;
 
 use crate::{
@@ -35,6 +35,22 @@ pub trait Device: Send + Sync + 'static {
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>>;
 }
 
+/// A character device.
+pub trait CharDevice: Device {
+    /// Returns the owner of the reserved device IDs.
+    ///
+    /// We demand every char device to provide an ID owner
+    /// to prevent the implementer of this char device
+    /// from making the mistake of using an incorrect or unallocated ID.
+    /// That is, we require this following invariant:
+    /// ```
+    /// self.id_owner().contains(self.id())
+    /// ```
+    ///
+    /// This invariant will be checked when a char device is registered.
+    fn id_owner(&self) -> &registry::char::DeviceIdRegionOwner;
+}
+
 impl Debug for dyn Device {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         f.debug_struct("Device")
@@ -55,9 +71,12 @@ pub enum DeviceType {
 pub(crate) fn init_in_first_kthread() {
     model::init_in_first_kthread();
     registry::init_in_first_kthread();
+
     mem::init_in_first_kthread();
     misc::init_in_first_kthread();
     evdev::init_in_first_kthread();
+    pty::init_in_first_kthread();
+
     // TODO: Transfer ownership of the boot framebuffer to DRM and skip registering the
     // legacy framebuffer device once DRM has initialized successfully.
     fb::init_in_first_kthread();

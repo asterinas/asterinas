@@ -7,14 +7,14 @@ use alloc::{
 };
 
 use aster_core::{
-    device::{Device, DeviceType},
+    device::{CharDevice, Device, DeviceType, registry::char},
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
         file::{MappedObject, PerOpenFileOps},
     },
     prelude::*,
 };
-use device_id::{DeviceId, MajorId, MinorId};
+use device_id::{DeviceId, MinorId};
 
 use crate::{
     device::{DrmDevice, DrmMaster, RegisteredDrmDevice},
@@ -129,7 +129,7 @@ impl Device for DrmMinor {
             DrmMinorType::Primary => PRIMARY_MINOR_BASE + index,
             DrmMinorType::Render => RENDER_MINOR_BASE + index,
         };
-        DeviceId::new(MajorId::new(crate::DRM_MAJOR_ID), MinorId::new(minor_id))
+        DeviceId::new(crate::DRM_MAJOR_ID, MinorId::new(minor_id))
     }
 
     fn type_(&self) -> DeviceType {
@@ -151,6 +151,12 @@ impl Device for DrmMinor {
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
         let drm_minor = self.weak_self.upgrade().unwrap();
         Ok(Box::new(DrmFile::new(drm_minor)))
+    }
+}
+
+impl CharDevice for DrmMinor {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        crate::DRM_MAJOR.get().unwrap()
     }
 }
 
