@@ -12,19 +12,19 @@ pub(super) fn sys_setresuid(
     suid: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    let ruid = if ruid >= 0 {
+    let ruid = if ruid != -1 {
         Some(Uid::new(ruid.cast_unsigned()))
     } else {
         None
     };
 
-    let euid = if euid >= 0 {
+    let euid = if euid != -1 {
         Some(Uid::new(euid.cast_unsigned()))
     } else {
         None
     };
 
-    let suid = if suid >= 0 {
+    let suid = if suid != -1 {
         Some(Uid::new(suid.cast_unsigned()))
     } else {
         None
