@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
-#![expect(dead_code)]
 #![expect(unused_variables)]
 
-use core::{mem::ManuallyDrop, time::Duration};
+use core::time::Duration;
 
-use device_id::MajorId;
-
-use super::{BLOCK_SIZE, DevPts, FIRST_SLAVE_INO, MAX_PTY_NUM};
+use super::{BLOCK_SIZE, DevPts, FIRST_SLAVE_INO};
 use crate::{
-    device::{Device, PtyDriver, PtySlave, registry::char, tty::TtyDriver},
+    device::{Device, PtySlave},
     fs::{
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
         vfs::{
@@ -22,24 +19,6 @@ use crate::{
     process::{Gid, Uid},
 };
 
-/// Same major number with Linux, the minor number is the index of slave.
-const SLAVE_MAJOR_NUM: u32 = 3;
-
-/// Reserves the minor range used by PTY slaves.
-///
-/// The registration describes the driver, not a particular devpts mount or an
-/// allocated PTY pair.
-pub(super) fn init() {
-    let _region = ManuallyDrop::new(
-        char::acquire_region(
-            MajorId::new(PtyDriver::DEVICE_MAJOR_ID as u16),
-            0..MAX_PTY_NUM as u32,
-            "pts",
-        )
-        .unwrap(),
-    );
-}
-
 /// Pty slave inode for the slave device.
 pub(crate) struct PtySlaveInode {
     device: Arc<PtySlave>,
@@ -51,11 +30,11 @@ pub(crate) struct PtySlaveInode {
 impl PtySlaveInode {
     pub(crate) fn new(device: Arc<PtySlave>, fs: Weak<DevPts>) -> Arc<Self> {
         let devpts = fs.upgrade().unwrap();
-        let metadata = Metadata::new_device(
+        let metadata = Metadata::new_char_device(
             device.index() as u64 + FIRST_SLAVE_INO,
             mkmod!(u+rw, g+w),
             BLOCK_SIZE,
-            device.as_ref(),
+            device.id(),
             devpts.sb().container_dev_id,
         );
         Arc::new(Self {

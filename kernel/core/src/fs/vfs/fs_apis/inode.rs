@@ -14,7 +14,7 @@ use super::{
     xattr::{XattrName, XattrNamespace, XattrSetFlags},
 };
 use crate::{
-    device::{Device, DeviceType},
+    device::DeviceType,
     fs::{
         file::{
             AccessMode, InodeMode, InodeType, PerOpenFileOps, Permission, StatusFlags, SyncMode,
@@ -226,11 +226,11 @@ impl Metadata {
         }
     }
 
-    pub(crate) fn new_device(
+    pub(crate) fn new_char_device(
         ino: u64,
         mode: InodeMode,
         blk_size: usize,
-        device: &dyn Device,
+        self_dev_id: DeviceId,
         container_dev_id: DeviceId,
     ) -> Self {
         let now = RealTimeCoarseClock::get().read_time();
@@ -242,13 +242,13 @@ impl Metadata {
             last_access_at: now,
             last_modify_at: now,
             last_meta_change_at: now,
-            type_: InodeType::from(device.type_()),
+            type_: InodeType::CharDevice,
             mode,
             nr_hard_links: 1,
             uid: Uid::new_root(),
             gid: Gid::new_root(),
             container_dev_id,
-            self_dev_id: Some(device.id()),
+            self_dev_id: Some(self_dev_id),
             birth_at: None,
         }
     }

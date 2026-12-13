@@ -43,10 +43,15 @@ use core::num::NonZeroU8;
 
 pub(super) use driver::VtDriver;
 pub(super) use manager::active_vt;
+use spin::Once;
 
-use crate::prelude::*;
+use super::TTY_MAJOR_ID;
+use crate::{device::registry::char, prelude::*};
 
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/vt.h#L13>.
 const MAX_CONSOLES: usize = 63;
+
+static VT_REGION: Once<char::DeviceIdRegionOwner> = Once::new();
 
 /// A virtual terminal index that is always in the range `1..=MAX_CONSOLES`.
 #[repr(transparent)]
@@ -115,6 +120,9 @@ impl TryFrom<i32> for VtIndex {
 }
 
 pub(super) fn init_in_first_process() -> Result<()> {
+    VT_REGION
+        .try_call_once(|| char::acquire_region(TTY_MAJOR_ID, 1..MAX_CONSOLES as u32 + 1, "tty"))?;
+
     // The keyboard handler may run from IRQ context as soon as it is
     // registered, so `VT_MANAGER` must be initialized first.
     manager::init_in_first_process()?;

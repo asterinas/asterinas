@@ -4,12 +4,13 @@
 //!
 //! Number reservations do not register device objects or create device nodes.
 
+use alloc::collections::btree_map::Entry;
 use core::{cmp::Ordering, ops::Range};
 
 use device_id::{DeviceId, MajorId, MinorId};
 
 use crate::{
-    device::Device,
+    device::{CharDevice, Device, DeviceType},
     fs::devtmpfs::{self, DevtmpfsNode},
     prelude::*,
 };
@@ -17,19 +18,22 @@ use crate::{
 static DEVICE_REGISTRY: Mutex<BTreeMap<u32, Arc<dyn Device>>> = Mutex::new(BTreeMap::new());
 
 /// Registers a new char device.
-pub fn register(device: Arc<dyn Device>) -> Result<()> {
-    let mut registry = DEVICE_REGISTRY.lock();
-    let id = device.id().to_raw();
-    if registry.contains_key(&id) {
-        return Err(errno!(EEXIST, "the char device already exists"));
+pub fn register(device: Arc<dyn CharDevice>) -> Result<()> {
+    let id = device.id();
+    if !matches!(device.type_(), DeviceType::Char) || !device.id_owner().contains(id) {
+        return Err(errno!(EINVAL, "the char device is invalid"));
     }
-    registry.insert(id, device.clone());
+
+    let mut registry = DEVICE_REGISTRY.lock();
+    let Entry::Vacant(entry) = registry.entry(id.to_raw()) else {
+        return Err(errno!(EEXIST, "the char device already exists"));
+    };
+    entry.insert(device.clone());
 
     if let Some(meta) = device.devtmpfs_meta()
-        && let Err(error) =
-            devtmpfs::create_node(DevtmpfsNode::new(device.type_(), device.id(), meta))
+        && let Err(error) = devtmpfs::create_node(DevtmpfsNode::new(DeviceType::Char, id, meta))
     {
-        registry.remove(&id);
+        registry.remove(&id.to_raw());
         return Err(error);
     }
     Ok(())
@@ -43,8 +47,7 @@ pub fn unregister(id: DeviceId) -> Result<Arc<dyn Device>> {
         .ok_or_else(|| errno!(ENOENT, "the char device does not exist"))?;
 
     if let Some(meta) = device.devtmpfs_meta()
-        && let Err(error) =
-            devtmpfs::delete_node(DevtmpfsNode::new(device.type_(), device.id(), meta))
+        && let Err(error) = devtmpfs::delete_node(DevtmpfsNode::new(DeviceType::Char, id, meta))
     {
         warn!(
             "failed to delete devtmpfs node for char device {:?}: {:?}",
@@ -80,9 +83,8 @@ static REGIONS: Mutex<BTreeMap<Region, String>> = Mutex::new(BTreeMap::new());
 /// Acquires an entire major and associates a registration name with it.
 ///
 /// The major remains reserved until the returned owner is dropped.
-pub fn acquire_major(major: MajorId, name: &str) -> Result<MajorIdOwner> {
-    reserve_region(major, 0..MAX_MINOR + 1, name)?;
-    Ok(MajorIdOwner(major))
+pub fn acquire_major(major: MajorId, name: &str) -> Result<DeviceIdRegionOwner> {
+    acquire_region(major, 0..MAX_MINOR + 1, name)
 }
 
 /// Acquires a nonempty minor interval within one major.
@@ -94,17 +96,26 @@ pub(crate) fn acquire_region(
     minors: Range<u32>,
     name: &str,
 ) -> Result<DeviceIdRegionOwner> {
-    reserve_region(major, minors.clone(), name)?;
-    Ok(DeviceIdRegionOwner(Region::new(major, minors)))
+    if major.get() > MAX_MAJOR || minors.start >= minors.end || minors.end > MAX_MINOR + 1 {
+        return Err(errno!(EINVAL, "the char device region is invalid"));
+    }
+
+    let mut regions = REGIONS.lock();
+    let candidates = Region::new(major, 0..0)..Region::new(major, minors.end..minors.end);
+    let last_candidate = regions.range(candidates).next_back();
+    if last_candidate.is_some_and(|(region, _)| region.minor_range.end > minors.start) {
+        return Err(errno!(EEXIST, "the char device region is already occupied"));
+    }
+
+    let region = Region::new(major, minors);
+    regions.insert(region.clone(), name.to_string());
+    Ok(DeviceIdRegionOwner(region))
 }
 
 /// Acquires a device ID and associates a registration name with it.
-pub(crate) fn acquire_device_id(
-    major: MajorId,
-    minor: MinorId,
-    name: &str,
-) -> Result<DeviceIdRegionOwner> {
-    acquire_region(major, minor.get()..minor.get() + 1, name)
+pub(crate) fn acquire_device_id(id: DeviceId, name: &str) -> Result<DeviceIdRegionOwner> {
+    let minor = id.minor().get();
+    acquire_region(id.major(), minor..minor + 1, name)
 }
 
 /// Allocates an unused major and associates a registration name with it.
@@ -112,7 +123,7 @@ pub(crate) fn acquire_device_id(
 /// Only majors with no reserved minors are eligible.
 /// The entire major remains reserved until the returned owner is dropped.
 #[cfg_attr(not(ktest), expect(dead_code))]
-pub(crate) fn allocate_major(name: &str) -> Result<MajorIdOwner> {
+pub(crate) fn allocate_major(name: &str) -> Result<DeviceIdRegionOwner> {
     let mut regions = REGIONS.lock();
 
     for id in DYNAMIC_MAJOR_ID_RANGES
@@ -124,8 +135,10 @@ pub(crate) fn allocate_major(name: &str) -> Result<MajorIdOwner> {
         if regions.range(candidates).next().is_some() {
             continue;
         }
-        regions.insert(Region::new(major, 0..MAX_MINOR + 1), name.to_string());
-        return Ok(MajorIdOwner(major));
+
+        let region = Region::new(major, 0..MAX_MINOR + 1);
+        regions.insert(region.clone(), name.to_string());
+        return Ok(DeviceIdRegionOwner(region));
     }
 
     Err(errno!(ENOSPC, "no more major IDs are available"))
@@ -140,29 +153,27 @@ pub(crate) fn major_devices() -> Vec<(u16, String)> {
     REGIONS
         .lock()
         .iter()
-        .map(|(region, name)| (region.major, name.clone()))
+        .map(|(region, name)| (region.major.get(), name.clone()))
         .collect()
-}
-
-fn reserve_region(major: MajorId, minors: Range<u32>, name: &str) -> Result<()> {
-    if major.get() > MAX_MAJOR || minors.start >= minors.end || minors.end > MAX_MINOR + 1 {
-        return Err(errno!(EINVAL, "invalid character device number range"));
-    }
-
-    let mut regions = REGIONS.lock();
-    let candidates = Region::new(major, 0..0)..Region::new(major, minors.end..minors.end);
-    let last_candidate = regions.range(candidates).next_back();
-    if last_candidate.is_some_and(|(region, _)| region.minor_range.end > minors.start) {
-        return Err(errno!(EEXIST, "character device number range is occupied"));
-    }
-    regions.insert(Region::new(major, minors), name.to_string());
-    Ok(())
 }
 
 /// An owned character device number interval.
 ///
 /// Dropping the owner releases the number reservation.
-pub(crate) struct DeviceIdRegionOwner(Region);
+#[must_use]
+pub struct DeviceIdRegionOwner(Region);
+
+impl DeviceIdRegionOwner {
+    /// Returns the major ID of the reserved device IDs.
+    pub(in crate::device) fn major(&self) -> MajorId {
+        self.0.major
+    }
+
+    /// Returns whether the region contains the device ID.
+    fn contains(&self, id: DeviceId) -> bool {
+        self.major() == id.major() && self.0.minor_range.contains(&id.minor().get())
+    }
+}
 
 impl Drop for DeviceIdRegionOwner {
     fn drop(&mut self) {
@@ -170,33 +181,13 @@ impl Drop for DeviceIdRegionOwner {
     }
 }
 
-/// An owned character device major, including all its minors.
-///
-/// Dropping the owner releases the number reservation.
-pub struct MajorIdOwner(MajorId);
-
-impl MajorIdOwner {
-    /// Returns the reserved major ID.
-    pub(crate) fn get(&self) -> MajorId {
-        self.0
-    }
-}
-
-impl Drop for MajorIdOwner {
-    fn drop(&mut self) {
-        REGIONS
-            .lock()
-            .remove(&Region::new(self.0, 0..MAX_MINOR + 1));
-    }
-}
-
 /// A minor range within one major.
 ///
 /// The range is half-open: `minor_range.end` is the exclusive upper bound.
 /// Regions are ordered by major and then by the starting minor.
-#[derive(Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 struct Region {
-    major: u16,
+    major: MajorId,
     minor_range: Range<u32>,
 }
 
@@ -217,10 +208,7 @@ impl PartialOrd for Region {
 
 impl Region {
     fn new(major: MajorId, minor_range: Range<u32>) -> Self {
-        Self {
-            major: major.get(),
-            minor_range,
-        }
+        Self { major, minor_range }
     }
 }
 
@@ -262,21 +250,22 @@ mod tests {
         drop(replacement);
         assert!(rows_fn().is_empty());
         let whole = acquire_major(major, "whole").unwrap();
-        assert_eq!(whole.get(), major);
+        assert_eq!(whole.major(), major);
         assert!(acquire_region(major, 0..1, "conflict").is_err());
     }
 
     #[ktest]
     fn minor_boundaries_and_major_owners_release_reservations() {
         let major = MajorId::new(507);
-        let last = acquire_device_id(major, MinorId::MAX, "last").unwrap();
-        let first = acquire_device_id(major, MinorId::new(0), "first").unwrap();
+        let last_id = DeviceId::new(major, MinorId::MAX);
+        let last = acquire_device_id(last_id, "last").unwrap();
+        let first = acquire_device_id(DeviceId::new(major, MinorId::new(0)), "first").unwrap();
         assert!(acquire_major(major, "whole").is_err());
-        assert!(acquire_device_id(major, MinorId::MAX, "overlap").is_err());
+        assert!(acquire_device_id(last_id, "overlap").is_err());
         drop(last);
         drop(first);
         let whole = acquire_major(major, "whole").unwrap();
-        assert!(acquire_device_id(major, MinorId::MAX, "overlap").is_err());
+        assert!(acquire_device_id(last_id, "overlap").is_err());
         assert!(acquire_major(major, "overlap").is_err());
         drop(whole);
         let _replacement = acquire_major(major, "replacement").unwrap();
@@ -307,12 +296,12 @@ mod tests {
     #[ktest]
     fn dynamic_major_owner_reserves_and_releases_all_minors() {
         let owner = allocate_major("dynamic").unwrap();
-        let major = owner.get();
-        assert!(acquire_device_id(major, MinorId::new(0), "conflict").is_err());
+        let major = owner.major();
+        assert!(acquire_device_id(DeviceId::new(major, MinorId::new(0)), "conflict").is_err());
         drop(owner);
-        let partial = acquire_device_id(major, MinorId::MAX, "partial").unwrap();
+        let partial = acquire_device_id(DeviceId::new(major, MinorId::MAX), "partial").unwrap();
         let other = allocate_major("other").unwrap();
-        assert_ne!(other.get(), major);
+        assert_ne!(other.major(), major);
         drop((partial, other));
         let _whole = acquire_major(major, "whole").unwrap();
     }

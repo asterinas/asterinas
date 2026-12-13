@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::{
-    device::tty::{Tty, termio::CTermios},
+    device::{
+        registry::char,
+        tty::{Tty, termio::CTermios},
+    },
     fs::{devtmpfs::DevtmpfsNodeMeta, file::PerOpenFileOps},
     prelude::*,
     util::ioctl::RawIoctl,
@@ -16,8 +19,8 @@ use crate::{
 ///
 /// [`Tty`]: super::Tty
 pub(crate) trait TtyDriver: Send + Sync + 'static {
-    /// The device major ID.
-    const DEVICE_MAJOR_ID: u32;
+    /// Returns the device number range reserved for this driver.
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner;
 
     /// Returns the metadata that specifies a TTY device inode to be created in devtmpfs, if any.
     fn devtmpfs_meta(&self, _index: u32) -> Option<DevtmpfsNodeMeta>;

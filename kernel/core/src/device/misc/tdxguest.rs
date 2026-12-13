@@ -54,7 +54,7 @@ use tdx_guest::{
 };
 
 use crate::{
-    device::{Device, DeviceType, registry::char::register},
+    device::{CharDevice, Device, DeviceType, registry::char},
     dispatch_ioctl,
     events::IoEvents,
     fs::{
@@ -71,19 +71,7 @@ const TDX_GUEST_MINOR: u32 = 0x7b;
 
 /// The `/dev/tdx_guest` device.
 #[derive(Debug)]
-pub(crate) struct TdxGuest {
-    id: DeviceId,
-}
-
-impl TdxGuest {
-    pub(crate) fn new() -> Arc<Self> {
-        let major = super::MISC_MAJOR.get().unwrap().get();
-        let minor = MinorId::new(TDX_GUEST_MINOR);
-
-        let id = DeviceId::new(major, minor);
-        Arc::new(Self { id })
-    }
-}
+pub(crate) struct TdxGuest;
 
 impl Device for TdxGuest {
     fn type_(&self) -> DeviceType {
@@ -91,7 +79,7 @@ impl Device for TdxGuest {
     }
 
     fn id(&self) -> DeviceId {
-        self.id
+        DeviceId::new(super::MISC_MAJOR_ID, MinorId::new(TDX_GUEST_MINOR))
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -100,6 +88,12 @@ impl Device for TdxGuest {
 
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
         Ok(Box::new(TdxGuestFile))
+    }
+}
+
+impl CharDevice for TdxGuest {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        super::MISC_MAJOR.get().unwrap()
     }
 }
 
@@ -377,7 +371,7 @@ pub(super) fn init() -> Result<()> {
         RwMutex::new(report)
     });
     refresh_tdx_report(None)?;
-    register(TdxGuest::new())?;
+    char::register(Arc::new(TdxGuest))?;
     Ok(())
 }
 

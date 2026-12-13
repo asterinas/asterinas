@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::format;
-use core::mem::ManuallyDrop;
 
 use aster_console::AnyConsoleDevice;
-use device_id::{MajorId, MinorId};
+use device_id::{DeviceId, MajorId, MinorId};
 use ostd::mm::Infallible;
 use spin::Once;
 
@@ -19,14 +18,15 @@ use crate::{
 };
 
 /// The driver for hypervisor console devices.
-#[derive(Clone)]
 pub(super) struct HvcDriver {
+    region: char::DeviceIdRegionOwner,
     console: Arc<dyn AnyConsoleDevice>,
 }
 
 impl TtyDriver for HvcDriver {
-    // Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L2936>.
-    const DEVICE_MAJOR_ID: u32 = 229;
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        &self.region
+    }
 
     fn devtmpfs_meta(&self, index: u32) -> Option<DevtmpfsNodeMeta> {
         Some(DevtmpfsNodeMeta::new(format!("hvc{}", index)).unwrap())
@@ -54,6 +54,9 @@ impl TtyDriver for HvcDriver {
     fn on_termios_change(&self, _old_termios: &CTermios, _new_termios: &CTermios) {}
 }
 
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/drivers/tty/hvc/hvc_console.c#L35-L36>.
+const HVC0_DEVICE_ID: DeviceId = DeviceId::new(MajorId::new(229), MinorId::new(0));
+
 static HVC0: Once<Arc<Tty<HvcDriver>>> = Once::new();
 
 /// Returns the `hvc0` device.
@@ -75,18 +78,13 @@ pub(super) fn init_in_first_process() -> Result<()> {
 
     if let Some(virtio_console) = virtio_console {
         let driver = HvcDriver {
+            region: char::acquire_device_id(HVC0_DEVICE_ID, "hvc")?,
             console: virtio_console.clone(),
         };
-        let hvc0 = Tty::new(0, driver);
+        let hvc0 = Tty::new(HVC0_DEVICE_ID.minor().get(), driver);
 
-        HVC0.call_once(|| hvc0.clone());
-        // The reservation is held for the lifetime of the kernel.
-        let _region = ManuallyDrop::new(char::acquire_device_id(
-            MajorId::new(HvcDriver::DEVICE_MAJOR_ID as u16),
-            MinorId::new(0),
-            "hvc",
-        )?);
         char::register(hvc0.clone())?;
+        HVC0.call_once(|| hvc0.clone());
 
         virtio_console.register_callback(Box::leak(Box::new(
             move |mut reader: VmReader<Infallible>| {

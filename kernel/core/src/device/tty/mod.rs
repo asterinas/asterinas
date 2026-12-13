@@ -5,7 +5,7 @@ use ostd::sync::LocalIrqDisabled;
 
 use self::{line_discipline::LineDiscipline, termio::CFontOp};
 use crate::{
-    device::{Device, DeviceType},
+    device::{CharDevice, Device, DeviceType, registry::char},
     dispatch_ioctl,
     events::IoEvents,
     fs::{
@@ -32,8 +32,12 @@ pub(super) mod termio;
 mod vt;
 
 pub(crate) use device::CONSOLE_DEVICE_ID;
-pub(crate) use driver::TtyDriver;
+pub(super) use driver::TtyDriver;
 pub(super) use flags::TtyFlags;
+
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/major.h#L18-L19>.
+const TTY_MAJOR_ID: MajorId = MajorId::new(4);
+pub(crate) const TTY_AUX_MAJOR_ID: MajorId = MajorId::new(5);
 
 pub(super) fn init_in_first_process() -> Result<()> {
     hvc::init_in_first_process()?;
@@ -341,22 +345,13 @@ impl<D: TtyDriver> Tty<D> {
     }
 }
 
-impl<D: TtyDriver> Terminal for Tty<D> {
-    fn job_control(&self) -> &JobControl {
-        &self.job_control
-    }
-}
-
 impl<D: TtyDriver> Device for Tty<D> {
     fn type_(&self) -> DeviceType {
         DeviceType::Char
     }
 
     fn id(&self) -> DeviceId {
-        DeviceId::new(
-            MajorId::new(D::DEVICE_MAJOR_ID as u16),
-            MinorId::new(self.index),
-        )
+        DeviceId::new(self.id_owner().major(), MinorId::new(self.index))
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -365,5 +360,17 @@ impl<D: TtyDriver> Device for Tty<D> {
 
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
         D::open(self.weak_self.upgrade().unwrap())
+    }
+}
+
+impl<D: TtyDriver> CharDevice for Tty<D> {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        self.driver.id_owner()
+    }
+}
+
+impl<D: TtyDriver> Terminal for Tty<D> {
+    fn job_control(&self) -> &JobControl {
+        &self.job_control
     }
 }

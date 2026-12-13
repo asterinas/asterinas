@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use core::{mem::ManuallyDrop, time::Duration};
+use core::time::Duration;
 
-use device_id::{DeviceId, MajorId, MinorId};
+use device_id::{DeviceId, MinorId};
+use spin::Once;
 
 use super::{BLOCK_SIZE, DevPts, PTMX_INO};
 use crate::{
-    device::{Device, DeviceType, registry::char},
+    device::{CharDevice, Device, DeviceType, registry::char, tty::TTY_AUX_MAJOR_ID},
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
@@ -20,24 +21,13 @@ use crate::{
     process::{Gid, Uid},
 };
 
-/// Same major number with Linux.
-const PTMX_MAJOR_NUM: u16 = 5;
-/// Same minor number with Linux.
-const PTMX_MINOR_NUM: u32 = 2;
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L156>.
+const PTMX_DEVICE_ID: DeviceId = DeviceId::new(TTY_AUX_MAJOR_ID, MinorId::new(2));
 
-/// Reserves the device ID of the multiplexing master.
-///
-/// The registration describes the driver, not a particular devpts mount or an
-/// allocated PTY pair.
+static PTMX_REGION: Once<char::DeviceIdRegionOwner> = Once::new();
+
 pub(super) fn init() {
-    let _region = ManuallyDrop::new(
-        char::acquire_device_id(
-            MajorId::new(PTMX_MAJOR_NUM),
-            MinorId::new(PTMX_MINOR_NUM),
-            "/dev/ptmx",
-        )
-        .unwrap(),
-    );
+    PTMX_REGION.call_once(|| char::acquire_device_id(PTMX_DEVICE_ID, "/dev/ptmx").unwrap());
 }
 
 /// Ptmx is the multiplexing master of devpts.
@@ -56,11 +46,11 @@ struct Inner(Weak<DevPts>);
 impl Ptmx {
     pub(crate) fn new(fs: Weak<DevPts>, sb: &SuperBlock) -> Arc<Self> {
         let inner = Inner(fs.clone());
-        let metadata = Metadata::new_device(
+        let metadata = Metadata::new_char_device(
             PTMX_INO,
             mkmod!(a+rw),
             BLOCK_SIZE,
-            &inner,
+            inner.id(),
             sb.container_dev_id,
         );
         Arc::new(Self {
@@ -194,7 +184,7 @@ impl Device for Inner {
     }
 
     fn id(&self) -> DeviceId {
-        DeviceId::new(MajorId::new(PTMX_MAJOR_NUM), MinorId::new(PTMX_MINOR_NUM))
+        PTMX_DEVICE_ID
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -204,5 +194,11 @@ impl Device for Inner {
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
         let devpts = self.0.upgrade().unwrap();
         Ok(devpts.create_master_slave_pair()?.0)
+    }
+}
+
+impl CharDevice for Inner {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        PTMX_REGION.get().unwrap()
     }
 }

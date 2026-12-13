@@ -10,7 +10,7 @@ use id_alloc::IdAlloc;
 pub(crate) use self::ptmx::Ptmx;
 use self::slave::PtySlaveInode;
 use crate::{
-    device::PtyMaster,
+    device::{MAX_PTY_NUM, PtyMaster},
     fs::{
         file::{InodeMode, InodeType, StatusFlags, mkmod},
         pseudofs::AnonDeviceId,
@@ -37,9 +37,6 @@ const BLOCK_SIZE: usize = 1024;
 const ROOT_INO: u64 = 1;
 const PTMX_INO: u64 = 2;
 const FIRST_SLAVE_INO: u64 = 3;
-
-/// The max number of pty pairs.
-const MAX_PTY_NUM: usize = 4096;
 
 /// Devpts(device pseudo terminal filesystem) is a virtual filesystem.
 ///
@@ -153,7 +150,6 @@ impl FsType for DevPtsType {
 
 pub(super) fn init() {
     ptmx::init();
-    slave::init();
 
     crate::fs::vfs::registry::register(&DevPtsType).unwrap();
 }

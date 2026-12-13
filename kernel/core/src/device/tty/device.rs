@@ -6,14 +6,13 @@
 //!
 //! Reference: <https://www.kernel.org/doc/html/latest/admin-guide/devices.html>
 
-use core::mem::ManuallyDrop;
-
-use device_id::{DeviceId, MajorId, MinorId};
+use device_id::{DeviceId, MinorId};
 use spin::Once;
 
+use super::{TTY_AUX_MAJOR_ID, TTY_MAJOR_ID};
 use crate::{
     device::{
-        Device, DeviceType,
+        CharDevice, Device, DeviceType,
         registry::char,
         tty::{hvc::hvc0_device, serial::serial0_device, vt::active_vt},
     },
@@ -23,6 +22,25 @@ use crate::{
     },
     prelude::*,
 };
+
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L132>.
+const TTY0_DEVICE_ID: DeviceId = DeviceId::new(TTY_MAJOR_ID, MinorId::new(0));
+
+// Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L154>.
+const TTY_DEVICE_ID: DeviceId = DeviceId::new(TTY_AUX_MAJOR_ID, MinorId::new(0));
+
+/// The device ID of `/dev/console`.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/Documentation/admin-guide/devices.txt#L155>.
+pub(crate) const CONSOLE_DEVICE_ID: DeviceId = DeviceId::new(TTY_AUX_MAJOR_ID, MinorId::new(1));
+
+struct TtyDeviceRegions {
+    tty0: char::DeviceIdRegionOwner,
+    tty: char::DeviceIdRegionOwner,
+    console: char::DeviceIdRegionOwner,
+}
+
+static REGIONS: Once<TtyDeviceRegions> = Once::new();
 
 /// Corresponds to `/dev/tty0` in the file system. This device represents the active virtual
 /// terminal.
@@ -34,7 +52,7 @@ impl Device for Tty0Device {
     }
 
     fn id(&self) -> DeviceId {
-        DeviceId::new(MajorId::new(4), MinorId::new(0))
+        TTY0_DEVICE_ID
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -43,6 +61,12 @@ impl Device for Tty0Device {
 
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
         active_vt().open()
+    }
+}
+
+impl CharDevice for Tty0Device {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        &REGIONS.get().unwrap().tty0
     }
 }
 
@@ -56,7 +80,7 @@ impl Device for TtyDevice {
     }
 
     fn id(&self) -> DeviceId {
-        DeviceId::new(MajorId::new(5), MinorId::new(0))
+        TTY_DEVICE_ID
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
@@ -76,14 +100,17 @@ impl Device for TtyDevice {
     }
 }
 
+impl CharDevice for TtyDevice {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        &REGIONS.get().unwrap().tty
+    }
+}
+
 /// Corresponds to `/dev/console` in the file system. This device represents a console to which
 /// system messages will be sent.
 pub(crate) struct SystemConsole {
     inner: Arc<dyn Device>,
 }
-
-/// The device ID of `/dev/console`.
-pub(crate) const CONSOLE_DEVICE_ID: DeviceId = DeviceId::new(MajorId::new(5), MinorId::new(1));
 
 impl SystemConsole {
     /// Returns the singleton instance of the console device.
@@ -134,22 +161,21 @@ impl Device for SystemConsole {
     }
 }
 
+impl CharDevice for SystemConsole {
+    fn id_owner(&self) -> &char::DeviceIdRegionOwner {
+        &REGIONS.get().unwrap().console
+    }
+}
+
 pub(super) fn init_in_first_process() -> Result<()> {
-    // These independently named ranges share majors with other TTY drivers.
-    // The reservations are held for the lifetime of the kernel.
-    let _regions = ManuallyDrop::new([
-        char::acquire_device_id(
-            Tty0Device.id().major(),
-            Tty0Device.id().minor(),
-            "/dev/vc/0",
-        )?,
-        char::acquire_device_id(TtyDevice.id().major(), TtyDevice.id().minor(), "/dev/tty")?,
-        char::acquire_device_id(
-            CONSOLE_DEVICE_ID.major(),
-            CONSOLE_DEVICE_ID.minor(),
-            "/dev/console",
-        )?,
-    ]);
+    REGIONS.try_call_once(|| -> Result<_> {
+        Ok(TtyDeviceRegions {
+            tty0: char::acquire_device_id(TTY0_DEVICE_ID, "/dev/vc/0")?,
+            tty: char::acquire_device_id(TTY_DEVICE_ID, "/dev/tty")?,
+            console: char::acquire_device_id(CONSOLE_DEVICE_ID, "/dev/console")?,
+        })
+    })?;
+
     char::register(Arc::new(Tty0Device))?;
     char::register(Arc::new(TtyDevice))?;
     char::register(SystemConsole::singleton().clone())?;
