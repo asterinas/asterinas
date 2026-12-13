@@ -83,13 +83,52 @@ macro_rules! debug {
             [const { $crate::log::LogSite::new(__MODULE, ::core::file!(), ::core::line!()) }; __DEBUG as usize];
 
         if let Some(site) = __SITE.first() {
-            let flags = site.flags();
-            if flags.contains($crate::log::DebugFlags::PRINT) {
+            let load_enabled_flags_fn = || {
+                let flags = site.flags();
+                flags.contains($crate::log::DebugFlags::PRINT).then_some(flags)
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let flags = load_enabled_flags_fn();
+            #[cfg(target_arch = "x86_64")]
+            let flags = if const { __DEBUG && $crate::log::__native_debug_site(__MODULE) } {
+                // Syscall entry points run in task context and cannot be entered by
+                // NMI, machine check, or the patch rendezvous.
+                let enabled = 'branch: {
+                    // SAFETY: Both instructions preserve registers, flags and stack.
+                    // The compiler knows both successors. The table refers only to
+                    // this slot, its label and the macro's own static descriptor.
+                    unsafe {
+                        ::core::arch::asm!(
+                            "2: .byte 0x0f, 0x1f, 0x44, 0, 0",
+                            ".pushsection .code_patch_branches, \"a\", @progbits",
+                            ".balign 4",
+                            ".long 2b - .",
+                            ".long {on} - .",
+                            ".long {key} - .",
+                            ".popsection",
+                            on = label { break 'branch true },
+                            key = sym __SITE,
+                            options(nostack, preserves_flags),
+                        );
+                    }
+                    false
+                };
+                // During an update the slot may change before the flags do.
+                // Use the same snapshot for printing and formatting.
+                enabled.then(load_enabled_flags_fn).flatten()
+            } else {
+                load_enabled_flags_fn()
+            };
+
+            if let Some(flags) = flags {
                 // The `f` flag infers the enclosing function from the suffix
                 // `...::function::__debug_marker` without calling the marker.
                 // This is best-effort because Rust does not guarantee the format.
                 fn __debug_marker() {}
-                $crate::log::__write_debug(site, flags, ::core::any::type_name_of_val(&__debug_marker), format_args!($($arg)+));
+                $crate::log::__write_debug(
+                    site, flags, ::core::any::type_name_of_val(&__debug_marker),
+                    format_args!($($arg)+),
+                );
             }
         }
     }};

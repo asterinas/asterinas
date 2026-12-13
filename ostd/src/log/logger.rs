@@ -258,6 +258,25 @@ fn apply_update(selection: Selection, update: FlagUpdate) -> Result<(), LoggingO
 
 // Called under LOG_CONFIG_LOCK, including when set_max_level turns logging off.
 fn update_sites(selection: Selection, update: FlagUpdate) {
+    // Formatting-only changes never touch instructions or send IPIs.
+    #[cfg(target_arch = "x86_64")]
+    if let Some(enabled) = match update {
+        FlagUpdate::Replace(flags) => Some(flags.contains(DebugFlags::PRINT)),
+        FlagUpdate::Add(flags) => flags.contains(DebugFlags::PRINT).then_some(true),
+        FlagUpdate::Remove(flags) => flags.contains(DebugFlags::PRINT).then_some(false),
+    } {
+        super::static_key::update(|key| match selection {
+            Selection::All => Some(enabled),
+            Selection::Selected(sites) => sites
+                .iter()
+                .any(|site| {
+                    core::ptr::from_ref(*site).addr() == key
+                        && site.flags().contains(DebugFlags::PRINT) != enabled
+                })
+                .then_some(enabled),
+        });
+    }
+
     match selection {
         Selection::All => {
             for site in site::sites() {

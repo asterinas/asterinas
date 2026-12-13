@@ -2,6 +2,7 @@
 
 mod bin;
 mod grub;
+mod jump_labels;
 mod qcow2;
 
 use std::{
@@ -148,6 +149,21 @@ pub fn do_cached_build(
         &cargo_target_directory,
         &rustflags,
     );
+
+    if matches!(config.target_arch, Arch::X86_64) && build.profile == "release" {
+        let path = aster_elf.path();
+        match jump_labels::check_x86_jump_labels(path) {
+            Ok(0) => println!("x86 jump-label check: no sites"),
+            Ok(count) => println!("x86 jump-label check: {count} entries verified"),
+            Err(error) => {
+                error_msg!(
+                    "x86 jump-label check failed for {}: {error}",
+                    path.display()
+                );
+                process::exit(Errno::ExecuteCommand as _);
+            }
+        }
+    }
 
     // Check the existing bundle's reusability
     if let Some(existing_bundle) = get_reusable_existing_bundle(&bundle_path, config, action)
