@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "../../common/test.h"
@@ -130,6 +131,27 @@ FN_TEST(readlink_regular_file_einval)
 	TEST_ERRNO(readlink(file, buf, sizeof(buf)), EINVAL);
 
 	unlink_if_exists(file);
+}
+END_TEST()
+
+FN_TEST(readlink_negative_bufsiz_einval)
+{
+	const char *link = BASE_DIR "/negative_bufsiz_link";
+	const char *target = BASE_DIR "/negative_bufsiz_target";
+	char buf[PATH_MAX];
+
+	TEST_SUCC(symlink(target, link));
+
+	// Linux declares bufsiz as a signed int and rejects bufsiz <= 0 with
+	// EINVAL. A negative length passed through a direct syscall must fail
+	// even though the raw argument register looks like a huge positive size_t.
+	TEST(syscall(SYS_readlink, link, buf, -1L), EINVAL, _ret == -1);
+	TEST(syscall(SYS_readlink, link, buf, (long)INT_MIN), EINVAL, _ret == -1);
+
+	// 0x1_0000_0000 truncates to 0 under the Linux int ABI, hence EINVAL too.
+	TEST(syscall(SYS_readlink, link, buf, 0x100000000L), EINVAL, _ret == -1);
+
+	unlink_if_exists(link);
 }
 END_TEST()
 
