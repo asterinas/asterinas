@@ -908,6 +908,7 @@ impl RamInode {
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
         target_meta.dec_nlinks();
+        target_meta.set_ctime(now);
 
         Ok(true)
     }
