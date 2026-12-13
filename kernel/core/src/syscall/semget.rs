@@ -9,6 +9,10 @@ pub(super) fn sys_semget(
     semflg: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    if nsems < 0 {
+        return Err(errno!(EINVAL, "the number of semaphores is negative"));
+    }
+
     let num_sems = nsems as usize;
     let flags = IpcFlags::from_bits_truncate(semflg.cast_unsigned());
     let mode: u16 = (semflg.cast_unsigned() & 0x1FF) as u16;
