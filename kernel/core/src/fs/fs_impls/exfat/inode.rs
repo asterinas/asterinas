@@ -641,6 +641,16 @@ impl ExfatInodeInner {
         Ok(())
     }
 
+    fn update_mtime_and_ctime(&mut self) -> Result<()> {
+        let now = DosTimestamp::now()?;
+        self.mtime = now;
+        self.ctime = now;
+        Ok(())
+    }
+
+    /// Updates all three timestamps of a directory after an entry is removed.
+    ///
+    /// Linux exFAT also updates `atime` in this case.
     fn update_atime_mtime_and_ctime(&mut self) -> Result<()> {
         let now = DosTimestamp::now()?;
         self.atime = now;
@@ -761,7 +771,7 @@ impl ExfatInode {
         {
             let mut inner = inner.upgrade();
 
-            inner.update_atime_mtime_and_ctime()?;
+            inner.update_mtime_and_ctime()?;
             inner.size = new_size;
         }
 
@@ -844,7 +854,7 @@ impl ExfatInode {
 
         {
             let mut inner = inner.upgrade();
-            inner.update_atime_mtime_and_ctime()?;
+            inner.update_mtime_and_ctime()?;
             inner.size = new_size;
 
             // Evict pages that may have been brought in by concurrent readahead.
@@ -1626,7 +1636,7 @@ impl Inode for ExfatInode {
         let result = self.add_entry(name, type_, mode, &fs_guard)?;
         let _ = fs.insert_inode(result.clone());
 
-        self.inner.write().update_atime_mtime_and_ctime()?;
+        self.inner.write().update_mtime_and_ctime()?;
 
         let inner = self.inner.read();
 
@@ -1787,8 +1797,8 @@ impl Inode for ExfatInode {
             new_dir_inode.delete_inode(&exist_inode, true, &fs_guard)?;
         }
         // Update the times.
-        self.inner.write().update_atime_mtime_and_ctime()?;
-        new_dir_inode.inner.write().update_atime_mtime_and_ctime()?;
+        self.inner.write().update_mtime_and_ctime()?;
+        new_dir_inode.inner.write().update_mtime_and_ctime()?;
         // Sync
         if self.inner.read().is_sync() || new_dir_inode.inner.read().is_sync() {
             // TODO: what if fs crashed between syncing?
