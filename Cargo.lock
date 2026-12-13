@@ -2051,16 +2051,6 @@ dependencies = [
 
 [[package]]
 name = "uefi-raw"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3775e5934877acaef4b00f254f252df1e2266903c31e51455c117f4f2824eda"
-dependencies = [
- "bitflags 2.13.0",
- "uguid",
-]
-
-[[package]]
-name = "uefi-raw"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3636327a6d88a38c0f2567fb695ec7ba27b3483d1877730486605aa0866da201"
