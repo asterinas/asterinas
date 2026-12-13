@@ -14,21 +14,30 @@ pub(super) fn sys_mprotect(
     perms: u64,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    let vm_perms = VmPerms::from_user_bits(perms as u32)?;
-    debug!(
-        "addr = 0x{:x}, len = 0x{:x}, perms = {:?}",
-        addr, len, vm_perms
-    );
-
     // According to Linux behavior,
     // <https://elixir.bootlin.com/linux/v6.0.9/source/mm/mprotect.c#L681>,
     // `addr` is checked even if `len` is 0.
     if !addr.is_multiple_of(PAGE_SIZE) {
         return Err(errno!(EINVAL, "the mapping address is not aligned"));
     }
+    // According to Linux behavior, mprotect returns 0 for a zero length without
+    // validating the protection flags, so the `prot` checks below must not be
+    // performed in that case.
     if len == 0 {
         return Ok(SyscallReturn::Return(0));
     }
+
+    // Linux passes `prot` as an `unsigned long` and never truncates it, so the
+    // protection bits that do not fit into 32 bits must be rejected instead of
+    // being silently dropped.
+    if perms > u32::MAX as u64 {
+        return Err(errno!(EINVAL, "the protection flags are invalid"));
+    }
+    let vm_perms = VmPerms::from_user_bits(perms as u32)?;
+    debug!(
+        "addr = 0x{:x}, len = 0x{:x}, perms = {:?}",
+        addr, len, vm_perms
+    );
     if VMAR_CAP_ADDR.checked_sub(addr).is_none_or(|gap| gap < len) {
         // FIXME: Linux returns `ENOMEM` if `(addr + len).align_up(PAGE_SIZE)` overflows. Here, we
         // perform a stricter validation.
