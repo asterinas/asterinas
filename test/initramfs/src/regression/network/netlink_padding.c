@@ -46,7 +46,8 @@ static struct link_request following = {
 
 FN_BEFORE_ALL(netlink_socket)
 {
-	loopback_index = ASSERT_RES(if_nametoindex("lo"), _ret != 0);
+	loopback_index = if_nametoindex("lo");
+	ASSERT(loopback_index != 0);
 	following.ifi.ifi_index = loopback_index;
 
 	sock_fd = ASSERT_SUCC(

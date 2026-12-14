@@ -18,8 +18,9 @@ FN_TEST(short_write_should_not_leak_uninit_cache_page)
 	char *buf;
 	int fd;
 
-	buf = ASSERT_SUCC(mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
-			       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	buf = mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ASSERT(buf != MAP_FAILED);
 	ASSERT_SUCC(munmap(buf + PAGE_SIZE, PAGE_SIZE));
 
 	// Write a page to the disk via O_DIRECT.

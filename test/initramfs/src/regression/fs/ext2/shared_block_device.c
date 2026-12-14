@@ -21,12 +21,12 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void unlink_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(create_mount_dirs)
@@ -67,7 +67,7 @@ FN_TEST(mounts_of_same_block_device_share_filesystem)
 	file_fd = ASSERT_SUCC(open(SECONDARY_FILE, O_RDONLY));
 	ASSERT_RES(read(file_fd, buffer, sizeof(buffer)),
 		   _ret == (ssize_t)payload_len);
-	ASSERT_RES(memcmp(buffer, payload, payload_len), _ret == 0);
+	ASSERT(memcmp(buffer, payload, payload_len) == 0);
 	ASSERT_SUCC(close(file_fd));
 
 	/* Removing the file from the secondary mount must remove the same inode. */

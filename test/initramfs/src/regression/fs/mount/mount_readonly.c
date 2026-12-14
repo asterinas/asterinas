@@ -74,22 +74,20 @@ FN_TEST(readonly_rejects_writable_opens_and_truncate)
 			O_RDONLY | O_TRUNC,
 		};
 		for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
-			ASSERT_RES(open(ALIAS "/file", flags[i], 0666),
-				   _ret == -1 && errno == EROFS);
+			ASSERT_ERRNO(open(ALIAS "/file", flags[i], 0666),
+				     EROFS);
 		}
 
-		ASSERT_RES(truncate(ALIAS "/file", 0),
-			   _ret == -1 && errno == EROFS);
-		ASSERT_RES(truncate(ALIAS "/file", sizeof(CONTENT) - 1),
-			   _ret == -1 && errno == EROFS);
+		ASSERT_ERRNO(truncate(ALIAS "/file", 0), EROFS);
+		ASSERT_ERRNO(truncate(ALIAS "/file", sizeof(CONTENT) - 1),
+			     EROFS);
 
 		int fd = ASSERT_SUCC(open(ALIAS "/file", O_RDONLY));
 
 		char buf[sizeof(CONTENT)] = { 0 };
 		ASSERT_RES(read(fd, buf, sizeof(buf)),
 			   _ret == sizeof(CONTENT) - 1);
-		ASSERT_RES(memcmp(buf, CONTENT, sizeof(CONTENT) - 1),
-			   _ret == 0);
+		ASSERT(memcmp(buf, CONTENT, sizeof(CONTENT) - 1) == 0);
 
 		struct stat st = { 0 };
 		ASSERT_RES(fstat(fd, &st),
@@ -143,8 +141,7 @@ FN_TEST(readonly_rejects_xattr_changes)
 	char value[sizeof(XATTR_VALUE)] = { 0 };
 	ASSERT_RES(getxattr(ALIAS "/file", XATTR_NAME, value, sizeof(value)),
 		   _ret == sizeof(XATTR_VALUE) - 1);
-	ASSERT_RES(memcmp(value, XATTR_VALUE, sizeof(XATTR_VALUE) - 1),
-		   _ret == 0);
+	ASSERT(memcmp(value, XATTR_VALUE, sizeof(XATTR_VALUE) - 1) == 0);
 
 	ASSERT_SUCC(close(fd));
 }

@@ -20,9 +20,9 @@ FN_TEST(reboot_requires_cap_sys_boot)
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_BOOT);
-		ASSERT_RES(syscall(SYS_reboot, LINUX_REBOOT_MAGIC1,
-				   LINUX_REBOOT_MAGIC2, 0xdeadbeefU, 0),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(syscall(SYS_reboot, LINUX_REBOOT_MAGIC1,
+				     LINUX_REBOOT_MAGIC2, 0xdeadbeefU, 0),
+			     EPERM);
 		_exit(EXIT_SUCCESS);
 	}
 

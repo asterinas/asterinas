@@ -20,9 +20,9 @@
 FN_BEFORE_ALL(create_chroot_env)
 {
 	// Create chroot target structure
-	ASSERT_RES(mkdir("/foo", 0755), _ret >= 0 || errno == EEXIST);
-	ASSERT_RES(mkdir("/foo/proc", 0755), _ret >= 0 || errno == EEXIST);
-	ASSERT_RES(mkdir("/foo/nix", 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir("/foo", 0755) >= 0 || errno == EEXIST);
+	ASSERT(mkdir("/foo/proc", 0755) >= 0 || errno == EEXIST);
+	ASSERT(mkdir("/foo/nix", 0755) >= 0 || errno == EEXIST);
 
 	// Perform bind mounts
 	ASSERT_SUCC(mount("proc", "/foo/proc", "proc", 0, ""));
@@ -32,7 +32,8 @@ FN_BEFORE_ALL(create_chroot_env)
 // Helper function to check if a directory does NOT contain a specific entry
 static int dir_not_contains(const char *path, const char *entry_name)
 {
-	DIR *dir = ASSERT_SUCC(opendir(path));
+	DIR *dir = opendir(path);
+	ASSERT(dir != NULL);
 	struct dirent *entry;
 	while ((entry = readdir(dir)) != NULL) {
 		if (strcmp(entry->d_name, entry_name) == 0) {
@@ -68,7 +69,7 @@ FN_TEST(chroot_requires_cap_sys_chroot)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_CHROOT);
-		ASSERT_RES(chroot("/foo"), _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(chroot("/foo"), EPERM);
 
 		exit(EXIT_SUCCESS);
 	} else {
@@ -84,7 +85,8 @@ FN_TEST(chroot_getcwd)
 		ASSERT_SUCC(chdir("/"));
 
 		char cwd[PATH_MAX];
-		ASSERT_RES(getcwd(cwd, sizeof(cwd)), strcmp(cwd, "/") == 0);
+		ASSERT(getcwd(cwd, sizeof(cwd)) != NULL);
+		ASSERT(strcmp(cwd, "/") == 0);
 
 		exit(EXIT_SUCCESS);
 	} else {
@@ -105,7 +107,8 @@ FN_TEST(chroot_chdir)
 
 		// Verify we are still at root
 		char cwd[PATH_MAX];
-		ASSERT_RES(getcwd(cwd, sizeof(cwd)), strcmp(cwd, "/") == 0);
+		ASSERT(getcwd(cwd, sizeof(cwd)) != NULL);
+		ASSERT(strcmp(cwd, "/") == 0);
 
 		exit(EXIT_SUCCESS);
 	} else {
@@ -148,7 +151,7 @@ FN_TEST(chroot_fd_escape)
 
 		// But we should be able to see 'foo' directory by listing parent
 		ASSERT_SUCC(chdir(".."));
-		ASSERT_RES(dir_not_contains(".", "foo"), _ret == -1);
+		ASSERT(dir_not_contains(".", "foo") == -1);
 
 		ASSERT_SUCC(close(pre_chroot_fd));
 		exit(EXIT_SUCCESS);

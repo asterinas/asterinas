@@ -29,9 +29,9 @@ static void make_proc_fd_path(char *buffer, int fd)
 
 static void cleanup_test_files(void)
 {
-	ASSERT_RES(unlink(source), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(unlink(other), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(unlink(target), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(source) == 0 || errno == ENOENT);
+	ASSERT(unlink(other) == 0 || errno == ENOENT);
+	ASSERT(unlink(target) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(set_paths)

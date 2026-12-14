@@ -33,17 +33,17 @@ static const char *get_test_tmpdir(void)
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_file_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret >= 0 || errno == ENOENT);
+	ASSERT(unlink(path) >= 0 || errno == ENOENT);
 }
 
 static void remove_dir_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret >= 0 || errno == ENOENT);
+	ASSERT(rmdir(path) >= 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(prepare_name_max_env)
@@ -67,7 +67,7 @@ FN_BEFORE_ALL(prepare_name_max_env)
 	struct statfs st;
 	ASSERT_RES(statfs(base_dir, &st), _ret == 0);
 	name_max = (size_t)st.f_namelen;
-	ASSERT_RES(name_max, name_max > 0 && name_max < PATH_MAX);
+	ASSERT(name_max > 0 && name_max < PATH_MAX);
 
 	memset(name_valid, 'a', name_max);
 	name_valid[name_max] = '\0';
@@ -81,7 +81,7 @@ FN_BEFORE_ALL(prepare_name_max_env)
 	memset(name_large, 'd', name_max + 256);
 	name_large[name_max + 256] = '\0';
 
-	ASSERT_RES(getcwd(orig_cwd, sizeof(orig_cwd)), _ret != NULL);
+	ASSERT(getcwd(orig_cwd, sizeof(orig_cwd)) != NULL);
 	ASSERT_SUCC(chdir(base_dir));
 }
 

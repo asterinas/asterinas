@@ -14,17 +14,17 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void unlink_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 static void rmdir_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(prepare_base_dir)
@@ -48,14 +48,14 @@ FN_TEST(symlink_short_roundtrip)
 	ASSERT_RES(readlink(link, buf, sizeof(buf)),
 		   _ret == (ssize_t)strlen(file));
 	buf[strlen(file)] = '\0';
-	ASSERT_RES(strcmp(buf, file), _ret == 0);
+	ASSERT(strcmp(buf, file) == 0);
 
 	// Open via symlink and verify content
 	char rbuf[64];
 	fd = ASSERT_SUCC(open(link, O_RDONLY));
 	ASSERT_RES(read(fd, rbuf, sizeof(rbuf)), _ret == (ssize_t)strlen(data));
 	rbuf[strlen(data)] = '\0';
-	ASSERT_RES(strcmp(rbuf, data), _ret == 0);
+	ASSERT(strcmp(rbuf, data) == 0);
 	ASSERT_SUCC(close(fd));
 
 	unlink_if_exists(link);
@@ -85,7 +85,7 @@ FN_TEST(symlink_long_roundtrip)
 	ASSERT_SUCC(close(fd));
 
 	// Verify the target path is indeed > 60 chars
-	ASSERT_RES(strlen(target), _ret > 60);
+	ASSERT(strlen(target) > 60);
 
 	ASSERT_SUCC(symlink(target, link));
 
@@ -93,7 +93,7 @@ FN_TEST(symlink_long_roundtrip)
 	ASSERT_RES(readlink(link, buf, sizeof(buf)),
 		   _ret == (ssize_t)strlen(target));
 	buf[strlen(target)] = '\0';
-	ASSERT_RES(strcmp(buf, target), _ret == 0);
+	ASSERT(strcmp(buf, target) == 0);
 
 	unlink_if_exists(link);
 	unlink_if_exists(target);

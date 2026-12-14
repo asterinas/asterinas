@@ -388,8 +388,7 @@ FN_TEST(send_and_recv_large_buffer)
 	memset(receive_buf, 'y', sizeof(receive_buf));
 	ASSERT_RES(recv(receiver, receive_buf, sizeof(receive_buf), 0),
 		   _ret == sizeof(receive_buf));
-	ASSERT_RES(memcmp(send_buf, receive_buf, sizeof(receive_buf)),
-		   _ret == 0);
+	ASSERT(memcmp(send_buf, receive_buf, sizeof(receive_buf)) == 0);
 
 	ASSERT_SUCC(close(receiver));
 	ASSERT_SUCC(close(sender));

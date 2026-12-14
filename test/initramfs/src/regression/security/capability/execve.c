@@ -72,7 +72,8 @@ static void copy_child_to_fd(int dst_fd)
 
 static char *copy_child_to_exec_template(const char *template)
 {
-	char *exec_path = ASSERT_RES(strdup(template), _ret != NULL);
+	char *exec_path = strdup(template);
+	ASSERT(exec_path != NULL);
 	int dst_fd = ASSERT_SUCC(mkstemp(exec_path));
 
 	copy_child_to_fd(dst_fd);
@@ -638,9 +639,9 @@ FN_TEST(file_caps_bounding_set_eperm)
 		ASSERT_SUCC(
 			prctl(PR_CAPBSET_DROP, CAP_NET_BIND_SERVICE, 0, 0, 0));
 		ASSERT_SUCC(setresuid(nobody, nobody, nobody));
-		ASSERT_RES(execl(child_path, child_path, CAPS_NONE, CAPS_NONE,
-				 CAPS_NONE, NULL),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(execl(child_path, child_path, CAPS_NONE, CAPS_NONE,
+				   CAPS_NONE, NULL),
+			     EPERM);
 		_exit(EXIT_SUCCESS);
 	}
 
@@ -656,7 +657,8 @@ FN_TEST(file_caps_ignored_on_shebang_script)
 		.data[0].permitted = 1U << CAP_NET_BIND_SERVICE,
 	};
 	char template[] = "/tmp/file_caps_scriptXXXXXX";
-	char *script_path = ASSERT_RES(strdup(template), _ret != NULL);
+	char *script_path = strdup(template);
+	ASSERT(script_path != NULL);
 	int script_fd = ASSERT_SUCC(mkstemp(script_path));
 	pid_t pid;
 	int status;
@@ -734,11 +736,11 @@ FN_TEST(file_caps_require_setfcap)
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SETFCAP);
-		ASSERT_RES(setxattr(child_path, SECURITY_CAPABILITY_XATTR,
-				    &file_caps, sizeof(file_caps), 0),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(removexattr(child_path, SECURITY_CAPABILITY_XATTR),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(setxattr(child_path, SECURITY_CAPABILITY_XATTR,
+				      &file_caps, sizeof(file_caps), 0),
+			     EPERM);
+		ASSERT_ERRNO(removexattr(child_path, SECURITY_CAPABILITY_XATTR),
+			     EPERM);
 		_exit(EXIT_SUCCESS);
 	}
 
@@ -768,9 +770,9 @@ FN_TEST(file_caps_modify_does_not_require_dac_write_permission)
 				    0),
 			   _ret == sizeof(file_caps));
 		ASSERT_SUCC(removexattr(exec_path, SECURITY_CAPABILITY_XATTR));
-		ASSERT_RES(getxattr(exec_path, SECURITY_CAPABILITY_XATTR, NULL,
-				    0),
-			   _ret == -1 && errno == ENODATA);
+		ASSERT_ERRNO(getxattr(exec_path, SECURITY_CAPABILITY_XATTR,
+				      NULL, 0),
+			     ENODATA);
 		_exit(EXIT_SUCCESS);
 	}
 
@@ -903,13 +905,11 @@ TEST_FILE_CAPS_PRESERVED_AFTER_DENIED_MUTATION(
 
 FN_TEST(file_caps_setid_clearing_honors_fsetid_and_file_group)
 {
-	ASSERT_RES(setid_bits_after_child_pwrite(06750, getegid(), false,
-						 false),
-		   _ret == (S_ISUID | S_ISGID));
-	ASSERT_RES(setid_bits_after_child_pwrite(06750, getegid(), true, false),
-		   _ret == 0);
-	ASSERT_RES(setid_bits_after_child_pwrite(02640, getegid(), true, false),
-		   _ret == S_ISGID);
-	ASSERT_RES(setid_bits_after_child_pwrite(02640, nobody, true, true),
-		   _ret == 0);
+	ASSERT(setid_bits_after_child_pwrite(06750, getegid(), false, false) ==
+	       (S_ISUID | S_ISGID));
+	ASSERT(setid_bits_after_child_pwrite(06750, getegid(), true, false) ==
+	       0);
+	ASSERT(setid_bits_after_child_pwrite(02640, getegid(), true, false) ==
+	       S_ISGID);
+	ASSERT(setid_bits_after_child_pwrite(02640, nobody, true, true) == 0);
 }

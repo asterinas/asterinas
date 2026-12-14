@@ -195,16 +195,21 @@ struct thread_probe {
 	pid_t tid;
 };
 
+/* One participant gets PTHREAD_BARRIER_SERIAL_THREAD instead of zero. */
+static void wait_at_barrier(pthread_barrier_t *barrier)
+{
+	int rc = pthread_barrier_wait(barrier);
+	ASSERT(rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD);
+}
+
 static void *unshare_cgroup_ns_thread(void *arg)
 {
 	struct thread_probe *probe = arg;
 
 	probe->tid = ASSERT_SUCC(syscall(SYS_gettid));
 	ASSERT_SUCC(unshare(CLONE_NEWCGROUP));
-	ASSERT_RES(pthread_barrier_wait(&probe->ready),
-		   _ret == 0 || _ret == PTHREAD_BARRIER_SERIAL_THREAD);
-	ASSERT_RES(pthread_barrier_wait(&probe->release),
-		   _ret == 0 || _ret == PTHREAD_BARRIER_SERIAL_THREAD);
+	wait_at_barrier(&probe->ready);
+	wait_at_barrier(&probe->release);
 
 	return NULL;
 }
@@ -236,21 +241,21 @@ FN_TEST(cgroup_namespace_stays_thread_local)
 
 	ASSERT_SUCC(read_self_cgroup_ns_inode(&main_before));
 
-	ASSERT_SUCC(pthread_barrier_init(&probe.ready, NULL, 2));
-	ASSERT_SUCC(pthread_barrier_init(&probe.release, NULL, 2));
-	ASSERT_SUCC(pthread_create(&thread, NULL, unshare_cgroup_ns_thread,
-				   &probe));
+	ASSERT(pthread_barrier_init(&probe.ready, NULL, 2) == 0);
+	ASSERT(pthread_barrier_init(&probe.release, NULL, 2) == 0);
+	ASSERT(pthread_create(&thread, NULL, unshare_cgroup_ns_thread,
+			      &probe) == 0);
 
-	ASSERT_SUCC(pthread_barrier_wait(&probe.ready));
+	wait_at_barrier(&probe.ready);
 	ASSERT_RES(read_self_cgroup_ns_inode(&main_after),
 		   main_before == main_after);
 	ASSERT_RES(read_task_cgroup_ns_inode(probe.tid, &worker_ns),
 		   worker_ns != main_after);
-	ASSERT_SUCC(pthread_barrier_wait(&probe.release));
+	wait_at_barrier(&probe.release);
 
-	ASSERT_SUCC(pthread_join(thread, NULL));
-	ASSERT_SUCC(pthread_barrier_destroy(&probe.ready));
-	ASSERT_SUCC(pthread_barrier_destroy(&probe.release));
+	ASSERT(pthread_join(thread, NULL) == 0);
+	ASSERT(pthread_barrier_destroy(&probe.ready) == 0);
+	ASSERT(pthread_barrier_destroy(&probe.release) == 0);
 }
 
 /*

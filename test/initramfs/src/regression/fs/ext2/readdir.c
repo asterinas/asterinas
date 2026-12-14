@@ -14,17 +14,17 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 static void unlink_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(setup_base_dir)
@@ -45,7 +45,8 @@ FN_TEST(readdir_seekdir_resume)
 		ASSERT_SUCC(close(fd));
 	}
 
-	DIR *dp = ASSERT_SUCC(opendir(dir));
+	DIR *dp = opendir(dir);
+	ASSERT(dp != NULL);
 
 	struct dirent *ent;
 	int skip = 3;
@@ -61,12 +62,13 @@ FN_TEST(readdir_seekdir_resume)
 			 ent->d_name);
 	closedir(dp);
 
-	dp = ASSERT_SUCC(opendir(dir));
+	dp = opendir(dir);
+	ASSERT(dp != NULL);
 
 	seekdir(dp, saved_pos);
 	ent = readdir(dp);
 	if (ent)
-		ASSERT_RES(strcmp(ent->d_name, first_remaining), _ret == 0);
+		ASSERT(strcmp(ent->d_name, first_remaining) == 0);
 	closedir(dp);
 
 	for (int i = num_files - 1; i >= 0; i--) {
@@ -82,7 +84,8 @@ FN_TEST(mkdir_contains_dot_dotdot)
 
 	ensure_dir(dir);
 
-	DIR *dp = ASSERT_SUCC(opendir(dir));
+	DIR *dp = opendir(dir);
+	ASSERT(dp != NULL);
 
 	struct dirent *ent;
 	int count = 0;
@@ -96,9 +99,9 @@ FN_TEST(mkdir_contains_dot_dotdot)
 	}
 	closedir(dp);
 
-	ASSERT_RES(count, _ret == 2);
-	ASSERT_RES(found_dot, _ret == 1);
-	ASSERT_RES(found_dotdot, _ret == 1);
+	ASSERT(count == 2);
+	ASSERT(found_dot == 1);
+	ASSERT(found_dotdot == 1);
 
 	remove_if_exists(dir);
 }
@@ -117,14 +120,15 @@ FN_TEST(dir_growth_many_files)
 		ASSERT_SUCC(close(fd));
 	}
 
-	DIR *dp = ASSERT_SUCC(opendir(dir));
+	DIR *dp = opendir(dir);
+	ASSERT(dp != NULL);
 
 	int count = 0;
 	while (readdir(dp) != NULL)
 		count++;
 	closedir(dp);
 
-	ASSERT_RES(count, _ret == num_files + 2);
+	ASSERT(count == num_files + 2);
 
 	for (int i = num_files - 1; i >= 0; i--) {
 		snprintf(path, sizeof(path), "%s/file_%03d", dir, i);

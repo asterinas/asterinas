@@ -198,7 +198,7 @@ FN_TEST(hwrng_poll_reports_in_and_out)
 	};
 
 	ASSERT_RES(poll(&pfd, 1, HWRNG_POLL_TIMEOUT_MS), _ret == 1);
-	ASSERT_RES(pfd.revents, _ret == (POLLIN | POLLOUT));
+	ASSERT(pfd.revents == (POLLIN | POLLOUT));
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == sizeof(buf));
 
 	ASSERT_SUCC(close(fd));
@@ -254,13 +254,13 @@ FN_TEST(hwrng_nonblock_eagain_or_immediate_data)
 			break;
 		}
 
-		ASSERT_RES(nonblock_ret, _ret > 0);
+		ASSERT(nonblock_ret > 0);
 		saw_immediate_data = true;
 
 		ASSERT_SUCC(close(fd));
 	}
 
-	ASSERT_RES(saw_eagain || saw_immediate_data, _ret);
+	ASSERT(saw_eagain || saw_immediate_data);
 }
 
 FN_TEST(hwrng_nonblock_succeeds_after_cache_prime)
@@ -294,7 +294,7 @@ FN_TEST(hwrng_small_read_boundaries)
 			total_read += sizes[i];
 		}
 	}
-	ASSERT_RES(total_read, _ret >= HWRNG_LARGE_READ_SIZE);
+	ASSERT(total_read >= HWRNG_LARGE_READ_SIZE);
 
 	ASSERT_SUCC(close(fd));
 }
@@ -315,8 +315,8 @@ FN_TEST(hwrng_smoke_basic_content_checks)
 	ASSERT_RES(is_repeating_u32_pattern(buf, sizeof(buf)), _ret == 0);
 
 	set_bits = count_set_bits(buf, sizeof(buf));
-	ASSERT_RES(set_bits, _ret >= sizeof(buf) * CHAR_BIT * 40 / 100 &&
-				     _ret <= sizeof(buf) * CHAR_BIT * 60 / 100);
+	ASSERT(set_bits >= sizeof(buf) * CHAR_BIT * 40 / 100 &&
+	       set_bits <= sizeof(buf) * CHAR_BIT * 60 / 100);
 
 	ASSERT_SUCC(close(fd));
 }

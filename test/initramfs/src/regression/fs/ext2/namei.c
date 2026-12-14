@@ -19,7 +19,7 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_file_if_exists(const char *path)
@@ -111,7 +111,7 @@ FN_TEST(rename_cross_dir_replace)
 		   _ret == (ssize_t)sizeof(src_data));
 	ASSERT_SUCC(close(fd));
 
-	ASSERT_RES(strcmp(buf, src_data), _ret == 0);
+	ASSERT(strcmp(buf, src_data) == 0);
 
 	ASSERT_SUCC(unlink(dst));
 	ASSERT_SUCC(rmdir(DIR_B));

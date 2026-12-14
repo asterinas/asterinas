@@ -30,7 +30,8 @@ static void get_child_path(char *path, size_t size)
 		readlink("/proc/self/exe", self_path, sizeof(self_path) - 1));
 	self_path[len] = '\0';
 
-	last_slash = ASSERT_RES(strrchr(self_path, '/'), _ret != NULL);
+	last_slash = strrchr(self_path, '/');
+	ASSERT(last_slash != NULL);
 	*last_slash = '\0';
 	ASSERT_RES(snprintf(path, size, "%s/%s", self_path, CHILD_NAME),
 		   _ret < (int)size);
@@ -38,7 +39,8 @@ static void get_child_path(char *path, size_t size)
 
 static void split_dirname(char *path, char **dir, char **name)
 {
-	char *last_slash = ASSERT_RES(strrchr(path, '/'), _ret != NULL);
+	char *last_slash = strrchr(path, '/');
+	ASSERT(last_slash != NULL);
 
 	*last_slash = '\0';
 	*dir = path;

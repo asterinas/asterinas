@@ -140,11 +140,10 @@ FN_TEST(non_owner_without_write_cannot_touch)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		ASSERT_RES(utime(TEST_FILE, NULL),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(utime(TEST_FILE, NULL), EACCES);
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_RES(child_exit_ok(pid), _ret);
+	ASSERT(child_exit_ok(pid));
 }
 
 FN_TEST(non_owner_with_write_can_touch)
@@ -158,7 +157,7 @@ FN_TEST(non_owner_with_write_can_touch)
 		ASSERT_SUCC(utime(TEST_FILE, NULL));
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_RES(child_exit_ok(pid), _ret);
+	ASSERT(child_exit_ok(pid));
 }
 
 FN_TEST(owner_without_write_can_touch)
@@ -172,7 +171,7 @@ FN_TEST(owner_without_write_can_touch)
 		ASSERT_SUCC(utime(TEST_FILE, NULL));
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_RES(child_exit_ok(pid), _ret);
+	ASSERT(child_exit_ok(pid));
 }
 
 FN_TEST(two_utime_now_values_are_a_touch_request)
@@ -188,11 +187,10 @@ FN_TEST(two_utime_now_values_are_a_touch_request)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		ASSERT_RES(utimensat(AT_FDCWD, TEST_FILE, times, 0),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(utimensat(AT_FDCWD, TEST_FILE, times, 0), EACCES);
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_RES(child_exit_ok(pid), _ret);
+	ASSERT(child_exit_ok(pid));
 }
 
 FN_TEST(non_owner_cannot_set_explicit_times)
@@ -208,11 +206,10 @@ FN_TEST(non_owner_cannot_set_explicit_times)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		ASSERT_RES(utimensat(AT_FDCWD, TEST_FILE, times, 0),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(utimensat(AT_FDCWD, TEST_FILE, times, 0), EPERM);
 		_exit(EXIT_SUCCESS);
 	}
-	ASSERT_RES(child_exit_ok(pid), _ret);
+	ASSERT(child_exit_ok(pid));
 }
 
 FN_TEST(cap_fowner_can_set_explicit_times)

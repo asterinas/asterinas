@@ -46,14 +46,16 @@ int exec_child()
 	int id, flag;
 
 	id = flag = -1;
-	ASSERT_RES(stat = fopen("/proc/self/stat", "r"), stat != NULL);
+	stat = fopen("/proc/self/stat", "r");
+	ASSERT(stat != NULL);
 	ASSERT_RES(fscanf(stat, "%d (execve_mt_paren) %n", &id, &flag),
 		   _ret == 1);
 	ASSERT_SUCC(fclose(stat));
 	ASSERT_RES(getpid(), _ret == id && flag != -1);
 
 	id = flag = -1;
-	ASSERT_RES(stat = fopen("/proc/thread-self/stat", "r"), stat != NULL);
+	stat = fopen("/proc/thread-self/stat", "r");
+	ASSERT(stat != NULL);
 	ASSERT_RES(fscanf(stat, "%d (execve_mt_paren) %n", &id, &flag),
 		   _ret == 1);
 	ASSERT_SUCC(fclose(stat));
@@ -103,11 +105,9 @@ FN_TEST(exec_in_main_thread)
 		struct info info = { .should_sleep = true };
 
 		pthread_t tid1;
-		ASSERT_RES(pthread_create(&tid1, NULL, &thread_slave, &info),
-			   _ret == 0);
+		ASSERT(pthread_create(&tid1, NULL, &thread_slave, &info) == 0);
 		pthread_t tid2;
-		ASSERT_RES(pthread_create(&tid2, NULL, &thread_slave, &info),
-			   _ret == 0);
+		ASSERT(pthread_create(&tid2, NULL, &thread_slave, &info) == 0);
 
 		exec_child();
 	}
@@ -127,12 +127,10 @@ FN_TEST(exec_in_slave_thread)
 
 		pthread_t tid1;
 		struct info info1 = { .should_sleep = true };
-		ASSERT_RES(pthread_create(&tid1, NULL, &thread_slave, &info1),
-			   _ret == 0);
+		ASSERT(pthread_create(&tid1, NULL, &thread_slave, &info1) == 0);
 		pthread_t tid2;
 		struct info info2 = { .should_sleep = false };
-		ASSERT_RES(pthread_create(&tid2, NULL, &thread_slave, &info2),
-			   _ret == 0);
+		ASSERT(pthread_create(&tid2, NULL, &thread_slave, &info2) == 0);
 
 		pthread_join(tid1, NULL);
 		pthread_join(tid2, NULL);
@@ -187,11 +185,9 @@ FN_TEST(clone_files)
 
 		struct info info = { .should_sleep = false };
 		pthread_t tid1;
-		ASSERT_RES(pthread_create(&tid1, NULL, &thread_slave, &info),
-			   _ret == 0);
+		ASSERT(pthread_create(&tid1, NULL, &thread_slave, &info) == 0);
 		pthread_t tid2;
-		ASSERT_RES(pthread_create(&tid2, NULL, &thread_slave, &info),
-			   _ret == 0);
+		ASSERT(pthread_create(&tid2, NULL, &thread_slave, &info) == 0);
 
 		pthread_join(tid1, NULL);
 		pthread_join(tid2, NULL);

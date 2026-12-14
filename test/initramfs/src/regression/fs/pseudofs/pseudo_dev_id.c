@@ -70,7 +70,7 @@ FN_TEST(pseudo_fs_dev_id_unique_per_mount)
 	// Test that each pseudo filesystem has a unique device ID
 	for (int i = 0; i < 6; i++) {
 		for (int j = i + 1; j < 6; j++) {
-			ASSERT_RES(dev_ids[i] != dev_ids[j], _ret);
+			ASSERT(dev_ids[i] != dev_ids[j]);
 		}
 	}
 }
@@ -83,9 +83,9 @@ FN_TEST(pseudo_fs_files_share_same_container_dev_id)
 	// Files in the same pseudo fs should share the same device ID
 	ASSERT_SUCC(get_dev_id("/proc/self", &dev_id_proc_self));
 	ASSERT_SUCC(get_dev_id("/proc/cpuinfo", &dev_id_proc_cpuinfo));
-	ASSERT_RES(dev_id_proc_self == dev_id_proc_cpuinfo, _ret);
+	ASSERT(dev_id_proc_self == dev_id_proc_cpuinfo);
 
 	ASSERT_SUCC(get_dev_id("/sys/kernel", &dev_id_sys_kernel));
 	ASSERT_SUCC(get_dev_id("/sys/fs", &dev_id_sys_fs));
-	ASSERT_RES(dev_id_sys_kernel == dev_id_sys_fs, _ret);
+	ASSERT(dev_id_sys_kernel == dev_id_sys_fs);
 }

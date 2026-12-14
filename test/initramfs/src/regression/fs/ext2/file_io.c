@@ -13,17 +13,17 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_dir_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 static void unlink_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(create_base_dir)
@@ -43,7 +43,7 @@ FN_TEST(write_close_reopen_read)
 
 	fd = ASSERT_SUCC(open(path, O_RDONLY));
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == (ssize_t)strlen(msg));
-	ASSERT_RES(memcmp(buf, msg, strlen(msg)), _ret == 0);
+	ASSERT(memcmp(buf, msg, strlen(msg)) == 0);
 	ASSERT_SUCC(close(fd));
 
 	unlink_if_exists(path);
@@ -63,7 +63,7 @@ FN_TEST(write_partial_block)
 
 	fd = ASSERT_SUCC(open(path, O_RDONLY));
 	ASSERT_RES(read(fd, rbuf, sizeof(rbuf)), _ret == sizeof(rbuf));
-	ASSERT_RES(memcmp(rbuf, wbuf, sizeof(wbuf)), _ret == 0);
+	ASSERT(memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
 	ASSERT_SUCC(close(fd));
 
 	unlink_if_exists(path);
@@ -84,7 +84,7 @@ FN_TEST(write_cross_block)
 
 	fd = ASSERT_SUCC(open(path, O_RDONLY));
 	ASSERT_RES(read(fd, rbuf, sizeof(rbuf)), _ret == sizeof(rbuf));
-	ASSERT_RES(memcmp(rbuf, wbuf, sizeof(wbuf)), _ret == 0);
+	ASSERT(memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
 	ASSERT_SUCC(close(fd));
 
 	unlink_if_exists(path);

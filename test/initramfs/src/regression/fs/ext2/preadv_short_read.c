@@ -80,18 +80,18 @@ static long count_invalid_reads(int read_fd)
 	return invalid;
 }
 
-#define TEST_PREADV_ORDER(read_fd)                                      \
-	do {                                                            \
-		pthread_t writers[NR_WRITERS];                          \
-		stop_requested = 0;                                     \
-		for (int i = 0; i < NR_WRITERS; i++)                    \
-			ASSERT_SUCC(pthread_create(&writers[i], NULL,   \
-						   append_and_truncate, \
-						   NULL));              \
-		ASSERT_RES(count_invalid_reads(read_fd), _ret == 0);    \
-		stop_requested = 1;                                     \
-		for (int i = 0; i < NR_WRITERS; i++)                    \
-			ASSERT_SUCC(pthread_join(writers[i], NULL));    \
+#define TEST_PREADV_ORDER(read_fd)                                   \
+	do {                                                         \
+		pthread_t writers[NR_WRITERS];                       \
+		stop_requested = 0;                                  \
+		for (int i = 0; i < NR_WRITERS; i++)                 \
+			ASSERT(pthread_create(&writers[i], NULL,     \
+					      append_and_truncate,   \
+					      NULL) == 0);           \
+		ASSERT_RES(count_invalid_reads(read_fd), _ret == 0); \
+		stop_requested = 1;                                  \
+		for (int i = 0; i < NR_WRITERS; i++)                 \
+			ASSERT(pthread_join(writers[i], NULL) == 0); \
 	} while (0)
 
 FN_TEST(preadv_fills_iovecs_in_order)

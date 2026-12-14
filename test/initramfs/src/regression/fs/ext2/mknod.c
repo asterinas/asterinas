@@ -45,25 +45,23 @@ FN_TEST(make_device_node_requires_cap_mknod)
 {
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		ASSERT_RES(unlink(NO_CAP_EXISTING_PATH),
-			   _ret == 0 || errno == ENOENT);
+		ASSERT(unlink(NO_CAP_EXISTING_PATH) == 0 || errno == ENOENT);
 		int existing_fd = ASSERT_SUCC(open(
 			NO_CAP_EXISTING_PATH, O_CREAT | O_EXCL | O_RDWR, 0666));
 		ASSERT_SUCC(close(existing_fd));
 
 		drop_capability(CAP_MKNOD);
 
-		ASSERT_RES(mknod(NO_CAP_EXISTING_PATH, S_IFCHR | 0666,
-				 makedev(1, 3)),
-			   _ret == -1 && errno == EEXIST);
-		ASSERT_RES(mknod(NO_CAP_CHAR_DEVICE_PATH, S_IFCHR | 0666,
-				 makedev(1, 3)),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(mknod(NO_CAP_BLOCK_DEVICE_PATH, S_IFBLK | 0666,
-				 makedev(8, 0)),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(unlink(NO_CAP_FIFO_PATH),
-			   _ret == 0 || errno == ENOENT);
+		ASSERT_ERRNO(mknod(NO_CAP_EXISTING_PATH, S_IFCHR | 0666,
+				   makedev(1, 3)),
+			     EEXIST);
+		ASSERT_ERRNO(mknod(NO_CAP_CHAR_DEVICE_PATH, S_IFCHR | 0666,
+				   makedev(1, 3)),
+			     EPERM);
+		ASSERT_ERRNO(mknod(NO_CAP_BLOCK_DEVICE_PATH, S_IFBLK | 0666,
+				   makedev(8, 0)),
+			     EPERM);
+		ASSERT(unlink(NO_CAP_FIFO_PATH) == 0 || errno == ENOENT);
 		ASSERT_SUCC(mkfifo(NO_CAP_FIFO_PATH, 0666));
 		ASSERT_SUCC(unlink(NO_CAP_FIFO_PATH));
 		ASSERT_SUCC(unlink(NO_CAP_EXISTING_PATH));

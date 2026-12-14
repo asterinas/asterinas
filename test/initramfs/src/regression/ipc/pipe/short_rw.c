@@ -16,7 +16,7 @@ FN_BEFORE_ALL(short_read_and_write)
 
 	page = mmap((void *)0x20000000, PAGE_SIZE, PROT_READ | PROT_WRITE,
 		    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
-	ASSERT_SUCC(page == NULL ? -1 : 0);
+	ASSERT(page != MAP_FAILED);
 
 	ASSERT_SUCC(pipe(fildes));
 	rfd = fildes[0];

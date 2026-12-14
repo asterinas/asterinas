@@ -17,12 +17,12 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_file_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(setup_base_dir)
@@ -59,7 +59,7 @@ FN_TEST(fork_shares_fd_offset)
 
 	char buf[16] = { 0 };
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == 8);
-	ASSERT_RES(memcmp(buf, "AAAABBCC", 8), _ret == 0);
+	ASSERT(memcmp(buf, "AAAABBCC", 8) == 0);
 
 	ASSERT_SUCC(close(fd));
 	remove_file_if_exists(FILE_FORK);

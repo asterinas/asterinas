@@ -100,10 +100,11 @@ long get_vm_rss_kb(rss_type type)
 
 FN_TEST(rss_anon)
 {
-	void *mem = ASSERT_SUCC(mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
-				     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	void *mem = mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
+			 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ASSERT(mem != MAP_FAILED);
 
-	// The first call to `ASSERT_SUCC` and `get_vm_rss_kb()` may trigger
+	// The first call to `get_vm_rss_kb()` may trigger
 	// lazy mapping of additional pages, such as shared libraries or files.
 	// These pages are not counted in RSS until they are actually accessed.
 	ASSERT_SUCC(get_vm_rss_kb(anon));
@@ -138,7 +139,7 @@ FN_TEST(rss_file)
 
 	ASSERT_SUCC(ftruncate(fd, TOTAL_SIZE));
 
-	// The first call to `ASSERT_SUCC` and `get_vm_rss_kb()` may trigger
+	// The first call to `get_vm_rss_kb()` may trigger
 	// lazy mapping of additional pages, such as shared libraries or files.
 	// These pages are not counted in RSS until they are actually accessed.
 	ASSERT_SUCC(get_vm_rss_kb(anon));
@@ -147,8 +148,9 @@ FN_TEST(rss_file)
 	long rss_file_before = ASSERT_SUCC(get_vm_rss_kb(file));
 	long rss_before = ASSERT_SUCC(get_vm_rss_kb(total));
 
-	void *mem = ASSERT_SUCC(mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
-				     MAP_PRIVATE, fd, 0));
+	void *mem = mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+			 fd, 0);
+	ASSERT(mem != MAP_FAILED);
 
 	// Trigger page faults
 	for (int i = 0; i < NUM_PAGES; ++i) {

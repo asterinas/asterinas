@@ -61,7 +61,7 @@ static bool find_effective_lsm_param(char value[CMDLINE_BUFFER_SIZE])
 
 		ASSERT_RES(snprintf(value, CMDLINE_BUFFER_SIZE, "%s",
 				    token + strlen("lsm=")),
-			   _ret >= 0 && _ret < CMDLINE_BUFFER_SIZE);
+			   _ret < CMDLINE_BUFFER_SIZE);
 		found = true;
 	}
 
@@ -74,7 +74,7 @@ static bool module_list_contains(const char *list, const char *module_name)
 	char *saveptr = NULL;
 
 	ASSERT_RES(snprintf(list_copy, sizeof(list_copy), "%s", list),
-		   _ret >= 0 && _ret < (int)sizeof(list_copy));
+		   _ret < (int)sizeof(list_copy));
 	for (char *module = strtok_r(list_copy, ",", &saveptr); module;
 	     module = strtok_r(NULL, ",", &saveptr)) {
 		if (strcmp(trim(module), module_name) == 0) {

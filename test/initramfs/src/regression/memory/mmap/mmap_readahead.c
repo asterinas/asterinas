@@ -22,9 +22,9 @@ FN_BEFORE_ALL(mmap_readahead)
 
 	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE * NR_PAGES));
 
-	addr = ASSERT_RES(mmap(NULL, PAGE_SIZE * NR_PAGES,
-			       PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0),
-			  _ret != MAP_FAILED);
+	addr = mmap(NULL, PAGE_SIZE * NR_PAGES, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, fd, 0);
+	ASSERT(addr != MAP_FAILED);
 }
 
 FN_TEST(mmap_readahead)
@@ -32,6 +32,6 @@ FN_TEST(mmap_readahead)
 	int i;
 
 	for (i = 0; i < NR_PAGES; ++i) {
-		ASSERT_RES(addr[i * PAGE_SIZE], _ret == 0);
+		ASSERT(addr[i * PAGE_SIZE] == 0);
 	}
 }

@@ -25,12 +25,12 @@
 
 static void remove_dir_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 static void remove_file_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 }
 
 static void cleanup_test_tree(void)
@@ -87,8 +87,7 @@ FN_TEST(cross_parent_directory_rename_requires_source_write_permission)
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		ASSERT_RES(rename(SOURCE_DIR, MOVED_DIR),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(rename(SOURCE_DIR, MOVED_DIR), EACCES);
 		_exit(0);
 	}
 	WAIT_FOR_SUCCESSFUL_CHILD(pid);
@@ -172,9 +171,9 @@ FN_TEST(rename_exchange_requires_destination_directory_write_permission)
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		ASSERT_RES(syscall(SYS_renameat2, AT_FDCWD, SOURCE_DIR,
-				   AT_FDCWD, TARGET_DIR, RENAME_EXCHANGE),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(syscall(SYS_renameat2, AT_FDCWD, SOURCE_DIR,
+				     AT_FDCWD, TARGET_DIR, RENAME_EXCHANGE),
+			     EACCES);
 		_exit(0);
 	}
 	WAIT_FOR_SUCCESSFUL_CHILD(pid);

@@ -53,7 +53,7 @@ FN_TEST(proc_root_tid_entry)
 	/* Keep a non-leader thread alive while probing its procfs entry. */
 	ASSERT_SUCC(pipe(context.ready_pipe));
 	ASSERT_SUCC(pipe(context.exit_pipe));
-	ASSERT_SUCC(pthread_create(&thread, NULL, thread_fn, &context));
+	ASSERT(pthread_create(&thread, NULL, thread_fn, &context) == 0);
 	ASSERT_RES(read(context.ready_pipe[0], &ch, 1),
 		   _ret == 1 && ch == 'R' && context.tid > 0 &&
 			   context.tid != pid);
@@ -80,7 +80,7 @@ FN_TEST(proc_root_tid_entry)
 
 	/* Release the thread after all /proc/<tid> observations are done. */
 	ASSERT_RES(write(context.exit_pipe[1], "X", 1), _ret == 1);
-	ASSERT_SUCC(pthread_join(thread, NULL));
+	ASSERT(pthread_join(thread, NULL) == 0);
 	ASSERT_SUCC(close(context.ready_pipe[0]));
 	ASSERT_SUCC(close(context.ready_pipe[1]));
 	ASSERT_SUCC(close(context.exit_pipe[0]));

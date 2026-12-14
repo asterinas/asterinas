@@ -46,13 +46,11 @@ FN_TEST(short_unaligned_pread_matches_sector_bytes)
 		   _ret == sizeof(reference));
 	ASSERT_RES(pread(fd, short_read, sizeof(short_read), 0),
 		   _ret == sizeof(short_read));
-	ASSERT_RES(memcmp(reference, short_read, sizeof(short_read)),
-		   _ret == 0);
+	ASSERT(memcmp(reference, short_read, sizeof(short_read)) == 0);
 	ASSERT_RES(pread(fd, &small_read, sizeof(small_read), SECTOR_SIZE - 5),
 		   _ret == sizeof(small_read));
-	ASSERT_RES(memcmp(reference + SECTOR_SIZE - 5, &small_read,
-			  sizeof(small_read)),
-		   _ret == 0);
+	ASSERT(memcmp(reference + SECTOR_SIZE - 5, &small_read,
+		      sizeof(small_read)) == 0);
 
 	ASSERT_SUCC(close_block_device(fd));
 }
@@ -76,12 +74,10 @@ FN_TEST(unaligned_pwrite_preserves_sector_bytes)
 		   _ret == sizeof(patch));
 	ASSERT_RES(pread(fd, after, sizeof(after), 0), _ret == sizeof(after));
 
-	ASSERT_RES(memcmp(original, after, SECTOR_SIZE - 1), _ret == 0);
-	ASSERT_RES(memcmp(after + SECTOR_SIZE - 1, patch, sizeof(patch)),
-		   _ret == 0);
-	ASSERT_RES(memcmp(original + SECTOR_SIZE + 2, after + SECTOR_SIZE + 2,
-			  sizeof(original) - SECTOR_SIZE - 2),
-		   _ret == 0);
+	ASSERT(memcmp(original, after, SECTOR_SIZE - 1) == 0);
+	ASSERT(memcmp(after + SECTOR_SIZE - 1, patch, sizeof(patch)) == 0);
+	ASSERT(memcmp(original + SECTOR_SIZE + 2, after + SECTOR_SIZE + 2,
+		      sizeof(original) - SECTOR_SIZE - 2) == 0);
 	// Leave the block device in the same state for later tests.
 	ASSERT_RES(pwrite(fd, original, sizeof(original), 0),
 		   _ret == sizeof(original));

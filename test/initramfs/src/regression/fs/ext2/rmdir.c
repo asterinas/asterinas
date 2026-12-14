@@ -15,12 +15,12 @@
 
 static void remove_file_if_exists(const char *path)
 {
-	ASSERT_RES(unlink(path), _ret >= 0 || errno == ENOENT);
+	ASSERT(unlink(path) >= 0 || errno == ENOENT);
 }
 
 static void remove_dir_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret >= 0 || errno == ENOENT);
+	ASSERT(rmdir(path) >= 0 || errno == ENOENT);
 }
 
 FN_TEST(rmdir_failed_non_empty_dir)

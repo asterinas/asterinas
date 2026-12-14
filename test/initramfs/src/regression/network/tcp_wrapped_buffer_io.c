@@ -65,7 +65,8 @@ FN_TEST(tcp_read_wrap_receive_buffer_tail)
 	one_third_buf_len = tcp_recv_buf_len / 3;
 	two_thirds_buf_len = one_third_buf_len * 2;
 
-	buf = ASSERT_RES(malloc(two_thirds_buf_len), _ret != NULL);
+	buf = malloc(two_thirds_buf_len);
+	ASSERT(buf != NULL);
 	memset(buf, 'a', two_thirds_buf_len);
 
 	ASSERT_RES(send(server_fd, buf, two_thirds_buf_len, 0),

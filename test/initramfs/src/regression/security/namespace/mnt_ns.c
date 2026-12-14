@@ -42,7 +42,7 @@ static int unshare_child_fn(void)
 
 	ASSERT_SUCC(umount(UNSHARE_MNT));
 
-	ASSERT_RES(access(UNSHARE_FILE, F_OK), _ret == -1 && errno == ENOENT);
+	ASSERT_ERRNO(access(UNSHARE_FILE, F_OK), ENOENT);
 
 	return 0;
 }
@@ -282,7 +282,8 @@ FN_TEST(setns_newns_rejects_shared_fs)
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
-	char *stack = ASSERT_SUCC(malloc(STACK_SIZE));
+	char *stack = malloc(STACK_SIZE);
+	ASSERT(stack != NULL);
 	char *stack_top = stack + STACK_SIZE;
 	pid_t test_pid = ASSERT_SUCC(clone(setns_shared_fs_child_fn, stack_top,
 					   CLONE_FS | SIGCHLD, &pid_fd));
@@ -342,7 +343,8 @@ FN_TEST(setns_newns_after_shared_fs_exits)
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
-	char *stack = ASSERT_SUCC(malloc(STACK_SIZE));
+	char *stack = malloc(STACK_SIZE);
+	ASSERT(stack != NULL);
 	char *stack_top = stack + STACK_SIZE;
 	pid_t test_pid = ASSERT_SUCC(
 		clone(exit_child_fn, stack_top, CLONE_FS | SIGCHLD, NULL));
@@ -458,7 +460,7 @@ FN_TEST(complex_mount_tree_unshare)
 		ASSERT_SUCC(close(fd));
 
 		// Verify the content
-		ASSERT_RES(strcmp(buf, "hello world\n"), _ret == 0);
+		ASSERT(strcmp(buf, "hello world\n") == 0);
 
 		// Verify we can still access the nested mount structure
 		ASSERT_SUCC(access(COMPLEX_CONTENT, F_OK));

@@ -17,7 +17,7 @@
 
 FN_BEFORE_ALL(create_base_dir)
 {
-	ASSERT_RES(mkdir(BASE_DIR, 0755), _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(BASE_DIR, 0755) == 0 || errno == EEXIST);
 }
 
 FN_TEST(chown_changes_owner)
@@ -96,7 +96,7 @@ static void open_should_succeed(const char *path, int flags)
 
 static void open_should_be_denied(const char *path, int flags)
 {
-	ASSERT_RES(open(path, flags), _ret == -1 && errno == EACCES);
+	ASSERT_ERRNO(open(path, flags), EACCES);
 }
 
 static void probe_group_class(void)

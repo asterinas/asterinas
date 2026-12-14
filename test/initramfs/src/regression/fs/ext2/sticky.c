@@ -20,11 +20,11 @@
 
 static void remove_paths_if_exist(void)
 {
-	ASSERT_RES(unlink(STICKY_NONEMPTY_CHILD), _ret >= 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(STICKY_NONEMPTY_DIR), _ret >= 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(STICKY_EMPTY_DIR), _ret >= 0 || errno == ENOENT);
-	ASSERT_RES(unlink(STICKY_FILE), _ret >= 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(STICKY_DIR), _ret >= 0 || errno == ENOENT);
+	ASSERT(unlink(STICKY_NONEMPTY_CHILD) >= 0 || errno == ENOENT);
+	ASSERT(rmdir(STICKY_NONEMPTY_DIR) >= 0 || errno == ENOENT);
+	ASSERT(rmdir(STICKY_EMPTY_DIR) >= 0 || errno == ENOENT);
+	ASSERT(unlink(STICKY_FILE) >= 0 || errno == ENOENT);
+	ASSERT(rmdir(STICKY_DIR) >= 0 || errno == ENOENT);
 }
 
 static void prepare_sticky_dir(void)
@@ -55,7 +55,7 @@ FN_TEST(unlink_in_sticky_dir_requires_ownership)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		ASSERT_RES(unlink(STICKY_FILE), _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(unlink(STICKY_FILE), EPERM);
 		_exit(0);
 	}
 
@@ -76,10 +76,8 @@ FN_TEST(rmdir_in_sticky_dir_requires_ownership)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		ASSERT_RES(rmdir(STICKY_EMPTY_DIR),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(rmdir(STICKY_NONEMPTY_DIR),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(rmdir(STICKY_EMPTY_DIR), EPERM);
+		ASSERT_ERRNO(rmdir(STICKY_NONEMPTY_DIR), EPERM);
 		_exit(0);
 	}
 

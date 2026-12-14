@@ -61,12 +61,12 @@ FN_TEST(sync_gsbase_from_cpu)
 	uintptr_t syscall_gs = (uintptr_t)&gs_slots[0];
 	ASSERT_SUCC(arch_set_gs(syscall_gs));
 	usleep(100); // Trigger a syscall and context switch.
-	ASSERT_RES(read_gsbase(), _ret == syscall_gs);
+	ASSERT(read_gsbase() == syscall_gs);
 	ASSERT_RES(arch_get_gs(&got_gs), got_gs == syscall_gs);
 
 	uintptr_t fsgsbase_gs = (uintptr_t)&gs_slots[1];
 	write_gsbase(fsgsbase_gs);
 	usleep(100); // Trigger a syscall and context switch.
-	ASSERT_RES(read_gsbase(), _ret == fsgsbase_gs);
+	ASSERT(read_gsbase() == fsgsbase_gs);
 	ASSERT_RES(arch_get_gs(&got_gs), got_gs == fsgsbase_gs);
 }

@@ -102,12 +102,12 @@ FN_TEST(proc_sys_kernel_uts_files_update_namespace)
 	ASSERT_RES(write_file("/proc/sys/kernel/hostname", "proc-host\n"),
 		   _ret == (ssize_t)strlen("proc-host\n"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, "proc-host"), _ret == 0);
+	ASSERT(strcmp(updated.nodename, "proc-host") == 0);
 
 	ASSERT_RES(write_file("/proc/sys/kernel/hostname", "localhost\n123"),
 		   _ret == (ssize_t)strlen("localhost\n123"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, "localhost"), _ret == 0);
+	ASSERT(strcmp(updated.nodename, "localhost") == 0);
 
 	memset(long_name, 'a', sizeof(long_name));
 	memset(expected_long_name, 'a', UTS_FIELD_LEN - 1);
@@ -116,13 +116,13 @@ FN_TEST(proc_sys_kernel_uts_files_update_namespace)
 				  sizeof(long_name)),
 		   _ret == (ssize_t)sizeof(long_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, expected_long_name), _ret == 0);
+	ASSERT(strcmp(updated.nodename, expected_long_name) == 0);
 
 	ASSERT_RES(write_file_len("/proc/sys/kernel/hostname", nul_name,
 				  sizeof(nul_name)),
 		   _ret == (ssize_t)sizeof(nul_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.nodename, "hello"), _ret == 0);
+	ASSERT(strcmp(updated.nodename, "hello") == 0);
 
 	ASSERT_SUCC(sethostname("syscall-host", strlen("syscall-host")));
 	ASSERT_SUCC(uname(&updated));
@@ -133,25 +133,25 @@ FN_TEST(proc_sys_kernel_uts_files_update_namespace)
 	ASSERT_RES(write_file("/proc/sys/kernel/domainname", "proc-domain\n"),
 		   _ret == (ssize_t)strlen("proc-domain\n"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, "proc-domain"), _ret == 0);
+	ASSERT(strcmp(updated.domainname, "proc-domain") == 0);
 
 	ASSERT_RES(write_file("/proc/sys/kernel/domainname",
 			      "localdomain\n123"),
 		   _ret == (ssize_t)strlen("localdomain\n123"));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, "localdomain"), _ret == 0);
+	ASSERT(strcmp(updated.domainname, "localdomain") == 0);
 
 	ASSERT_RES(write_file_len("/proc/sys/kernel/domainname", long_name,
 				  sizeof(long_name)),
 		   _ret == (ssize_t)sizeof(long_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, expected_long_name), _ret == 0);
+	ASSERT(strcmp(updated.domainname, expected_long_name) == 0);
 
 	ASSERT_RES(write_file_len("/proc/sys/kernel/domainname", nul_name,
 				  sizeof(nul_name)),
 		   _ret == (ssize_t)sizeof(nul_name));
 	ASSERT_SUCC(uname(&updated));
-	ASSERT_RES(strcmp(updated.domainname, "hello"), _ret == 0);
+	ASSERT(strcmp(updated.domainname, "hello") == 0);
 
 	ASSERT_SUCC(setdomainname("syscall-domain", strlen("syscall-domain")));
 	ASSERT_SUCC(uname(&updated));
@@ -174,29 +174,28 @@ FN_TEST(proc_sys_kernel_tainted_tracks_written_bits)
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted", "1\n"),
 		   _ret == (ssize_t)strlen("1\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 1ULL));
+	ASSERT(read_tainted() == (initial | 1ULL));
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted", "2\n"),
 		   _ret == (ssize_t)strlen("2\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+	ASSERT(read_tainted() == (initial | 3ULL));
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted", "0\n"),
 		   _ret == (ssize_t)strlen("0\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+	ASSERT(read_tainted() == (initial | 3ULL));
 
 	ASSERT_RES(write_file("/proc/sys/kernel/tainted",
 			      "1048576\n"), // 1 << 20
 		   _ret == (ssize_t)strlen("1048576\n"));
-	ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+	ASSERT(read_tainted() == (initial | 3ULL));
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_ADMIN);
 
-		errno = 0;
-		ASSERT_RES(write_file("/proc/sys/kernel/tainted", "4\n"),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(read_tainted(), _ret == (initial | 3ULL));
+		ASSERT_ERRNO(write_file("/proc/sys/kernel/tainted", "4\n"),
+			     EPERM);
+		ASSERT(read_tainted() == (initial | 3ULL));
 
 		_exit(0);
 	}
@@ -281,8 +280,8 @@ FN_TEST(proc_sys_kernel_overflow_ids_reject_invalid_values)
 			  sizeof(actual_uid));
 	read_file_checked("/proc/sys/kernel/overflowgid", actual_gid,
 			  sizeof(actual_gid));
-	ASSERT_RES(strcmp(actual_uid, original_uid), _ret == 0);
-	ASSERT_RES(strcmp(actual_gid, original_gid), _ret == 0);
+	ASSERT(strcmp(actual_uid, original_uid) == 0);
+	ASSERT(strcmp(actual_gid, original_gid) == 0);
 }
 
 FN_TEST(proc_sys_kernel_overflow_ids_require_cap_sys_admin)
@@ -303,12 +302,12 @@ FN_TEST(proc_sys_kernel_overflow_ids_require_cap_sys_admin)
 	if (pid == 0) {
 		drop_capability(CAP_SYS_ADMIN);
 
-		errno = 0;
-		ASSERT_RES(write_file("/proc/sys/kernel/overflowuid", "123\n"),
-			   _ret == -1 && errno == EPERM);
-		errno = 0;
-		ASSERT_RES(write_file("/proc/sys/kernel/overflowgid", "123\n"),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowuid",
+					"123\n"),
+			     EPERM);
+		ASSERT_ERRNO(write_file("/proc/sys/kernel/overflowgid",
+					"123\n"),
+			     EPERM);
 
 		_exit(0);
 	}
@@ -321,6 +320,6 @@ FN_TEST(proc_sys_kernel_overflow_ids_require_cap_sys_admin)
 			  sizeof(actual_uid));
 	read_file_checked("/proc/sys/kernel/overflowgid", actual_gid,
 			  sizeof(actual_gid));
-	ASSERT_RES(strcmp(actual_uid, original_uid), _ret == 0);
-	ASSERT_RES(strcmp(actual_gid, original_gid), _ret == 0);
+	ASSERT(strcmp(actual_uid, original_uid) == 0);
+	ASSERT(strcmp(actual_gid, original_gid) == 0);
 }

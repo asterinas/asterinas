@@ -173,10 +173,10 @@ FN_TEST(unix_stream_msg_peek_with_passcred)
 	ASSERT_RES(recvmsg(fds[1], &msg, MSG_PEEK),
 		   _ret == PAYLOAD_LEN && (msg.msg_flags & MSG_CTRUNC) == 0 &&
 			   memcmp(buf, PAYLOAD, PAYLOAD_LEN) == 0);
-	ASSERT_RES(CMSG_FIRSTHDR(&msg),
-		   _ret != NULL && _ret->cmsg_level == SOL_SOCKET &&
-			   _ret->cmsg_type == SCM_CREDENTIALS &&
-			   _ret->cmsg_len >= CMSG_LEN(sizeof(struct ucred)));
+	struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+	ASSERT(cmsg != NULL && cmsg->cmsg_level == SOL_SOCKET &&
+	       cmsg->cmsg_type == SCM_CREDENTIALS &&
+	       cmsg->cmsg_len >= CMSG_LEN(sizeof(struct ucred)));
 
 	memset(buf, 0, sizeof(buf));
 	ASSERT_RES(recv(fds[1], buf, sizeof(buf), 0),

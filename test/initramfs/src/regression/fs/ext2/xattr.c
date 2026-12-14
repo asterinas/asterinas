@@ -16,7 +16,7 @@
 
 static void ensure_base_dir(void)
 {
-	ASSERT_RES(mkdir(BASE_DIR, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(BASE_DIR, 0755) >= 0 || errno == EEXIST);
 }
 
 FN_BEFORE_ALL(prepare_base_dir)
@@ -34,7 +34,7 @@ FN_TEST(xattr_set_get_roundtrip)
 
 	char buf[64] = { 0 };
 	ASSERT_RES(getxattr(path, "user.test", buf, sizeof(buf)), _ret == 8);
-	ASSERT_RES(strcmp(buf, "value123"), _ret == 0);
+	ASSERT(strcmp(buf, "value123") == 0);
 
 	ASSERT_SUCC(unlink(path));
 }

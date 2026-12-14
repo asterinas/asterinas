@@ -12,7 +12,7 @@ static void on_sigalrm(int sig)
 
 FN_BEFORE_ALL(set_sigalrm)
 {
-	ASSERT_SUCC(signal(SIGALRM, &on_sigalrm));
+	ASSERT(signal(SIGALRM, &on_sigalrm) != SIG_ERR);
 }
 
 FN_TEST(poll_nval)
@@ -79,15 +79,15 @@ FN_TEST(poll_eintr)
 	fds[1].revents = POLLIN;
 
 	// Do a `poll` syscall that will be interrupted by SIGALRM.
-	ASSERT_SUCC(alarm(1));
+	alarm(1);
 	ASSERT_ERRNO(poll(fds, 2, 2000), EINTR);
 
 	// Even if `poll` fails with `EINTR`, `revents` must be cleared.
-	ASSERT_RES(fds[0].revents, _ret == 0);
-	ASSERT_RES(fds[1].revents, _ret == 0);
+	ASSERT(fds[0].revents == 0);
+	ASSERT(fds[1].revents == 0);
 	// However, the FD should not be altered for either valid or invalid entries.
-	ASSERT_RES(fds[0].fd, _ret == rfd);
-	ASSERT_RES(fds[1].fd, _ret == -rfd);
+	ASSERT(fds[0].fd == rfd);
+	ASSERT(fds[1].fd == -rfd);
 
 	ASSERT_SUCC(close(rfd));
 	ASSERT_SUCC(close(wfd));
@@ -107,11 +107,11 @@ FN_TEST(select_eintr)
 	FD_SET(rfd, &rfds);
 
 	// Do a `select` syscall that will be interrupted by SIGALRM.
-	ASSERT_SUCC(alarm(1));
+	alarm(1);
 	ASSERT_ERRNO(select(rfd + 1, &rfds, NULL, NULL, NULL), EINTR);
 
 	// If `select` fails with `EINTR`, `rfds` will not be cleared.
-	ASSERT_RES(FD_ISSET(rfd, &rfds), _ret);
+	ASSERT(FD_ISSET(rfd, &rfds));
 
 	ASSERT_SUCC(close(rfd));
 	ASSERT_SUCC(close(wfd));

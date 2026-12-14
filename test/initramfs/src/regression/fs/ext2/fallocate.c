@@ -20,7 +20,7 @@ static char wbuf[BLOCK_SIZE] __attribute__((aligned(BLOCK_SIZE)));
 
 FN_BEFORE_ALL(prepare_base_dir)
 {
-	ASSERT_RES(mkdir(BASE_DIR, 0755), _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(BASE_DIR, 0755) == 0 || errno == EEXIST);
 }
 
 FN_TEST(fallocate_extends_size)
@@ -49,7 +49,7 @@ FN_TEST(fallocate_o_direct)
 	// The allocated range reads as zeros.
 	memset(rbuf, 0xff, BLOCK_SIZE);
 	ASSERT_RES(pread(fd, rbuf, BLOCK_SIZE, 0), _ret == BLOCK_SIZE);
-	ASSERT_RES(memcmp(rbuf, zero_buf, BLOCK_SIZE), _ret == 0);
+	ASSERT(memcmp(rbuf, zero_buf, BLOCK_SIZE) == 0);
 
 	// Data written into the allocated range reads back, with and without
 	// `O_DIRECT`, and the size does not change.
@@ -59,13 +59,13 @@ FN_TEST(fallocate_o_direct)
 	ASSERT_RES(fstat(fd, &st), st.st_size == BLOCK_SIZE * 2);
 	memset(rbuf, 0, BLOCK_SIZE);
 	ASSERT_RES(pread(fd, rbuf, BLOCK_SIZE, BLOCK_SIZE), _ret == BLOCK_SIZE);
-	ASSERT_RES(memcmp(rbuf, wbuf, BLOCK_SIZE), _ret == 0);
+	ASSERT(memcmp(rbuf, wbuf, BLOCK_SIZE) == 0);
 
 	int buffered_fd = ASSERT_SUCC(open(path, O_RDONLY));
 	memset(rbuf, 0, BLOCK_SIZE);
 	ASSERT_RES(pread(buffered_fd, rbuf, BLOCK_SIZE, BLOCK_SIZE),
 		   _ret == BLOCK_SIZE);
-	ASSERT_RES(memcmp(rbuf, wbuf, BLOCK_SIZE), _ret == 0);
+	ASSERT(memcmp(rbuf, wbuf, BLOCK_SIZE) == 0);
 	ASSERT_SUCC(close(buffered_fd));
 
 	ASSERT_SUCC(close(fd));

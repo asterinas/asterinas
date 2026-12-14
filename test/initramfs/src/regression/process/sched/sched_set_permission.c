@@ -33,12 +33,11 @@ FN_TEST(sched_set_permissions)
 		ASSERT_SUCC(sched_setscheduler(0, SCHED_OTHER, &param));
 		ASSERT_SUCC(syscall(SYS_sched_setattr, 0, &attr, 0));
 
-		ASSERT_RES(sched_setparam(getppid(), &param),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(sched_setscheduler(getppid(), SCHED_OTHER, &param),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(syscall(SYS_sched_setattr, getppid(), &attr, 0),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(sched_setparam(getppid(), &param), EPERM);
+		ASSERT_ERRNO(sched_setscheduler(getppid(), SCHED_OTHER, &param),
+			     EPERM);
+		ASSERT_ERRNO(syscall(SYS_sched_setattr, getppid(), &attr, 0),
+			     EPERM);
 
 		_exit(EXIT_SUCCESS);
 	}

@@ -50,7 +50,7 @@ FN_TEST(pseudo_mount)
 
 	for (int i = 0; i < nr_groups; i++) {
 		for (int j = i + 1; j < nr_groups; j++) {
-			ASSERT_RES(0, groups[i].mnt_id != groups[j].mnt_id);
+			ASSERT(groups[i].mnt_id != groups[j].mnt_id);
 		}
 	}
 }

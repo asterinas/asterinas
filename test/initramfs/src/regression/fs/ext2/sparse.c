@@ -17,7 +17,7 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 FN_BEFORE_ALL(prepare_base_dir)
@@ -36,11 +36,11 @@ FN_TEST(pwrite_pread_hole_zeros)
 	ASSERT_RES(pwrite(fd, data, 4, 100), _ret == 4);
 
 	ASSERT_RES(pread(fd, buf, 4, 100), _ret == 4);
-	ASSERT_RES(memcmp(buf, data, 4), _ret == 0);
+	ASSERT(memcmp(buf, data, 4) == 0);
 
 	memset(buf, 0xff, sizeof(buf));
 	ASSERT_RES(pread(fd, buf, 4, 0), _ret == 4);
-	ASSERT_RES(memcmp(buf, zero_buf, 4), _ret == 0);
+	ASSERT(memcmp(buf, zero_buf, 4) == 0);
 
 	ASSERT_SUCC(close(fd));
 	ASSERT_SUCC(unlink(path));
@@ -64,7 +64,7 @@ FN_TEST(sparse_hole_zero)
 			break;
 		}
 	}
-	ASSERT_RES(all_zero, _ret == 1);
+	ASSERT(all_zero == 1);
 
 	ASSERT_SUCC(close(fd));
 	ASSERT_SUCC(unlink(path));
@@ -76,7 +76,7 @@ FN_TEST(sparse_direct_hole_zero)
 	char *buf;
 
 	buf = aligned_alloc(PAGE_SIZE, PAGE_SIZE);
-	ASSERT_RES(buf == NULL ? -1 : 0, _ret == 0);
+	ASSERT(buf != NULL);
 
 	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
 	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE * 4));
@@ -93,7 +93,7 @@ FN_TEST(sparse_direct_hole_zero)
 			break;
 		}
 	}
-	ASSERT_RES(all_zero, _ret == 1);
+	ASSERT(all_zero == 1);
 
 	ASSERT_SUCC(close(fd));
 	ASSERT_SUCC(unlink(path));
@@ -123,7 +123,7 @@ FN_TEST(truncate_shrink_extend_zeros)
 			break;
 		}
 	}
-	ASSERT_RES(tail_zero, _ret == 1);
+	ASSERT(tail_zero == 1);
 
 	for (int i = 0; i < 100; i++) {
 		if (buf[i] != 'A') {
@@ -131,7 +131,7 @@ FN_TEST(truncate_shrink_extend_zeros)
 			break;
 		}
 	}
-	ASSERT_RES(tail_zero, _ret == 1);
+	ASSERT(tail_zero == 1);
 
 	ASSERT_SUCC(close(fd));
 	ASSERT_SUCC(unlink(path));

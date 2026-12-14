@@ -25,12 +25,12 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_if_exists(const char *path)
 {
-	ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 static void ensure_test_tree(void)
@@ -44,8 +44,8 @@ static void ensure_test_tree(void)
 
 static void cleanup_test_tree(void)
 {
-	ASSERT_RES(unlink(FILE_A), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(unlink(FILE_B), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(FILE_A) == 0 || errno == ENOENT);
+	ASSERT(unlink(FILE_B) == 0 || errno == ENOENT);
 	remove_if_exists(DIR_TARGET);
 	remove_if_exists(DIR_RENAMED_GRANDCHILD);
 	remove_if_exists(DIR_RENAMED_CHILD);

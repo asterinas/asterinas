@@ -119,14 +119,14 @@ FN_TEST(readdir_small_buffer)
 	}
 
 	ASSERT_SUCC(close(fd));
-	ASSERT_RES(result.deleted, _ret == 0);
-	ASSERT_RES(result.whiteout, _ret == 0);
-	ASSERT_RES(result.normal_file, _ret == 1);
-	ASSERT_RES(result.normal_extra, _ret == NUM_UPPER_EXTRA);
-	ASSERT_RES(result.another_file, _ret == 1);
-	ASSERT_RES(result.another_extra, _ret == NUM_LOWER_EXTRA);
-	ASSERT_RES(result.total_entries,
-		   _ret == 2 + 1 + NUM_UPPER_EXTRA + 1 + NUM_LOWER_EXTRA);
+	ASSERT(result.deleted == 0);
+	ASSERT(result.whiteout == 0);
+	ASSERT(result.normal_file == 1);
+	ASSERT(result.normal_extra == NUM_UPPER_EXTRA);
+	ASSERT(result.another_file == 1);
+	ASSERT(result.another_extra == NUM_LOWER_EXTRA);
+	ASSERT(result.total_entries ==
+	       2 + 1 + NUM_UPPER_EXTRA + 1 + NUM_LOWER_EXTRA);
 }
 
 FN_AFTER_ALL(cleanup)

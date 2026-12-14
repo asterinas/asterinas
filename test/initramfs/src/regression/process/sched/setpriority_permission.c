@@ -12,12 +12,22 @@
 
 #define TEST_UID 5000
 
+/* A negative nice value, including -1, can be a successful result. */
+static int read_priority(id_t who)
+{
+	errno = 0;
+	int priority = getpriority(PRIO_PROCESS, who);
+	int error = errno;
+	ASSERT(error == 0);
+	return priority;
+}
+
 FN_TEST(setpriority_permissions)
 {
 	int ready[2];
 	int proceed[2];
 	char byte = 0;
-	int original = ASSERT_SUCC(getpriority(PRIO_PROCESS, 0));
+	int original = read_priority(0);
 
 	ASSERT_SUCC(pipe(ready));
 	ASSERT_SUCC(pipe(proceed));
@@ -31,8 +41,7 @@ FN_TEST(setpriority_permissions)
 		ASSERT_SUCC(setresuid(TEST_UID, TEST_UID, TEST_UID));
 
 		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 10));
-		ASSERT_RES(setpriority(PRIO_PROCESS, getppid(), 19),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(setpriority(PRIO_PROCESS, getppid(), 19), EPERM);
 
 		ASSERT_RES(write(ready[1], &byte, 1), _ret == 1);
 		ASSERT_RES(read(proceed[0], &byte, 1), _ret == 1);
@@ -47,11 +56,11 @@ FN_TEST(setpriority_permissions)
 
 	ASSERT_RES(read(ready[0], &byte, 1), _ret == 1);
 
-	ASSERT_RES(getpriority(PRIO_PROCESS, 0), _ret == original);
-	ASSERT_RES(getpriority(PRIO_PROCESS, pid), _ret == 10);
+	ASSERT(read_priority(0) == original);
+	ASSERT(read_priority(pid) == 10);
 
 	ASSERT_SUCC(setpriority(PRIO_PROCESS, pid, 19));
-	ASSERT_RES(getpriority(PRIO_PROCESS, pid), _ret == 19);
+	ASSERT(read_priority(pid) == 19);
 
 	ASSERT_RES(write(proceed[1], &byte, 1), _ret == 1);
 
@@ -78,7 +87,7 @@ FN_TEST(setpriority_capability)
 	ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 10));
 	ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 6));
 
-	ASSERT_RES(getpriority(PRIO_PROCESS, 0), _ret == 6);
+	ASSERT(read_priority(0) == 6);
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
@@ -92,10 +101,9 @@ FN_TEST(setpriority_capability)
 		/* Decreasing the nice value may not be okay without CAP_SYS_NICE. */
 		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 13));
 		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 12));
-		ASSERT_RES(setpriority(PRIO_PROCESS, 0, 11),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(setpriority(PRIO_PROCESS, 0, 11), EACCES);
 
-		ASSERT_RES(getpriority(PRIO_PROCESS, 0), _ret == 12);
+		ASSERT(read_priority(0) == 12);
 
 		exit(EXIT_SUCCESS);
 	}

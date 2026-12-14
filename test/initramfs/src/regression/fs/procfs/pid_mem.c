@@ -46,9 +46,9 @@ FN_TEST(proc_mem_alien)
 		int fd = ASSERT_SUCC(open(FILE_NAME, O_RDONLY));
 		// The parent should successfully read from and (force) write to this
 		// memory region via `/proc/pid/mem`, although it isn't `PROT_WRITE`.
-		void *addr = ASSERT_RES(mmap(NULL, PAGE_SIZE, PROT_READ,
-					     MAP_PRIVATE, fd, 0),
-					_ret != MAP_FAILED);
+		void *addr =
+			mmap(NULL, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+		ASSERT(addr != MAP_FAILED);
 		ASSERT_SUCC(write(pipe_c2p[1], &addr, sizeof(addr)));
 
 		// Wait for the parent to read and write.
@@ -56,14 +56,13 @@ FN_TEST(proc_mem_alien)
 		ASSERT_SUCC(read(pipe_p2c[0], &ack, 1));
 
 		// Check that the memory was modified by the parent.
-		ASSERT_RES(memcmp(addr, NEW_STR, strlen(NEW_STR)), _ret == 0);
+		ASSERT(memcmp(addr, NEW_STR, strlen(NEW_STR)) == 0);
 
 		// Check that the file was not modified.
 		char filebuf[64] = { 0 };
 		ASSERT_SUCC(lseek(fd, 0, SEEK_SET));
 		ASSERT_SUCC(read(fd, filebuf, sizeof(filebuf)));
-		ASSERT_RES(strncmp(filebuf, ORIG_STR, strlen(ORIG_STR)),
-			   _ret == 0);
+		ASSERT(strncmp(filebuf, ORIG_STR, strlen(ORIG_STR)) == 0);
 
 		ASSERT_SUCC(munmap(addr, PAGE_SIZE));
 		ASSERT_SUCC(close(fd));
@@ -88,7 +87,7 @@ FN_TEST(proc_mem_alien)
 	ASSERT_SUCC(lseek(proc_mem_fd, (off_t)child_vaddr, SEEK_SET));
 	char readbuf[64] = { 0 };
 	ASSERT_SUCC(read(proc_mem_fd, readbuf, sizeof(readbuf)));
-	ASSERT_RES(strncmp(readbuf, ORIG_STR, strlen(ORIG_STR)), _ret == 0);
+	ASSERT(strncmp(readbuf, ORIG_STR, strlen(ORIG_STR)) == 0);
 
 	// Write to the child's memory via /proc/pid/mem.
 	// This will trigger a write page fault and perform COW on the child process.
@@ -116,10 +115,11 @@ FN_TEST(proc_mem_local)
 	ASSERT_SUCC(close(fd));
 
 	fd = ASSERT_SUCC(open(FILE_NAME, O_RDONLY));
-	void *addr1 = ASSERT_SUCC(
-		mmap(NULL, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0));
-	void *addr2 = ASSERT_SUCC(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
-				       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	void *addr1 = mmap(NULL, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+	ASSERT(addr1 != MAP_FAILED);
+	void *addr2 = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ASSERT(addr2 != MAP_FAILED);
 
 	int proc_mem_fd = ASSERT_SUCC(open("/proc/self/mem", O_RDWR));
 	ASSERT_SUCC(lseek(proc_mem_fd, (off_t)addr1, SEEK_SET));
@@ -127,7 +127,7 @@ FN_TEST(proc_mem_local)
 	// corresponding file page into memory. Then it will trigger a write
 	// page fault on `addr2` to copy the content of that file page.
 	ASSERT_SUCC(read(proc_mem_fd, addr2, PAGE_SIZE));
-	ASSERT_RES(strncmp(addr2, ORIG_STR, strlen(ORIG_STR)), _ret == 0);
+	ASSERT(strncmp(addr2, ORIG_STR, strlen(ORIG_STR)) == 0);
 
 	ASSERT_SUCC(close(fd));
 	ASSERT_SUCC(close(proc_mem_fd));
