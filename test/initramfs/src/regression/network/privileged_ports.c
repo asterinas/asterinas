@@ -53,3 +53,22 @@ FN_TEST(udp_privileged_ports)
 	TEST_SUCC(close(sk));
 }
 END_TEST()
+
+FN_TEST(unprivileged_bind_port_zero)
+{
+	const int types[] = { SOCK_STREAM, SOCK_DGRAM };
+
+	for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+		struct sockaddr_in addr = sk_addr;
+		socklen_t len = sizeof(addr);
+		int sk = TEST_SUCC(socket(PF_INET, types[i], 0));
+
+		// Port zero requests an ephemeral port, even without privileges.
+		addr.sin_port = 0;
+		TEST_SUCC(bind(sk, (struct sockaddr *)&addr, sizeof(addr)));
+		TEST_RES(getsockname(sk, (struct sockaddr *)&addr, &len),
+			 ntohs(addr.sin_port) >= 1024);
+		TEST_SUCC(close(sk));
+	}
+}
+END_TEST()
