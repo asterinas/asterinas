@@ -14,7 +14,6 @@ ctr.workspace = true
 device-id.workspace = true
 hashbrown.workspace = true
 inherit-methods-macro.workspace = true
-lending-iterator.workspace = true
 lru.workspace = true
 ostd.workspace = true
 ostd-pod.workspace = true

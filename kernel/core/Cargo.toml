@@ -42,7 +42,6 @@ int-to-c-enum.workspace = true
 io-util.workspace = true
 jhash.workspace = true
 keyable-arc.workspace = true
-lending-iterator.workspace = true
 logo-ascii-art.workspace = true
 lru.workspace = true
 miniz_oxide.workspace = true

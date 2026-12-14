@@ -20,8 +20,6 @@
 
 use alloc::vec;
 
-use lending_iterator::prelude::*;
-
 use crate::prelude::*;
 
 /// A owned buffer whose length is a multiple of the block size.
@@ -190,11 +188,9 @@ pub struct BufIterMut<'a> {
     offset: usize,
 }
 
-#[gat]
-impl LendingIterator for BufIterMut<'_> {
-    type Item<'next> = BufMut<'next>;
-
-    fn next(&mut self) -> Option<Self::Item<'_>> {
+impl BufIterMut<'_> {
+    /// Returns a mutable borrow of the next block.
+    pub fn next(&mut self) -> Option<BufMut<'_>> {
         if self.offset >= self.buf.0.len() {
             return None;
         }
@@ -207,8 +203,6 @@ impl LendingIterator for BufIterMut<'_> {
 
 #[cfg(test)]
 mod tests {
-    use lending_iterator::LendingIterator;
-
     use super::{BLOCK_SIZE, Buf, BufMut, BufRef};
 
     fn iterate_buf_ref<'a>(buf: BufRef<'a>) {
