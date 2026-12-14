@@ -67,7 +67,7 @@ FN_TEST(rearm_restores_readiness)
 		   _ret == sizeof(ticks) && ticks == 1);
 }
 
-FN_TEST(cleanup)
+FN_AFTER_ALL(cleanup)
 {
 	ASSERT_SUCC(close(epfd));
 	ASSERT_SUCC(close(tfd));

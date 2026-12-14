@@ -17,6 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define CGROUP_ROOT "/sys/fs/cgroup"
@@ -173,6 +174,7 @@ static pid_t spawn_paused_process(const char *cgroup_dir,
 		ASSERT_SUCC(move_pid_to_cgroup(cgroup_dir, getpid()));
 		if (new_cgroup)
 			ASSERT_SUCC(unshare(CLONE_NEWCGROUP));
+		die_with_worker();
 		pause();
 		_exit(0);
 	}
@@ -364,7 +366,7 @@ FN_TEST(cgroup_mount_starts_at_namespace_root)
 	ASSERT_SUCC(move_pid_to_cgroup(TEST_BASE_CGROUP, getpid()));
 	ASSERT_SUCC(unshare(CLONE_NEWCGROUP));
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ASSERT_SUCC(mount("none", TEST_MOUNT_DIR, "cgroup2", 0, NULL));
 
 	ASSERT_SUCC(check_mount_root(TEST_MOUNT_DIR, "/"));

@@ -15,11 +15,13 @@ FN_BEFORE_ALL(setup)
 	current = ASSERT_SUCC(getpid());
 
 	if ((child1 = ASSERT_SUCC(fork())) == 0) {
+		die_with_worker();
 		sleep(60);
 		exit(EXIT_FAILURE);
 	}
 
 	if ((child2 = ASSERT_SUCC(fork())) == 0) {
+		die_with_worker();
 		sleep(60);
 		exit(EXIT_FAILURE);
 	}
@@ -182,9 +184,12 @@ FN_TEST(getsid_invalid)
 
 FN_AFTER_ALL(kill_child)
 {
+	int status;
 	ASSERT_SUCC(kill(child1, SIGKILL));
-	ASSERT_RES(wait(NULL), _ret == child1);
+	ASSERT_RES(wait(&status), _ret == child1 && WIFSIGNALED(status) &&
+					  WTERMSIG(status) == SIGKILL);
 
 	ASSERT_SUCC(kill(child2, SIGKILL));
-	ASSERT_RES(wait(NULL), _ret == child2);
+	ASSERT_RES(wait(&status), _ret == child2 && WIFSIGNALED(status) &&
+					  WTERMSIG(status) == SIGKILL);
 }

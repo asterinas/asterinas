@@ -5,12 +5,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/stat.h>
-#include <sched.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 static void ensure_dir(const char *path)
@@ -76,8 +76,8 @@ FN_TEST(fsmount_fdinfo_matches_statx)
 	struct statx stx = { 0 };
 	ASSERT_SUCC(statx(mount_fd, "", AT_EMPTY_PATH, STATX_INO | STATX_MNT_ID,
 			  &stx));
-	ASSERT_RES(stx.stx_mask & (STATX_INO | STATX_MNT_ID),
-		   _ret == (STATX_INO | STATX_MNT_ID));
+	ASSERT((stx.stx_mask & (STATX_INO | STATX_MNT_ID)) ==
+	       (STATX_INO | STATX_MNT_ID));
 
 	char path[64];
 	ASSERT_RES(snprintf(path, sizeof(path), "/proc/self/fdinfo/%d",
@@ -149,7 +149,7 @@ FN_TEST(move_mount_flags_zero_nonempty_from_path)
 	const char *src = "/tmp/move_mount_flags_zero_src";
 	const char *dst = "/tmp/move_mount_flags_zero_dst";
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(src);
 	ensure_dir(dst);
 	ASSERT_SUCC(mount("tmpfs", src, "tmpfs", 0, NULL));
@@ -165,7 +165,7 @@ FN_TEST(move_mount_flags_zero_empty_from_path)
 {
 	const char *dst = "/tmp/move_mount_empty_without_flag_dst";
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(dst);
 	int mount_fd = create_detached_tmpfs();
 
@@ -180,7 +180,7 @@ FN_TEST(move_mount_empty_path_detached_mount)
 {
 	const char *dst = "/tmp/move_mount_empty_detached_dst";
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(dst);
 	int mount_fd = create_detached_tmpfs();
 
@@ -197,7 +197,7 @@ FN_TEST(move_mount_empty_path_nonempty_from_path)
 	const char *src = "/tmp/move_mount_empty_flag_src";
 	const char *dst = "/tmp/move_mount_empty_flag_dst";
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(src);
 	ensure_dir(dst);
 	ASSERT_SUCC(mount("tmpfs", src, "tmpfs", 0, NULL));

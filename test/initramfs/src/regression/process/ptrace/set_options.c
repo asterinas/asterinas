@@ -26,19 +26,25 @@ FN_TEST(ptrace_exit_kill)
 		int status;
 
 		ASSERT_SUCC(close(pid_pipe[0]));
+		pid_t tracer = getpid();
 		pid_t tracee_pid = ASSERT_SUCC(fork());
 		if (tracee_pid == 0) {
+			// Report our PID before stopping, even if the tracer dies first.
+			tracee_pid = getpid();
+			ASSERT_RES(write(pid_pipe[1], &tracee_pid,
+					 sizeof(tracee_pid)),
+				   _ret == sizeof(tracee_pid));
 			ASSERT_SUCC(close(pid_pipe[1]));
 			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			ASSERT_SUCC(raise(SIGSTOP));
-			for (;;) {
-				pause();
-			}
-			_exit(-1);
+			// A broken PTRACE_O_EXITKILL must not leave the tracer's
+			// parent waiting forever. A normal exit fails the check.
+			do {
+				sleep(1);
+			} while (getppid() == tracer);
+			_exit(EXIT_FAILURE);
 		}
 
-		ASSERT_RES(write(pid_pipe[1], &tracee_pid, sizeof(tracee_pid)),
-			   _ret == sizeof(tracee_pid));
 		ASSERT_SUCC(close(pid_pipe[1]));
 
 		ASSERT_RES(waitpid(tracee_pid, &status, 0),
@@ -56,10 +62,19 @@ FN_TEST(ptrace_exit_kill)
 		   _ret == sizeof(tracee_pid));
 	ASSERT_SUCC(close(pid_pipe[0]));
 
-	int status;
-	ASSERT_RES(waitpid(tracer_pid, &status, 0),
-		   _ret == tracer_pid && WIFEXITED(status) &&
-			   WEXITSTATUS(status) == 0);
+	int tracer_status, status;
+	ASSERT_RES(waitpid(tracer_pid, &tracer_status, 0), _ret == tracer_pid);
+	bool ok = WIFEXITED(tracer_status) && WEXITSTATUS(tracer_status) == 0;
+	if (!ok) {
+		// A tracee adopted before TRACEME can report its stop to us.
+		pid_t waited = waitpid(tracee_pid, &status, WNOHANG);
+		if (waited == 0 ||
+		    (waited == tracee_pid && WIFSTOPPED(status))) {
+			ASSERT_SUCC(kill(tracee_pid, SIGKILL));
+			ASSERT_SUCC(waitpid(tracee_pid, NULL, 0));
+		}
+	}
+	ASSERT(ok);
 	ASSERT_RES(waitpid(tracee_pid, &status, 0),
 		   _ret == tracee_pid && WIFSIGNALED(status) &&
 			   WTERMSIG(status) == SIGKILL);
@@ -71,6 +86,7 @@ FN_TEST(ptrace_setoptions_validation)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		for (;;) {
@@ -94,6 +110,7 @@ FN_TEST(ptrace_setoptions_validation)
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(-1);
 	}
@@ -118,6 +135,7 @@ static int ptrace_event_status(int event)
 	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);              \
 	pid_t pid = ASSERT_SUCC(fork());                                      \
 	if (pid == 0) {                                                       \
+		die_with_worker();                                            \
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));                 \
 		ASSERT_SUCC(raise(SIGSTOP));                                  \
 		tracee_fn();                                                  \

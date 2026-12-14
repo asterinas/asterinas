@@ -302,6 +302,12 @@ FN_TEST(peer_cred)
 		exit(0);
 	}
 
+	// The child queues its connection without waiting for accept.
+	int status = 0;
+	ASSERT_RES(wait4(child_pid, &status, 0, NULL),
+		   _ret == child_pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 0);
+
 	int sk_accepted_new = ASSERT_SUCC(accept(sk_listen, NULL, NULL));
 	ASSERT_RES(getsockopt(sk_accepted_new, SOL_SOCKET, SO_PEERCRED, &ucred,
 			      &len),
@@ -310,10 +316,6 @@ FN_TEST(peer_cred)
 	ASSERT_RES(getsockopt(sk_listen, SOL_SOCKET, SO_PEERCRED, &ucred, &len),
 		   ucred.pid == pid && ucred.uid == uid && ucred.gid == gid);
 
-	int status = 0;
-	ASSERT_RES(wait4(child_pid, &status, 0, NULL),
-		   _ret == child_pid && WIFEXITED(status) &&
-			   WEXITSTATUS(status) == 0);
 	ASSERT_SUCC(close(sk_accepted_new));
 }
 

@@ -7,7 +7,7 @@
 #include <sys/syscall.h>
 #include <linux/capability.h>
 
-#include "../../common/test.h"
+#include "../../common/assertions.h"
 
 static uint64_t effective;
 static uint64_t permitted;
@@ -16,13 +16,14 @@ static unsigned long secure_exec;
 static bool has_expected_gids;
 static gid_t expected_gid, expected_egid;
 
-FN_BEFORE_ALL(parse_cmdline)
+static void parse_cmdline(void)
 {
 	FILE *fp;
 
-	fp = ASSERT_RES(fopen("/proc/self/cmdline", "r"), _ret != NULL);
+	fp = fopen("/proc/self/cmdline", "r");
+	ASSERT(fp != NULL);
 
-	while (ASSERT_RES(fgetc(fp), _ret != EOF) != '\0')
+	while (ASSERT_SUCC(fgetc(fp)) != '\0')
 		;
 
 	ASSERT_RES(fscanf(fp, "%lx%*c%lx%*c%lx%*c%lu", &effective, &permitted,
@@ -31,15 +32,14 @@ FN_BEFORE_ALL(parse_cmdline)
 	ASSERT_RES(fgetc(fp), _ret == '\0');
 
 	// Only the setgid cases pass explicit real and effective GIDs.
-	int fields =
-		ASSERT_RES(fscanf(fp, "%u%*c%u", &expected_gid, &expected_egid),
-			   _ret == EOF || _ret == 0 || _ret == 2);
+	int fields = fscanf(fp, "%u%*c%u", &expected_gid, &expected_egid);
+	ASSERT(fields == EOF || fields == 0 || fields == 2);
 	has_expected_gids = fields == 2;
 
 	ASSERT_SUCC(fclose(fp));
 }
 
-FN_TEST(check_caps)
+static void check_caps(void)
 {
 	struct __user_cap_header_struct hdr;
 	struct __user_cap_data_struct data[2];
@@ -49,24 +49,41 @@ FN_TEST(check_caps)
 
 	ASSERT_SUCC(syscall(SYS_capget, &hdr, data));
 
-	ASSERT_RES(data[0].effective | (((uint64_t)data[1].effective) << 32),
-		   _ret == effective);
-	ASSERT_RES(data[0].permitted | (((uint64_t)data[1].permitted) << 32),
-		   _ret == permitted);
-	ASSERT_RES(data[0].inheritable |
-			   (((uint64_t)data[1].inheritable) << 32),
-		   _ret == inheritable);
+	ASSERT((data[0].effective | (((uint64_t)data[1].effective) << 32)) ==
+	       effective);
+	ASSERT((data[0].permitted | (((uint64_t)data[1].permitted) << 32)) ==
+	       permitted);
+	ASSERT((data[0].inheritable |
+		(((uint64_t)data[1].inheritable) << 32)) == inheritable);
 }
 
-FN_TEST(check_auxv_credentials)
+/* A missing entry and a valid zero value both return zero. */
+static unsigned long read_auxval(unsigned long type)
 {
-	ASSERT_RES(getauxval(AT_UID), _ret == getuid());
-	ASSERT_RES(getauxval(AT_EUID), _ret == geteuid());
-	ASSERT_RES(getauxval(AT_GID), _ret == getgid());
-	ASSERT_RES(getauxval(AT_EGID), _ret == getegid());
-	ASSERT_RES(getauxval(AT_SECURE), _ret == secure_exec);
+	errno = 0;
+	unsigned long value = getauxval(type);
+	ASSERT(errno == 0);
+	return value;
+}
+
+static void check_auxv_credentials(void)
+{
+	ASSERT(read_auxval(AT_UID) == getuid());
+	ASSERT(read_auxval(AT_EUID) == geteuid());
+	ASSERT(read_auxval(AT_GID) == getgid());
+	ASSERT(read_auxval(AT_EGID) == getegid());
+	ASSERT(read_auxval(AT_SECURE) == secure_exec);
 	if (has_expected_gids) {
-		ASSERT_RES(getgid(), _ret == expected_gid);
-		ASSERT_RES(getegid(), _ret == expected_egid);
+		ASSERT(getgid() == expected_gid);
+		ASSERT(getegid() == expected_egid);
 	}
+}
+
+// Inspect the credentials established by exec before any further fork.
+int main(void)
+{
+	parse_cmdline();
+	check_caps();
+	check_auxv_credentials();
+	return EXIT_SUCCESS;
 }

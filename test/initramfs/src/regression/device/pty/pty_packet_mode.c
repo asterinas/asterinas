@@ -40,14 +40,27 @@ FN_BEFORE_ALL(init)
 	pfd.events = POLL_EVENTS;
 }
 
+// A replacement worker can start at any case with a fresh PTY.
+static void enable_packet_mode(void)
+{
+	static bool enabled;
+
+	if (enabled)
+		return;
+
+	int mode = 1;
+	ASSERT_SUCC(ioctl(master, TIOCPKT, &mode));
+	enabled = true;
+}
+
 FN_TEST(set_get_packet_mode)
 {
 	int packet_mode;
 	ASSERT_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 0);
 	ASSERT_ERRNO(ioctl(slave, TIOCGPKT, &packet_mode), ENOTTY);
 
+	enable_packet_mode();
 	packet_mode = 1;
-	ASSERT_SUCC(ioctl(master, TIOCPKT, &packet_mode));
 	ASSERT_ERRNO(ioctl(slave, TIOCPKT, &packet_mode), ENOTTY);
 
 	ASSERT_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
@@ -56,6 +69,8 @@ FN_TEST(set_get_packet_mode)
 
 FN_TEST(read_write)
 {
+	enable_packet_mode();
+
 	char buf[1] = { 'a' };
 	ASSERT_SUCC(write(master, buf, sizeof(buf)));
 	char read_buf[128] = { 0 };
@@ -70,6 +85,8 @@ FN_TEST(read_write)
 
 FN_TEST(pkt_ioctl)
 {
+	enable_packet_mode();
+
 	// Changing the EXTPROC flag on the slave (either setting or unsetting)
 	// should generate a TIOCPKT_IOCTL control packet on the master.
 
@@ -102,6 +119,8 @@ FN_TEST(pkt_ioctl)
 
 FN_TEST(pkt_nostop)
 {
+	enable_packet_mode();
+
 	// Disabling IXON on the slave should generate a TIOCPKT_NOSTOP packet.
 
 	struct termios term;
@@ -126,10 +145,17 @@ FN_TEST(pkt_nostop)
 
 FN_TEST(pkt_dostop)
 {
-	// Enabling IXON on the slave should generate a TIOCPKT_DOSTOP packet.
-
 	struct termios term;
 	ASSERT_SUCC(tcgetattr(slave, &term));
+	if (term.c_iflag & IXON) {
+		// On a fresh pair, clear IXON before enabling packet mode so
+		// the master does not receive a stray TIOCPKT_NOSTOP.
+		term.c_iflag &= ~IXON;
+		ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
+	}
+	enable_packet_mode();
+
+	// Enabling IXON on the slave should generate a TIOCPKT_DOSTOP packet.
 	term.c_iflag |= IXON;
 	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
@@ -143,6 +169,8 @@ FN_TEST(pkt_dostop)
 
 FN_TEST(close_and_reopen_slave)
 {
+	enable_packet_mode();
+
 	// Closing the pty slave will not reset the packet status.
 
 	struct termios term;
@@ -168,6 +196,8 @@ FN_TEST(close_and_reopen_slave)
 
 FN_TEST(no_data_read)
 {
+	enable_packet_mode();
+
 	int flags = ASSERT_SUCC(fcntl(master, F_GETFL, 0));
 	ASSERT_SUCC(fcntl(master, F_SETFL, flags | O_NONBLOCK));
 

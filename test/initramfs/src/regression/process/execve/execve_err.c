@@ -344,6 +344,7 @@ static int do_execve_fatal(void)
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME));
 		ASSERT_SUCC(raise(SIGSTOP));
 #pragma GCC diagnostic push

@@ -4,13 +4,13 @@
 
 #include <errno.h>
 #include <limits.h>
-#include <sched.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define PARENT_MOUNT "/tmp/getcwd_parent"
@@ -26,12 +26,13 @@ static void ensure_dir(const char *path)
 FN_TEST(getcwd_small_buffer_returns_erange)
 {
 	char small[1];
-	ASSERT_ERRNO(getcwd(small, 1), ERANGE);
+	errno = 0;
+	ASSERT(getcwd(small, 1) == NULL && errno == ERANGE);
 }
 
 FN_TEST(getcwd_after_detaching_parent_with_child)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	ensure_dir(PARENT_MOUNT);
 	ASSERT_SUCC(mount("none", PARENT_MOUNT, "tmpfs", 0, NULL));

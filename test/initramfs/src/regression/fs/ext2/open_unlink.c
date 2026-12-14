@@ -49,7 +49,9 @@ FN_TEST(fork_shares_fd_offset)
 
 	/* Parent: wait for child, then write "CC" at offset 6 */
 	int status;
-	ASSERT_SUCC(waitpid(pid, &status, 0));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 	ASSERT_RES(write(fd, "CC", 2), _ret == 2);
 
 	ASSERT_SUCC(close(fd));
@@ -84,7 +86,9 @@ FN_TEST(append_two_writers)
 		ASSERT_RES(write(fd, "PARENT", 6), _ret == 6);
 
 	int status;
-	ASSERT_SUCC(waitpid(pid, &status, 0));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 	ASSERT_SUCC(close(fd));
 
 	/* Reopen and verify total length */

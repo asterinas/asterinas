@@ -6,13 +6,13 @@
 #include <fcntl.h>
 #include <linux/mount.h>
 #include <linux/stat.h>
-#include <sched.h>
 #include <stdint.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define MNT_UNIQUE_ID_MIN ((1ULL << 31) + 1)
@@ -22,7 +22,7 @@
 
 FN_BEFORE_ALL(setup)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ASSERT_SUCC(mkdir(LM_PARENT, 0755));
 	ASSERT_SUCC(mount("tmpfs", LM_PARENT, "tmpfs", 0, NULL));
 	ASSERT_SUCC(mkdir(LM_CHILD, 0755));

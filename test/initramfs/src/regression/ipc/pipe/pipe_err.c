@@ -10,7 +10,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-FN_BEFORE_ALL()
+FN_BEFORE_ALL(ignore_sigpipe)
 {
 	signal(SIGPIPE, SIG_IGN);
 }

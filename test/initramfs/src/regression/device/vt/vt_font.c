@@ -26,10 +26,8 @@ FN_BEFORE_ALL(setup)
 	if (fb_fd < 0) {
 		// This test does not work if the framebuffer console does not exist.
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr,
-				"font tests skipped: open('/dev/fb0'): %s\n",
-				strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("font tests skipped: open('/dev/fb0'): %s",
+				 strerror(errno));
 		}
 		fprintf(stderr, "fatal error: open('/dev/fb0'): %s\n",
 			strerror(errno));
@@ -124,6 +122,11 @@ FN_TEST(kd_fontop_buffer)
 {
 	struct console_font_op op = CONSOLE_FONT_OP;
 
+	// No more valid font installs follow. Restore the console now so
+	// a failed buffer check cannot leave a blank font in use.
+	struct console_font_op reset = { .op = KD_FONT_OP_SET_DEFAULT };
+	ASSERT_SUCC(ioctl(vt_fd, KDFONTOP, &reset));
+
 	ASSERT_ERRNO(ioctl(vt_fd, KDFONTOP, NULL), EFAULT);
 	ASSERT_ERRNO(ioctl(vt_fd, KDFONTOP, (void *)1), EFAULT);
 
@@ -135,11 +138,5 @@ FN_TEST(kd_fontop_buffer)
 
 FN_AFTER_ALL(cleanup)
 {
-	struct console_font_op op = { 0 };
-
-	// Restore the default font.
-	op.op = KD_FONT_OP_SET_DEFAULT;
-	ASSERT_SUCC(ioctl(vt_fd, KDFONTOP, &op));
-
 	ASSERT_SUCC(close(vt_fd));
 }

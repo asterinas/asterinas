@@ -8,9 +8,10 @@
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
-#define DEVPTS_MOUNT "/tmp/devpts-peer"
+#define DEVPTS_MOUNT "/tmp"
 #define PTMX_PATH DEVPTS_MOUNT "/ptmx"
 
 static int master;
@@ -18,7 +19,10 @@ static char slave_path[128];
 
 FN_BEFORE_ALL(mount_devpts)
 {
-	ASSERT_SUCC(mkdir(DEVPTS_MOUNT, 0755));
+	ASSERT_SUCC(isolate_mount_namespace());
+
+	// Mount over an existing directory in this private namespace so an
+	// interrupted worker leaves no mount point on the shared filesystem.
 	ASSERT_SUCC(mount("devpts", DEVPTS_MOUNT, "devpts", 0, NULL));
 	master = ASSERT_SUCC(open(PTMX_PATH, O_RDWR));
 
@@ -47,5 +51,4 @@ FN_AFTER_ALL(cleanup)
 {
 	ASSERT_SUCC(close(master));
 	ASSERT_SUCC(umount(DEVPTS_MOUNT));
-	ASSERT_SUCC(rmdir(DEVPTS_MOUNT));
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#define _GNU_SOURCE
+
 #define BASE_DIR "/ovl_nested_metacopy"
 #define LOWER_DIR BASE_DIR "/lower0"
 #define L1_DIR BASE_DIR "/lower1"

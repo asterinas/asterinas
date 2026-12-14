@@ -45,11 +45,6 @@ static int open_block_device(enum block_device dev)
 	return -1;
 }
 
-static int close_block_device(int fd)
-{
-	return close(fd);
-}
-
 #else /* __asterinas__ */
 
 #include <sys/ioctl.h>
@@ -85,21 +80,21 @@ static int open_block_device(enum block_device dev)
 
 	snprintf(loop_path, sizeof(loop_path), "/dev/loop%d", id);
 	loop_fd = ASSERT_SUCC(open(loop_path, O_RDWR));
-	ASSERT_SUCC(ioctl(loop_fd, LOOP_SET_FD, img_fd));
+	// A failed assertion can end the worker before explicit teardown.
+	struct loop_config config = { .fd = img_fd,
+				      .info.lo_flags = LO_FLAGS_AUTOCLEAR };
+	ASSERT_SUCC(ioctl(loop_fd, LOOP_CONFIGURE, &config));
 	ASSERT_SUCC(close(img_fd));
 
 	return loop_fd;
 }
 
+#endif /* __asterinas__ */
+
 static int close_block_device(int fd)
 {
-	ASSERT_SUCC(ioctl(fd, LOOP_CLR_FD));
-	ASSERT_SUCC(close(fd));
-
-	return 0;
+	return close(fd);
 }
-
-#endif /* __asterinas__ */
 
 static int __attribute__((unused)) mount_block_device(int fd, const char *path,
 						      const char *fs, int flags)

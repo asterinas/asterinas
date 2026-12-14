@@ -19,9 +19,9 @@ struct sockaddr_in sk_addr;
 struct pollfd pfd = { .events = POLLIN | POLLOUT | POLLRDHUP };
 char buf[4096] = { 'a' };
 
-int sk_listen;
-int sk_connect;
-int sk_accept;
+int sk_listen = -1;
+int sk_connect = -1;
+int sk_accept = -1;
 
 FN_TEST(poll_unconnected)
 {

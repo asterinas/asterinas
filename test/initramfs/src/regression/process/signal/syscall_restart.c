@@ -66,6 +66,7 @@ FN_TEST(read_and_readv_restart_with_sa_restart)
 		pid_t parent = getpid();
 		pid_t child = ASSERT_SUCC(fork());
 		if (child == 0) {
+			die_with_worker();
 			ASSERT_SUCC(close(pipefds[0]));
 			sleep(1);
 			ASSERT_SUCC(kill(parent, SIGUSR1));
@@ -136,6 +137,7 @@ FN_TEST(futex_wait_without_timeout_restarts)
 	pid_t parent = getpid();
 	pid_t child = ASSERT_SUCC(fork());
 	if (child == 0) {
+		die_with_worker();
 		alarm(TEST_TIMEOUT_SECONDS);
 		sleep(1);
 		ASSERT_SUCC(kill(parent, SIGUSR1));
@@ -199,6 +201,7 @@ FN_TEST(socket_read_without_timeout_restarts)
 	pid_t parent = getpid();
 	pid_t child = ASSERT_SUCC(fork());
 	if (child == 0) {
+		die_with_worker();
 		ASSERT_SUCC(close(sockets[0]));
 		sleep(1);
 		ASSERT_SUCC(kill(parent, SIGUSR1));

@@ -23,6 +23,7 @@
 #define VT2_PATH "/dev/tty62"
 
 #define SLEEP_TIME_US 1000 * 1000
+#define VT_WAITACTIVE_TIMEOUT_SEC 5
 
 static int vt1_fd;
 
@@ -70,15 +71,18 @@ static int get_active_vt(int fd)
 	return state.v_active;
 }
 
-// Retry VT_WAITACTIVE on EINTR to avoid signal interruptions breaking tests.
+// VT_ACTIVATE may succeed even when the switch is refused. Bound the
+// wait itself so we still exercise VT_WAITACTIVE on a pending switch.
 static int vt_waitactive(int fd, int vt)
 {
 	int ret;
 
+	alarm(VT_WAITACTIVE_TIMEOUT_SEC);
 	do {
 		ret = ioctl(fd, VT_WAITACTIVE, vt);
 	} while (ret == -1 && errno == EINTR);
 
+	alarm(0);
 	return ret;
 }
 
@@ -168,7 +172,9 @@ FN_TEST(vt_setmode_edge_cases)
 	invalid_mode.acqsig = 256;
 	invalid_mode.frsig = 256;
 	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &invalid_mode));
-	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &new_mode));
+	int result = ioctl(vt1_fd, VT_GETMODE, &new_mode);
+	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
+	ASSERT(result == 0);
 
 	// Test forced-release signal is exposed as `0`
 	ASSERT(new_mode.frsig == 0);
@@ -194,12 +200,12 @@ FN_TEST(vt_setmode_edge_cases)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &process_mode));
 
 	// Verify VT_PROCESS mode signals are properly set
-	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &new_mode));
+	result = ioctl(vt1_fd, VT_GETMODE, &new_mode);
+	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
+	ASSERT(result == 0);
 	ASSERT(new_mode.mode == VT_PROCESS);
 	ASSERT(new_mode.relsig == SIGUSR1);
 	ASSERT(new_mode.acqsig == SIGUSR2);
-
-	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
 }
 
 FN_TEST(vt_openqry_reflects_opened_vt)
@@ -224,12 +230,31 @@ FN_TEST(vt_openqry_reflects_opened_vt)
 	ASSERT(next_vt_after_close == next_vt);
 }
 
-FN_TEST(vt_reldisp_without_pending_switch)
+// VT_SETMODE makes the caller the controller. Keep the worker outside
+// that role so it can restore automatic switching if the controller fails.
+static bool run_controller(int fd, void (*check)(int))
+{
+	pid_t pid = ASSERT_SUCC(fork());
+	if (pid == 0) {
+		die_with_worker();
+		check(fd);
+		_exit(EXIT_SUCCESS);
+	}
+
+	return wait_for_child_success(pid);
+}
+
+static void check_with_saved_mode(int fd, void (*check)(int))
 {
 	struct vt_mode old_mode;
+	ASSERT_SUCC(ioctl(fd, VT_GETMODE, &old_mode));
+	bool ok = run_controller(fd, check);
+	ASSERT_SUCC(ioctl(fd, VT_SETMODE, &old_mode));
+	ASSERT(ok);
+}
 
-	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &old_mode));
-
+static void check_no_pending_switch(int vt1_fd)
+{
 	// In VT_AUTO mode, VT_ACKACQ should fail without pending switch
 	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &auto_mode));
 	ASSERT_ERRNO(ioctl(vt1_fd, VT_RELDISP, VT_ACKACQ), EINVAL);
@@ -240,16 +265,17 @@ FN_TEST(vt_reldisp_without_pending_switch)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_RELDISP, VT_ACKACQ));
 	ASSERT_ERRNO(ioctl(vt1_fd, VT_RELDISP, VT_DENYREL), EINVAL);
 	ASSERT_ERRNO(ioctl(vt1_fd, VT_RELDISP, VT_ALLOWREL), EINVAL);
-
-	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
 }
 
-FN_TEST(vt_reldisp_ackacq_completes_switch)
+FN_TEST(vt_reldisp_without_pending_switch)
 {
-	struct vt_mode old_mode;
+	check_with_saved_mode(vt1_fd, check_no_pending_switch);
+}
+
+static void check_ackacq_switch(int vt1_fd)
+{
 	int vt2_fd;
 
-	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &old_mode));
 	vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
 
 	// Activate VT1
@@ -281,41 +307,41 @@ FN_TEST(vt_reldisp_ackacq_completes_switch)
 	ASSERT_SUCC(vt_waitactive(vt1_fd, VT1_NUM));
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
 
-	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
 	ASSERT_SUCC(close(vt2_fd));
 }
 
-FN_TEST(vt_reldisp_ackacq_on_inactive_process_vt)
+FN_TEST(vt_reldisp_ackacq_completes_switch)
 {
-	struct vt_mode old_mode;
-	int vt2_fd;
+	check_with_saved_mode(vt1_fd, check_ackacq_switch);
+}
 
-	vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
-
+static void check_inactive_vt(int vt2_fd)
+{
 	// Activate VT1 so VT2 is inactive
 	ASSERT_SUCC(ioctl(vt2_fd, VT_ACTIVATE, VT1_NUM));
 	ASSERT_SUCC(vt_waitactive(vt2_fd, VT1_NUM));
 	ASSERT_RES(get_active_vt(vt2_fd), _ret == VT1_NUM);
 
 	// Set VT2 to process mode while inactive
-	ASSERT_SUCC(ioctl(vt2_fd, VT_GETMODE, &old_mode));
 	ASSERT_SUCC(ioctl(vt2_fd, VT_SETMODE, &process_mode));
 
 	// Test VT_ACKACQ on inactive VT succeeds, but VT_ALLOWREL fails
 	ASSERT_SUCC(ioctl(vt2_fd, VT_RELDISP, VT_ACKACQ));
 	ASSERT_ERRNO(ioctl(vt2_fd, VT_RELDISP, VT_ALLOWREL), EINVAL);
+}
 
-	ASSERT_SUCC(ioctl(vt2_fd, VT_SETMODE, &old_mode));
+FN_TEST(vt_reldisp_ackacq_on_inactive_process_vt)
+{
+	int vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
+	check_with_saved_mode(vt2_fd, check_inactive_vt);
 	ASSERT_SUCC(close(vt2_fd));
 }
 
-FN_TEST(vt_reldisp_nonstandard_value_treated_as_allow_release)
+static void check_nonstandard_release(int vt1_fd)
 {
-	struct vt_mode old_mode;
 	int vt2_fd;
 
 	vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
-	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &old_mode));
 
 	// Activate VT1
 	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT1_NUM));
@@ -343,16 +369,18 @@ FN_TEST(vt_reldisp_nonstandard_value_treated_as_allow_release)
 	ASSERT_SUCC(vt_waitactive(vt1_fd, VT1_NUM));
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
 
-	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
 	ASSERT_SUCC(close(vt2_fd));
 }
 
-FN_TEST(vt_switch_in_process_mode)
+FN_TEST(vt_reldisp_nonstandard_value_treated_as_allow_release)
 {
-	struct vt_mode old_mode;
+	check_with_saved_mode(vt1_fd, check_nonstandard_release);
+}
+
+static void check_switch_in_process_mode(int vt1_fd)
+{
 	int vt2_fd;
 
-	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &old_mode));
 	vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
 
 	// Activate VT1
@@ -396,7 +424,11 @@ FN_TEST(vt_switch_in_process_mode)
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
 
 	ASSERT_SUCC(close(vt2_fd));
-	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
+}
+
+FN_TEST(vt_switch_in_process_mode)
+{
+	check_with_saved_mode(vt1_fd, check_switch_in_process_mode);
 }
 
 FN_TEST(vt_activate_ignores_switch_rejection)
@@ -416,10 +448,11 @@ FN_TEST(vt_activate_ignores_switch_rejection)
 	ASSERT_SUCC(ioctl(vt1_fd, KDSETMODE, KD_GRAPHICS));
 
 	// Test VT_ACTIVATE succeeds even though the switch may be rejected
-	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT2_NUM));
-	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
-
+	int activated = ioctl(vt1_fd, VT_ACTIVATE, VT2_NUM);
+	int active = get_active_vt(vt1_fd);
 	ASSERT_SUCC(ioctl(vt1_fd, KDSETMODE, old_mode));
+	ASSERT(activated == 0);
+	ASSERT(active == VT1_NUM);
 	ASSERT_SUCC(close(vt2_fd));
 }
 
@@ -463,17 +496,12 @@ FN_TEST(vt_cannot_disallocate_while_open)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_DISALLOCATE, VT2_NUM));
 }
 
-FN_TEST(vt_disallocate_resets_vt_state)
+static void check_deallocation(int vt1_fd)
 {
 	struct vt_mode mode;
 	int gfx_mode;
 	int kb_mode;
 	int vt2_fd;
-
-	// Activate VT1
-	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT1_NUM));
-	ASSERT_SUCC(vt_waitactive(vt1_fd, VT1_NUM));
-	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
 
 	vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
 
@@ -515,6 +543,21 @@ FN_TEST(vt_disallocate_resets_vt_state)
 	ASSERT(kb_mode == K_UNICODE);
 
 	ASSERT_SUCC(close(vt2_fd));
+}
+
+FN_TEST(vt_disallocate_resets_vt_state)
+{
+	// Activate VT1
+	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT1_NUM));
+	ASSERT_SUCC(vt_waitactive(vt1_fd, VT1_NUM));
+	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
+
+	// Only the controller opens VT2. If it dies before deallocation,
+	// release the inactive VT before the next switch.
+	bool ok = run_controller(vt1_fd, check_deallocation);
+	if (!ok)
+		ioctl(vt1_fd, VT_DISALLOCATE, VT2_NUM);
+	ASSERT(ok);
 }
 
 FN_TEST(tty0_keeps_vt_busy_across_switches)

@@ -23,6 +23,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define NS_DIR "/proc/self/ns"
@@ -399,6 +400,8 @@ FN_TEST(lifetime)
  */
 FN_TEST(bind_mount_ns)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 	char bind_mount_path[PATH_MAX];
 
@@ -436,6 +439,8 @@ FN_TEST(bind_mount_ns)
  */
 FN_TEST(bind_mount_mnt_ns)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 	char bind_mount_path[PATH_MAX];
 	int status;
@@ -458,6 +463,7 @@ FN_TEST(bind_mount_mnt_ns)
 	pid_t child = ASSERT_SUCC(sys_clone3(&args));
 
 	if (child == 0) {
+		die_with_worker();
 		while (1)
 			sleep(1000);
 		_exit(1);
@@ -508,6 +514,8 @@ FN_TEST(bind_mount_mnt_ns)
  */
 FN_TEST(bind_mount_ns_lifetime)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 
 	/* Ensure the mount-point file exists. */
@@ -524,6 +532,7 @@ FN_TEST(bind_mount_ns_lifetime)
 
 	if (child == 0) {
 		/* Child: sleep until killed. */
+		die_with_worker();
 		while (1)
 			sleep(1000);
 		_exit(1);
@@ -567,6 +576,8 @@ FN_TEST(bind_mount_ns_lifetime)
  */
 FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	char proc_ns_path[PATH_MAX];
 	char bind_mount_path[PATH_MAX];
 
@@ -584,6 +595,7 @@ FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 	pid_t holder = ASSERT_SUCC(sys_clone3(&args));
 
 	if (holder == 0) {
+		die_with_worker();
 		while (1)
 			sleep(1000);
 		_exit(1);
@@ -662,6 +674,7 @@ FN_TEST(stale_ns_dir_getdents_after_reap)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		pause();
 		_exit(1);
 	}

@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 #include "../../common/block_device.h"
 
@@ -24,11 +25,13 @@
 #define EXFAT_TEST_FILE_NOT_REQ \
 	EXFAT_MOUNT_POINT "/statx_btime_test_file_not_req"
 
-static int blk_fd = -1;
 static int fd = -1;
 
 FN_BEFORE_ALL(prepare)
 {
+	// A restart must not mount a second writable copy of the exFAT disk.
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	ASSERT(mkdir(RAMFS_MOUNT_POINT, 0755) == 0 || errno == EEXIST);
 	ASSERT_SUCC(mount("none", RAMFS_MOUNT_POINT, "ramfs", 0, NULL));
 
@@ -37,8 +40,9 @@ FN_BEFORE_ALL(prepare)
 	ASSERT_SUCC(write(fd, "test", 4));
 
 	ASSERT(mkdir(EXFAT_MOUNT_POINT, 0755) == 0 || errno == EEXIST);
-	blk_fd = ASSERT_SUCC(open_block_device(BLOCK_VDB_EXFAT));
+	int blk_fd = ASSERT_SUCC(open_block_device(BLOCK_VDB_EXFAT));
 	ASSERT_SUCC(mount_block_device(blk_fd, EXFAT_MOUNT_POINT, "exfat", 0));
+	ASSERT_SUCC(close_block_device(blk_fd));
 }
 
 FN_TEST(statx_btime_not_requested)
@@ -64,9 +68,10 @@ FN_TEST(exfat_statx_btime_not_requested)
 				       O_CREAT | O_TRUNC | O_RDWR, 0644));
 	ASSERT_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH,
 			    STATX_BASIC_STATS, &stx));
-	// exfat supports birth time, so `STATX_BTIME` should be set even if not requested
-	ASSERT((stx.stx_mask & STATX_BTIME) != 0);
 	ASSERT_SUCC(close(test_fd));
+	ASSERT_SUCC(unlink(EXFAT_TEST_FILE_NOT_REQ));
+	// exFAT supports birth time, so `STATX_BTIME` should be set even if not requested
+	ASSERT((stx.stx_mask & STATX_BTIME) != 0);
 }
 
 FN_TEST(exfat_statx_reports_birth_time)
@@ -84,24 +89,21 @@ FN_TEST(exfat_statx_reports_birth_time)
 	ASSERT_RES(write(test_fd, "test", 4), _ret == 4);
 	ASSERT_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH, STATX_BTIME,
 			    &stx));
+	ASSERT_SUCC(close(test_fd));
+	ASSERT_SUCC(unlink(EXFAT_TEST_FILE));
 	ASSERT((stx.stx_mask & STATX_BTIME) != 0);
 	ASSERT(stx.stx_btime.tv_sec != 0 || stx.stx_btime.tv_nsec != 0);
 	// Verify that the birth time is within the time window around file creation
 	ASSERT(stx.stx_btime.tv_sec >= before_create.tv_sec - 1);
 	ASSERT(stx.stx_btime.tv_sec <= after_create.tv_sec + 1);
-
-	ASSERT_SUCC(close(test_fd));
 }
 
 FN_AFTER_ALL(cleanup)
 {
 	ASSERT_SUCC(close(fd));
 	ASSERT_SUCC(unlink(RAMFS_TEST_FILE));
-	ASSERT_SUCC(unlink(EXFAT_TEST_FILE));
-	ASSERT_SUCC(unlink(EXFAT_TEST_FILE_NOT_REQ));
 	ASSERT_SUCC(umount(RAMFS_MOUNT_POINT));
 	ASSERT_SUCC(umount_block_device(EXFAT_MOUNT_POINT));
-	ASSERT_SUCC(close_block_device(blk_fd));
 
 	ASSERT_SUCC(rmdir(EXFAT_MOUNT_POINT));
 	ASSERT_SUCC(rmdir(RAMFS_MOUNT_POINT));

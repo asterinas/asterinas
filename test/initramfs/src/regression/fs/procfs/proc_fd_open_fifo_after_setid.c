@@ -27,6 +27,9 @@ FN_TEST(open_fifo_via_proc_fd_after_setid)
 	snprintf(proc_fd_path, sizeof(proc_fd_path), "/proc/self/fd/%d",
 		 fifo_fd);
 
+	// Keep both ends open until the rendezvous. Either process can
+	// finish its open even if the other fails before reaching it.
+	int keeper = ASSERT_SUCC(open(FIFO_PATH, O_RDWR | O_NONBLOCK));
 	child = ASSERT_SUCC(fork());
 	if (child == 0) {
 		int proc_fd;
@@ -75,6 +78,7 @@ FN_TEST(open_fifo_via_proc_fd_after_setid)
 		// The FIFO target is owned by the root user, yet it is world-readable.
 		// So it can be re-opened.
 		reopened_fd = ASSERT_SUCC(open(proc_fd_path, O_RDONLY));
+		ASSERT_SUCC(close(keeper));
 		ASSERT_RES(fstat(reopened_fd, &proc_stat),
 			   proc_stat.st_uid == 0 && proc_stat.st_gid == 0);
 
@@ -87,6 +91,7 @@ FN_TEST(open_fifo_via_proc_fd_after_setid)
 	writer_fd = ASSERT_SUCC(open(FIFO_PATH, O_WRONLY));
 	ASSERT_RES(write(writer_fd, "X", 1), _ret == 1);
 	ASSERT_SUCC(close(writer_fd));
+	ASSERT_SUCC(close(keeper));
 
 	ASSERT_RES(waitpid(child, &status, 0),
 		   _ret == child && WIFEXITED(status) &&

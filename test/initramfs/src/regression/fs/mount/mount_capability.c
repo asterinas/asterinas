@@ -3,7 +3,7 @@
 #define _GNU_SOURCE
 
 #include "../../common/capability.h"
-#include <sched.h>
+#include "../../common/mount_namespace.h"
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -14,8 +14,7 @@
 
 FN_BEFORE_ALL(init)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
-	ASSERT_SUCC(mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ASSERT_SUCC(mkdir(MOUNT_SOURCE, 0755));
 	ASSERT_SUCC(mkdir(MOUNT_TARGET, 0755));
 	ASSERT_SUCC(mount("tmpfs", MOUNT_SOURCE, "tmpfs", 0, NULL));
