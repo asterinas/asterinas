@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MPL-2.0
+
+//! CRC32C verification of EROFS superblocks.
+//!
+//! With 4 KiB filesystem blocks, the checksum covers device bytes `[1024, 4096)`.
+//! The checksum field is treated as zero during calculation.
+//!
+//! Reference: <https://github.com/gregkh/linux/blob/v7.3.8/fs/erofs/super.c>
+//!
+//! The software CRC32C algorithm follows erofs-utils.
+//!
+//! Reference: <https://github.com/erofs/erofs-utils/blob/v1.8.10/include/erofs/internal.h>
+
+use core::mem::offset_of;
+
+use super::super_block::{self, RawSuperBlock};
+use crate::prelude::{Result, errno};
+
+/// Verifies the CRC32C against the little-endian superblock checksum.
+pub(in super::super) fn verify_superblock_checksum(
+    sb_region: &[u8; super_block::SUPER_BLOCK_CHECKSUM_COVERAGE_SIZE],
+    recorded_checksum: u32,
+) -> Result<()> {
+    const CRC32C_INITIAL_STATE: u32 = u32::MAX;
+    const CHECKSUM_OFFSET: usize = offset_of!(RawSuperBlock, checksum);
+    const CHECKSUM_SIZE: usize = size_of::<u32>();
+    const CHECKSUM_END: usize = CHECKSUM_OFFSET + CHECKSUM_SIZE;
+
+    // The checksum field is treated as zero while calculating the CRC32C.
+    let crc = crc32c(CRC32C_INITIAL_STATE, &sb_region[..CHECKSUM_OFFSET]);
+    let crc = crc32c(crc, &[0; CHECKSUM_SIZE]);
+    let crc = crc32c(crc, &sb_region[CHECKSUM_END..]);
+
+    let recorded_checksum = u32::from_le(recorded_checksum);
+    if crc == recorded_checksum {
+        Ok(())
+    } else {
+        ostd::error!(
+            "erofs superblock checksum mismatch: recorded={:#010x}, computed={:#010x}",
+            recorded_checksum,
+            crc,
+        );
+        Err(errno!(EBADMSG))
+    }
+}
+
+/// Updates an uncomplemented reflected CRC32C state with the supplied bytes.
+fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
+    const CRC32C_POLYNOMIAL: u32 = 0x82f6_3b78;
+
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..u8::BITS {
+            crc = if crc & 1 == 0 {
+                crc >> 1
+            } else {
+                (crc >> 1) ^ CRC32C_POLYNOMIAL
+            };
+        }
+    }
+    crc
+}
