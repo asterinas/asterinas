@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #define _GNU_SOURCE
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -12,6 +11,7 @@
 #include <errno.h>
 #include <string.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 // --- Configuration for pivot_root test ---
@@ -42,7 +42,7 @@
 // Helper to create a directory if it doesn't exist.
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), errno == 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) == 0 || errno == EEXIST);
 }
 
 // Helper to create a marker file on a tmpfs mount.
@@ -58,7 +58,7 @@ FN_TEST(pivot_root)
 {
 	// --- Phase 1: Setup a chroot environment with a nested bind mount ---
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(CHROOT_DIR);
 	ASSERT_SUCC(mount("/", CHROOT_DIR, NULL, MS_BIND | MS_REC, NULL));
 
@@ -147,7 +147,7 @@ FN_TEST(pivot_root)
 // Test pivot_root(".", ".")
 FN_TEST(pivot_root_dot_dot)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(CHROOT_DIR);
 	ASSERT_SUCC(mount("/", CHROOT_DIR, NULL, MS_BIND | MS_REC, NULL));
 
@@ -223,8 +223,7 @@ FN_TEST(pivot_root_dot_dot)
 
 FN_TEST(pivot_root_shared_mounts)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
-	ASSERT_SUCC(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	ensure_dir(PROP_CHROOT_DIR);
 	ASSERT_SUCC(mount("/", PROP_CHROOT_DIR, NULL, MS_BIND | MS_REC, NULL));

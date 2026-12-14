@@ -76,7 +76,8 @@ FN_TEST(proc_mem_alien)
 	ASSERT_SUCC(close(pipe_p2c[0]));
 
 	void *child_vaddr;
-	ASSERT_SUCC(read(pipe_c2p[0], &child_vaddr, sizeof(child_vaddr)));
+	ASSERT_RES(read(pipe_c2p[0], &child_vaddr, sizeof(child_vaddr)),
+		   _ret == sizeof(child_vaddr));
 
 	char mempath[256];
 	snprintf(mempath, sizeof(mempath), "/proc/%d/mem", (int)child);
@@ -136,13 +137,8 @@ FN_TEST(proc_mem_local)
 	ASSERT_SUCC(unlink(FILE_NAME));
 }
 
-FN_TEST(proc_mem_yama_scope)
+static void check_yama_access(void)
 {
-	int old_scope = read_yama_scope();
-
-	// `YAMA_SCOPE_NO_ATTACH` is immutable once set.
-	SKIP_TEST_IF(old_scope == YAMA_SCOPE_NO_ATTACH);
-
 	// 0. From another user without `CAP_SYS_PTRACE`: denied at Yama scopes 0, 1 and 2.
 	write_yama_scope(0);
 	ASSERT_RES(access_from_sibling(1, 1), _ret == EACCES);
@@ -174,8 +170,27 @@ FN_TEST(proc_mem_yama_scope)
 	ASSERT_RES(access_from_parent(0), _ret == 0);
 	write_yama_scope(2);
 	ASSERT_RES(access_from_parent(0), _ret == 0);
+}
 
+FN_TEST(proc_mem_yama_scope)
+{
+	int old_scope = read_yama_scope();
+
+	// `YAMA_SCOPE_NO_ATTACH` is immutable once set.
+	SKIP_TEST_IF(old_scope == YAMA_SCOPE_NO_ATTACH);
+
+	// Run the checks in a child so the parent can restore the system-wide
+	// ptrace scope even if an access check aborts the child.
+	pid_t pid = ASSERT_SUCC(fork());
+	if (pid == 0) {
+		die_with_worker();
+		check_yama_access();
+		_exit(EXIT_SUCCESS);
+	}
+
+	bool ok = wait_for_child_success(pid);
 	write_yama_scope(old_scope);
+	ASSERT(ok);
 }
 
 static void drop_to_another_user(void)
@@ -242,7 +257,7 @@ static int access_from_sibling(int drop_cap, int switch_user)
 	ASSERT_SUCC(close(pipe_res[1]));
 
 	int res = 0, status = 0;
-	ASSERT_SUCC(read(pipe_res[0], &res, sizeof(res)));
+	ASSERT_RES(read(pipe_res[0], &res, sizeof(res)), _ret == sizeof(res));
 	ASSERT_SUCC(close(pipe_res[0]));
 	ASSERT_RES(wait4(accessor, &status, 0, NULL),
 		   _ret == accessor && WIFEXITED(status) &&
@@ -296,7 +311,7 @@ static int access_from_parent(int drop_cap)
 	ASSERT_SUCC(close(pipe_res[1]));
 
 	int res = 0, status = 0;
-	ASSERT_SUCC(read(pipe_res[0], &res, sizeof(res)));
+	ASSERT_RES(read(pipe_res[0], &res, sizeof(res)), _ret == sizeof(res));
 	ASSERT_SUCC(close(pipe_res[0]));
 	ASSERT_RES(wait4(parent, &status, 0, NULL),
 		   _ret == parent && WIFEXITED(status) &&

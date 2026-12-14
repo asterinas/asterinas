@@ -11,6 +11,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../common/by_subsystem/mount_namespace.h"
 #include "../common/test.h"
 
 #define DEVICE_PATH "/dev/nvme0n1"
@@ -24,6 +25,8 @@ static char *nvme_read_buf;
 
 FN_BEFORE_ALL(setup_nvme)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	if (mkdir(MOUNT_POINT, 0755) != 0 && errno != EEXIST) {
 		fprintf(stderr,
 			"fatal error: setup_mount_nvme_ext2: mkdir('%s') failed: %s\n",
@@ -33,10 +36,8 @@ FN_BEFORE_ALL(setup_nvme)
 
 	if (mount(DEVICE_PATH, MOUNT_POINT, "ext2", 0, "") != 0) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr,
-				"nvme tests skipped: mount('%s') failed: %s\n",
-				DEVICE_PATH, strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("nvme tests skipped: mount('%s') failed: %s",
+				 DEVICE_PATH, strerror(errno));
 		}
 		fprintf(stderr,
 			"fatal error: setup_mount_nvme_ext2: mount('%s') failed: %s\n",

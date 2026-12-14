@@ -368,6 +368,7 @@ FN_TEST(blocking_connect)
 {
 	int i;
 	int sk, sks[4];
+	int status;
 	int pid;
 
 	// Setup
@@ -384,7 +385,8 @@ FN_TEST(blocking_connect)
 				    PATH_OFFSET + 1));
 	}
 
-#define MAKE_TEST(child, parent, errno)                                      \
+// Limit the wait in `connect()` in case the child leaves the backlog full.
+#define MAKE_TEST(child, parent, expected_errno)                             \
 	sks[i] = ASSERT_SUCC(socket(PF_UNIX, SOCK_TYPE | SOCK_NONBLOCK, 0)); \
 	ASSERT_ERRNO(connect(sks[i], (struct sockaddr *)&UNIX_ADDR("\0"),    \
 			     PATH_OFFSET + 1),                               \
@@ -393,6 +395,7 @@ FN_TEST(blocking_connect)
                                                                              \
 	pid = ASSERT_SUCC(fork());                                           \
 	if (pid == 0) {                                                      \
+		die_with_worker();                                           \
 		usleep(300 * 1000);                                          \
 		ASSERT_SUCC(child);                                          \
 		exit(0);                                                     \
@@ -400,12 +403,22 @@ FN_TEST(blocking_connect)
 	ASSERT_SUCC(parent);                                                 \
                                                                              \
 	sks[i] = ASSERT_SUCC(socket(PF_UNIX, SOCK_TYPE, 0));                 \
-	ASSERT_ERRNO(connect(sks[i], (struct sockaddr *)&UNIX_ADDR("\0"),    \
-			     PATH_OFFSET + 1),                               \
-		     errno);                                                 \
+	alarm(5);                                                            \
+	if (expected_errno == 0)                                             \
+		ASSERT_SUCC(connect(sks[i],                                  \
+				    (struct sockaddr *)&UNIX_ADDR("\0"),     \
+				    PATH_OFFSET + 1));                       \
+	else                                                                 \
+		ASSERT_ERRNO(connect(sks[i],                                 \
+				     (struct sockaddr *)&UNIX_ADDR("\0"),    \
+				     PATH_OFFSET + 1),                       \
+			     expected_errno);                                \
                                                                              \
 	ASSERT_SUCC(close(sks[i]));                                          \
-	ASSERT_SUCC(wait(NULL));
+	ASSERT_RES(waitpid(pid, &status, 0),                                 \
+		   _ret == pid && WIFEXITED(status) &&                       \
+			   WEXITSTATUS(status) == EXIT_SUCCESS);             \
+	alarm(0);
 
 	// Test 1: Accepting a connection resumes the blocked connection request
 	MAKE_TEST(accept(sk, NULL, NULL), 0, 0);

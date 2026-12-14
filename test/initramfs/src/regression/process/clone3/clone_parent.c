@@ -102,7 +102,8 @@ char child_stack[2][STACK_SIZE];
 int child_function(void *arg)
 {
 	char buf[1] = { 'a' };
-	// These threads share TLS. Do not restore errno after waking the reader.
+	// Without CLONE_SETTLS, both threads share `errno`.
+	// Restoring it after `write()` could overwrite the reader's value.
 	ASSERT(write(pipefds[1], buf, 1) == 1);
 	return 0;
 }

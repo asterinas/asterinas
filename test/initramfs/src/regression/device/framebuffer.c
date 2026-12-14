@@ -32,9 +32,8 @@ FN_BEFORE_ALL(open_framebuffer)
 	fb_fd = open(FB_DEVICE, O_RDWR);
 	if (fb_fd < 0) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr, "framebuffer tests skipped: %s (%s)\n",
-				FB_DEVICE, strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("framebuffer tests skipped: %s (%s)",
+				 FB_DEVICE, strerror(errno));
 		}
 		fprintf(stderr,
 			"fatal error: setup_open_framebuffer: open('%s') failed: %s\n",
@@ -147,17 +146,18 @@ FN_TEST(mmap_with_map_private)
 		    0) == MAP_FAILED &&
 	       errno == EINVAL);
 #else
-	uint8_t *mapped = ASSERT_SUCC((uint8_t *)mmap(NULL, PAGE_SIZE,
-						      PROT_READ | PROT_WRITE,
-						      MAP_PRIVATE, fb_fd, 0));
+	uint8_t *mapped = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE, fb_fd, 0);
+	ASSERT(mapped != MAP_FAILED);
 	ASSERT_RES(munmap(mapped, PAGE_SIZE), _ret == 0);
 #endif
 }
 
 FN_TEST(mmap_and_mprotect)
 {
-	uint8_t *mapped = ASSERT_SUCC((uint8_t *)mmap(
-		NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fb_fd, 0));
+	uint8_t *mapped =
+		mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fb_fd, 0);
+	ASSERT(mapped != MAP_FAILED);
 	uint8_t byte = *mapped;
 
 	pid_t pid = ASSERT_SUCC(fork());
@@ -206,13 +206,14 @@ FN_TEST(mmap_mremap_and_fork)
 		fork_pattern[i] = (uint8_t)(0xaa ^ (i & 0xff));
 	}
 
-	uint8_t *mapped = ASSERT_SUCC((uint8_t *)mmap(
-		NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0));
+	uint8_t *mapped = mmap(NULL, map_len, PROT_READ | PROT_WRITE,
+			       MAP_SHARED, fb_fd, 0);
+	ASSERT(mapped != MAP_FAILED);
 	memcpy(mapped, pattern, map_len);
 	ASSERT(memcmp(mapped, pattern, map_len) == 0);
 
-	uint8_t *remapped = ASSERT_SUCC(
-		(uint8_t *)mremap(mapped, map_len, map_len, MREMAP_MAYMOVE));
+	uint8_t *remapped = mremap(mapped, map_len, map_len, MREMAP_MAYMOVE);
+	ASSERT(remapped != MAP_FAILED);
 	if (remapped != mapped) {
 		mapped = remapped;
 	}
@@ -221,7 +222,7 @@ FN_TEST(mmap_mremap_and_fork)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		// Child process: avoid TEST_* so the parent sees the status via waitpid
+		// Child process
 		ASSERT(memcmp(mapped, pattern, map_len) == 0);
 		memcpy(mapped, fork_pattern, map_len);
 		_exit(EXIT_SUCCESS);

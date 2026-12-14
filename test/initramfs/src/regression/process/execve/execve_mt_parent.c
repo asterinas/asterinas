@@ -100,6 +100,7 @@ FN_TEST(exec_in_main_thread)
 	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(write_stat(100, 0));
 
 		struct info info = { .should_sleep = true };
@@ -123,6 +124,7 @@ FN_TEST(exec_in_slave_thread)
 	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(write_stat(101, 0));
 
 		pthread_t tid1;
@@ -181,6 +183,7 @@ FN_TEST(clone_files)
 	if (pid == 0) {
 		ASSERT_SUCC(access("/proc/self/fd/100", F_OK));
 		ASSERT_SUCC(access("/proc/thread-self/fd/100", F_OK));
+		die_with_worker();
 		ASSERT_SUCC(write_stat(102, dupped_pipe_fd));
 
 		struct info info = { .should_sleep = false };

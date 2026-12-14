@@ -127,8 +127,11 @@ FN_TEST(empty_writes_to_sysfs)
 	/* Temporarily allow opening this stable, read-only sysfs attribute for writing. */
 	ASSERT_SUCC(stat(sysfs_attr, &st));
 	ASSERT_SUCC(chmod(sysfs_attr, (st.st_mode & 07777) | S_IWUSR));
-	int sysfs_fd = ASSERT_SUCC(open(sysfs_attr, O_WRONLY));
+	int sysfs_fd = open(sysfs_attr, O_WRONLY);
+	int open_errno = errno;
 	ASSERT_SUCC(chmod(sysfs_attr, st.st_mode & 07777));
+	errno = open_errno;
+	ASSERT(sysfs_fd >= 0);
 
 	ASSERT_RES(write(sysfs_fd, "", 0), _ret == 0);
 

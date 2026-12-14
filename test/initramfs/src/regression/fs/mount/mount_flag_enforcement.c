@@ -12,6 +12,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 #define PAGE_SIZE 4096
@@ -53,8 +54,7 @@ static void exec_and_expect(const char *path, int want_errno)
 
 FN_BEFORE_ALL(mount_fixtures)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
-	ASSERT_SUCC(mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	ASSERT(mkdir(NX_DIR, 0755) == 0 || errno == EEXIST);
 	ASSERT(mkdir(ND_DIR, 0755) == 0 || errno == EEXIST);

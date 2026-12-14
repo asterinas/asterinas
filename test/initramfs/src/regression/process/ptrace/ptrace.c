@@ -91,6 +91,7 @@ FN_TEST(ptrace_sigkill_interrupts_ptrace_stop)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(1);
@@ -263,6 +264,7 @@ FN_TEST(ptrace_proc_pid_status_reports_tracer_pid)
 		if (read_tracer_pid(getpid()) != 0) {
 			_exit(1);
 		}
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		if (read_tracer_pid(getpid()) != getppid()) {
 			_exit(2);
@@ -287,6 +289,7 @@ FN_TEST(ptrace_invalid_op_fails_with_eio)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(0);
@@ -325,6 +328,7 @@ FN_TEST(ptrace_cont_non_stopped_tracee_fails_with_esrch)
 {
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		sleep(30);
 		_exit(0);
 	}
@@ -333,7 +337,8 @@ FN_TEST(ptrace_cont_non_stopped_tracee_fails_with_esrch)
 	ASSERT_ERRNO(ptrace(PTRACE_CONT, pid, 0, 0), ESRCH);
 	ASSERT_SUCC(kill(pid, SIGKILL));
 	ASSERT_RES(waitpid(pid, &status, 0),
-		   _ret == pid && WIFSIGNALED(status));
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }
 
 FN_TEST(ptrace_wait_nohang_on_running_tracee)
@@ -342,6 +347,7 @@ FN_TEST(ptrace_wait_nohang_on_running_tracee)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		for (;;) {
@@ -377,7 +383,8 @@ FN_TEST(ptrace_wait_nowait_does_not_consume_ptrace_stop)
 		   _ret == 0 && info.si_code == CLD_TRAPPED &&
 			   info.si_status == SIGUSR1);
 	int status = 0;
-	ASSERT_RES(waitpid(pid, &status, 0),
+	// `WNOWAIT` leaves the stop pending, so `waitpid()` must report it now.
+	ASSERT_RES(waitpid(pid, &status, WNOHANG),
 		   _ret == pid && WIFSTOPPED(status) &&
 			   WSTOPSIG(status) == SIGUSR1);
 	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
@@ -394,6 +401,7 @@ FN_TEST(ptrace_multiple_tracees)
 	for (int i = 0; i < TRACEE_COUNT; i++) {
 		pids[i] = ASSERT_SUCC(fork());
 		if (pids[i] == 0) {
+			die_with_worker();
 			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			ASSERT_SUCC(raise(SIGTERM));
 			_exit(0);
@@ -480,6 +488,7 @@ FN_TEST(ptrace_syscall_stop_wait_continue)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		ASSERT_SUCC(syscall(SYS_getppid));
@@ -527,6 +536,7 @@ FN_TEST(ptrace_peek_poke_data)
 		ASSERT_SUCC(write(pipefd[1], &addr, sizeof(addr)));
 		ASSERT_SUCC(close(pipefd[1]));
 
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 
@@ -582,18 +592,20 @@ FN_TEST(ptrace_traceme_without_cap_sys_ptrace)
 	int old_scope = read_yama_scope();
 	SKIP_TEST_IF(old_scope == YAMA_SCOPE_NO_ATTACH);
 
-	// Ensure Yama relational mode is active so that a tracer without
-	// `CAP_SYS_PTRACE` exercises the ancestor check during `PTRACE_TRACEME`.
-	if (old_scope != YAMA_SCOPE_RELATIONAL) {
+	// In relational mode, the tracer must qualify as an ancestor
+	// once it drops `CAP_SYS_PTRACE`.
+	if (old_scope != YAMA_SCOPE_RELATIONAL)
 		write_yama_scope(YAMA_SCOPE_RELATIONAL);
-	}
 
-	pid_t tracer = ASSERT_SUCC(fork());
+	pid_t tracer = fork();
 	if (tracer == 0) {
+		die_with_worker();
 		drop_capability(CAP_SYS_PTRACE);
+		pid_t tracer_pid = getpid();
 
 		pid_t tracee = ASSERT_SUCC(fork());
 		if (tracee == 0) {
+			die_with_parent(tracer_pid);
 			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			ASSERT_SUCC(raise(SIGSTOP));
 			_exit(0);
@@ -610,11 +622,8 @@ FN_TEST(ptrace_traceme_without_cap_sys_ptrace)
 		_exit(0);
 	}
 
-	int status = 0;
-	pid_t waited = waitpid(tracer, &status, 0);
-	if (old_scope != YAMA_SCOPE_RELATIONAL) {
+	bool ok = wait_for_child_success(tracer);
+	if (old_scope != YAMA_SCOPE_RELATIONAL)
 		write_yama_scope(old_scope);
-	}
-	ASSERT(waited == tracer && WIFEXITED(status) &&
-	       WEXITSTATUS(status) == 0);
+	ASSERT(ok);
 }

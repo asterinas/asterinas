@@ -4,12 +4,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sched.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 #include "../../common/by_subsystem/block.h"
 
@@ -24,7 +24,7 @@ FN_BEFORE_ALL(create_mount_dirs)
 	ASSERT_SUCC(mkdir(PRIMARY_MOUNT, 0755));
 	ASSERT_SUCC(mkdir(SECONDARY_MOUNT, 0755));
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 }
 
 FN_TEST(mounts_of_same_block_device_share_filesystem)

@@ -124,7 +124,7 @@ FN_TEST(sem_isolation_via_unshare)
 		ASSERT_SUCC(unshare(CLONE_NEWIPC));
 
 		// The parent's semaphore should NOT be visible
-		ASSERT_RES(get_sem(parent_key), _ret < 0 && errno == ENOENT);
+		ASSERT_ERRNO(get_sem(parent_key), ENOENT);
 
 		// Create a new semaphore in the child's IPC namespace
 		int child_semid = ASSERT_SUCC(create_sem(child_key));
@@ -161,7 +161,7 @@ static int clone_newipc_child_fn(void *arg)
 	int parent_key = *(int *)arg;
 
 	// The parent's semaphore should NOT be visible
-	ASSERT_RES(get_sem(parent_key), _ret < 0 && errno == ENOENT);
+	ASSERT_ERRNO(get_sem(parent_key), ENOENT);
 
 	// Create a new semaphore in the child's own namespace
 	int child_key = SEM_KEY_BASE + 5;
@@ -273,6 +273,7 @@ FN_TEST(sem_setns_via_pidfd)
 		ASSERT_SUCC(write(pipefd[1], &ok, 1));
 		ASSERT_SUCC(close(pipefd[1]));
 
+		die_with_worker();
 		pause();
 		_exit(0);
 	}
@@ -299,7 +300,11 @@ FN_TEST(sem_setns_via_pidfd)
 	ASSERT_SUCC(close(pidfd));
 	ASSERT_SUCC(close(initial_ipc_ns_fd));
 	ASSERT_SUCC(kill(pid, SIGKILL));
-	ASSERT_SUCC(waitpid(pid, NULL, 0));
+
+	int status;
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }
 
 FN_TEST(sem_setns_via_nsfs)
@@ -326,6 +331,7 @@ FN_TEST(sem_setns_via_nsfs)
 		ASSERT_SUCC(write(pipefd[1], &ok, 1));
 		ASSERT_SUCC(close(pipefd[1]));
 
+		die_with_worker();
 		pause();
 		_exit(0);
 	}
@@ -354,7 +360,11 @@ FN_TEST(sem_setns_via_nsfs)
 	ASSERT_SUCC(close(child_ipc_ns_fd));
 	ASSERT_SUCC(close(initial_ipc_ns_fd));
 	ASSERT_SUCC(kill(pid, SIGKILL));
-	ASSERT_SUCC(waitpid(pid, NULL, 0));
+
+	int status;
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }
 
 // --- Test: Semaphore operations (semop) work correctly in a new IPC namespace ---

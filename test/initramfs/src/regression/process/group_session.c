@@ -15,11 +15,13 @@ FN_BEFORE_ALL(setup)
 	current = ASSERT_SUCC(getpid());
 
 	if ((child1 = ASSERT_SUCC(fork())) == 0) {
+		die_with_worker();
 		sleep(60);
 		exit(EXIT_FAILURE);
 	}
 
 	if ((child2 = ASSERT_SUCC(fork())) == 0) {
+		die_with_worker();
 		sleep(60);
 		exit(EXIT_FAILURE);
 	}
@@ -122,15 +124,14 @@ FN_TEST(setsid)
 
 	// Process groups (old session): [child1] = { child1, child2 }
 	// Process groups (new session): [current] = { current }
-	ASSERT_SUCC(setsid());
+	ASSERT_RES(setsid(), _ret == current);
+
+	// A fresh worker would also get EPERM as a process group leader,
+	// even though it had never created a session.
+	ASSERT_ERRNO(setsid(), EPERM);
 }
 
 // From now on, the current process and the child processes are in two sessions!
-
-FN_TEST(setsid_session_leader)
-{
-	ASSERT_ERRNO(setsid(), EPERM);
-}
 
 FN_TEST(setpgid_two_sessions)
 {
@@ -182,9 +183,12 @@ FN_TEST(getsid_invalid)
 
 FN_AFTER_ALL(kill_child)
 {
+	int status;
 	ASSERT_SUCC(kill(child1, SIGKILL));
-	ASSERT_RES(wait(NULL), _ret == child1);
+	ASSERT_RES(wait(&status), _ret == child1 && WIFSIGNALED(status) &&
+					  WTERMSIG(status) == SIGKILL);
 
 	ASSERT_SUCC(kill(child2, SIGKILL));
-	ASSERT_RES(wait(NULL), _ret == child2);
+	ASSERT_RES(wait(&status), _ret == child2 && WIFSIGNALED(status) &&
+					  WTERMSIG(status) == SIGKILL);
 }

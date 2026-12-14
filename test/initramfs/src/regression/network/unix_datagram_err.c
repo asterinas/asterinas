@@ -220,6 +220,7 @@ FN_TEST(recv)
 FN_TEST(blocking_recv)
 {
 	int sk1, sk2;
+	int status;
 	int pid;
 	char buf[20];
 
@@ -233,16 +234,23 @@ FN_TEST(blocking_recv)
 	ASSERT_SUCC(connect(sk2, (struct sockaddr *)&UNIX_ADDR("\0"),
 			    PATH_OFFSET + 1));
 
+// Limit the wait in `recv()` in case the child exits without sending
+// a message or shutting down the socket.
 #define MAKE_TEST(child, retval)                                    \
 	pid = ASSERT_SUCC(fork());                                  \
 	if (pid == 0) {                                             \
+		die_with_worker();                                  \
 		usleep(300 * 1000);                                 \
 		ASSERT_SUCC(child);                                 \
 		exit(0);                                            \
 	}                                                           \
                                                                     \
+	alarm(5);                                                   \
 	ASSERT_RES(recv(sk1, buf, sizeof(buf), 0), _ret == retval); \
-	ASSERT_SUCC(wait(NULL));
+	ASSERT_RES(waitpid(pid, &status, 0),                        \
+		   _ret == pid && WIFEXITED(status) &&              \
+			   WEXITSTATUS(status) == EXIT_SUCCESS);    \
+	alarm(0);
 
 	// Test 1: Sends a message resumes the blocked receiving
 	MAKE_TEST(send(sk2, "hello", 5, 0), 5);

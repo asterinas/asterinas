@@ -4,7 +4,6 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,9 +15,12 @@
 #include <unistd.h>
 
 #include "../../common/by_subsystem/capability.h"
+#include "../../common/by_subsystem/mount_namespace.h"
 
 FN_BEFORE_ALL(create_chroot_env)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
+
 	// Create chroot target structure
 	ASSERT(mkdir("/foo", 0755) >= 0 || errno == EEXIST);
 	ASSERT(mkdir("/foo/proc", 0755) >= 0 || errno == EEXIST);

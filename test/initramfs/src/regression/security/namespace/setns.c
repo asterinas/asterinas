@@ -74,6 +74,7 @@ FN_TEST(set_pidfd_exited_process)
 		char ok = 'K';
 		ASSERT_RES(write(pipefd[1], &ok, 1), _ret == 1);
 		ASSERT_SUCC(close(pipefd[1]));
+		die_with_worker();
 		pause();
 		_exit(1);
 	}

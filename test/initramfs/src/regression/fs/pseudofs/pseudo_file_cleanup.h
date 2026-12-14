@@ -17,5 +17,8 @@ FN_AFTER_ALL(cleanup)
 	ASSERT_SUCC(close(mem_fd));
 	ASSERT_SUCC(close(ns_uts_fd));
 	ASSERT_SUCC(kill(child, SIGKILL));
-	ASSERT_SUCC(waitpid(child, NULL, 0));
+	int status;
+	ASSERT_RES(waitpid(child, &status, 0),
+		   _ret == child && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }

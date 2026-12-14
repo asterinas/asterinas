@@ -45,11 +45,20 @@ FN_TEST(ext2_unix_socket)
 	ASSERT_RES(fstat(path_fd, &st), _ret == 0 && S_ISSOCK(st.st_mode));
 	ASSERT_SUCC(close(path_fd));
 
+	// Wait for the client to connect before calling `accept()`.
+	// If the client dies first, the pipe reports EOF instead of blocking.
+	int ready[2];
+	ASSERT_SUCC(pipe(ready));
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		ASSERT_SUCC(close(sk_server));
+		ASSERT_SUCC(close(ready[0]));
 		int sk_client = ASSERT_SUCC(socket(AF_UNIX, SOCK_STREAM, 0));
 		ASSERT_SUCC(connect(sk_client, (struct sockaddr *)&server_addr,
 				    sizeof(server_addr)));
+
+		ASSERT_RES(write(ready[1], "R", 1), _ret == 1);
+		ASSERT_SUCC(close(ready[1]));
 
 		char buf[1];
 		ASSERT_RES(read(sk_client, buf, sizeof(buf)),
@@ -60,6 +69,11 @@ FN_TEST(ext2_unix_socket)
 
 		exit(EXIT_SUCCESS);
 	}
+
+	char connected;
+	ASSERT_SUCC(close(ready[1]));
+	ASSERT_RES(read(ready[0], &connected, 1), _ret == 1);
+	ASSERT_SUCC(close(ready[0]));
 
 	int sk_accepted = ASSERT_SUCC(accept(sk_server, NULL, NULL));
 	char buf[1] = { 'a' };

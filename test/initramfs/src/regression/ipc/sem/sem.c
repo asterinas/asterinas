@@ -437,6 +437,7 @@ FN_TEST(semop_is_interrupted_by_signal)
 	int status;
 
 	if (child == 0) {
+		die_with_worker();
 		ASSERT_ERRNO(semop(semid, &wait, 1), EINTR);
 		_exit(0);
 	}

@@ -34,7 +34,9 @@ FN_TEST(process_pipe_available_probe)
 	}
 
 	ASSERT_SUCC(close(fildes[1]));
-	ASSERT_RES(waitpid(pid, NULL, 0), _ret == pid);
+	int status;
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
 	ASSERT_RES(fstat(fildes[0], &stat_buf), S_ISFIFO(stat_buf.st_mode));
 

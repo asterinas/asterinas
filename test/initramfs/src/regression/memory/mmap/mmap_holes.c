@@ -37,13 +37,20 @@ FN_TEST(mprotect)
 
 FN_TEST(madvise)
 {
-	// `madvise` takes effect for pages before and after the hole.
-	ASSERT_ERRNO(madvise(start_addr + PAGE_SIZE, PAGE_SIZE * 3,
-			     MADV_DONTNEED),
-		     ENOMEM);
+	char *before_hole = start_addr + PAGE_SIZE;
+	char *after_hole = start_addr + PAGE_SIZE * 3;
 
-	ASSERT(start_addr[PAGE_SIZE] == 0);
-	ASSERT(start_addr[PAGE_SIZE * 3] == 0);
+	// A fresh worker starts with zero-filled pages, so dirty both sides
+	// of the hole before checking that `MADV_DONTNEED` clears them.
+	ASSERT_SUCC(mprotect(before_hole, PAGE_SIZE, PROT_READ | PROT_WRITE));
+	ASSERT_SUCC(mprotect(after_hole, PAGE_SIZE, PROT_READ | PROT_WRITE));
+	*before_hole = 12;
+	*after_hole = 45;
+
+	ASSERT_ERRNO(madvise(before_hole, PAGE_SIZE * 3, MADV_DONTNEED),
+		     ENOMEM);
+	ASSERT(*before_hole == 0);
+	ASSERT(*after_hole == 0);
 }
 
 FN_TEST(msync)
