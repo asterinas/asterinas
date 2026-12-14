@@ -19,7 +19,7 @@ static int check_setgroups(bool should_drop_capability)
 	gid_t groups[] = { 0, 65534 };
 	int status;
 
-	pid_t pid = CHECK(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
 		if (should_drop_capability) {
@@ -37,7 +37,7 @@ static int check_setgroups(bool should_drop_capability)
 		_exit(ret == 0 ? EXIT_SUCCESS : EXIT_FAILURE);
 	}
 
-	CHECK_WITH(waitpid(pid, &status, 0), _ret == pid);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid);
 
 	if (!WIFEXITED(status) || WEXITSTATUS(status) != EXIT_SUCCESS) {
 		errno = EINVAL;
@@ -49,7 +49,6 @@ static int check_setgroups(bool should_drop_capability)
 
 FN_TEST(setgroups_requires_cap_setgid)
 {
-	TEST_SUCC(check_setgroups(false));
-	TEST_SUCC(check_setgroups(true));
+	ASSERT_SUCC(check_setgroups(false));
+	ASSERT_SUCC(check_setgroups(true));
 }
-END_TEST()

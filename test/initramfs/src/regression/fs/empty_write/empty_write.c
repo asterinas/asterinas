@@ -40,15 +40,15 @@ static void reset_fixture(struct stat *before, off_t position)
 	const struct timespec times[2] = { { OLD_TIMESTAMP_SEC, 0 },
 					   { OLD_TIMESTAMP_SEC, 0 } };
 
-	CHECK(ftruncate(fd, 0));
-	CHECK_WITH(pwrite(fd, "hi", 2, 0), _ret == 2);
+	ASSERT_SUCC(ftruncate(fd, 0));
+	ASSERT_RES(pwrite(fd, "hi", 2, 0), _ret == 2);
 
-	CHECK(futimens(fd, times));
+	ASSERT_SUCC(futimens(fd, times));
 
-	CHECK(fstat(fd, before));
-	CHECK_WITH(before->st_size, _ret == 2);
+	ASSERT_SUCC(fstat(fd, before));
+	ASSERT_RES(before->st_size, _ret == 2);
 
-	CHECK_WITH(lseek(io_fd, position, SEEK_SET), _ret == position);
+	ASSERT_RES(lseek(io_fd, position, SEEK_SET), _ret == position);
 }
 
 static ssize_t empty_write(enum empty_write_op op, off_t offset)
@@ -71,20 +71,19 @@ static ssize_t empty_write(enum empty_write_op op, off_t offset)
 	return -1;
 }
 
-FN_SETUP(create_file)
+FN_BEFORE_ALL(create_file)
 {
 	const char *dir = getenv("TEST_TMPDIR") ?: "/tmp";
 	const char *direct_env = getenv("TEST_DIRECT") ?: "0";
 	int direct = strcmp(direct_env, "1") == 0;
 
-	CHECK_WITH(snprintf(path, sizeof(path), "%s/empty-write-XXXXXX", dir),
+	ASSERT_RES(snprintf(path, sizeof(path), "%s/empty-write-XXXXXX", dir),
 		   _ret > 0 && (size_t)_ret < sizeof(path));
-	fd = CHECK(mkstemp(path));
-	io_fd = CHECK(open(path, O_RDWR | (direct ? O_DIRECT : 0)));
+	fd = ASSERT_SUCC(mkstemp(path));
+	io_fd = ASSERT_SUCC(open(path, O_RDWR | (direct ? O_DIRECT : 0)));
 	fprintf(stderr, "fixture=%s mode=%s\n", dir,
 		direct ? "direct" : "buffered");
 }
-END_SETUP()
 
 FN_TEST(empty_writes_preserve_metadata_and_position)
 {
@@ -102,24 +101,23 @@ FN_TEST(empty_writes_preserve_metadata_and_position)
 				(long long)offsets[i]);
 			reset_fixture(&before, position);
 
-			TEST_RES(empty_write(ops[o], offsets[i]), _ret == 0);
+			ASSERT_RES(empty_write(ops[o], offsets[i]), _ret == 0);
 
-			TEST_SUCC(fstat(fd, &after));
-			TEST_RES(after.st_size, _ret == before.st_size);
-			TEST_RES(after.st_blocks, _ret == before.st_blocks);
-			TEST_RES(same_time(before.st_atim, after.st_atim),
-				 _ret);
-			TEST_RES(same_time(before.st_mtim, after.st_mtim),
-				 _ret);
-			TEST_RES(same_time(before.st_ctim, after.st_ctim),
-				 _ret);
+			ASSERT_SUCC(fstat(fd, &after));
+			ASSERT_RES(after.st_size, _ret == before.st_size);
+			ASSERT_RES(after.st_blocks, _ret == before.st_blocks);
+			ASSERT_RES(same_time(before.st_atim, after.st_atim),
+				   _ret);
+			ASSERT_RES(same_time(before.st_mtim, after.st_mtim),
+				   _ret);
+			ASSERT_RES(same_time(before.st_ctim, after.st_ctim),
+				   _ret);
 
 			/* Empty writes must leave the descriptor position unchanged. */
-			TEST_RES(lseek(io_fd, 0, SEEK_CUR), _ret == position);
+			ASSERT_RES(lseek(io_fd, 0, SEEK_CUR), _ret == position);
 		}
 	}
 }
-END_TEST()
 
 FN_TEST(empty_writes_to_sysfs)
 {
@@ -127,33 +125,30 @@ FN_TEST(empty_writes_to_sysfs)
 	struct stat st;
 
 	/* Temporarily allow opening this stable, read-only sysfs attribute for writing. */
-	TEST_SUCC(stat(sysfs_attr, &st));
-	TEST_SUCC(chmod(sysfs_attr, (st.st_mode & 07777) | S_IWUSR));
-	int sysfs_fd = TEST_SUCC(open(sysfs_attr, O_WRONLY));
-	TEST_SUCC(chmod(sysfs_attr, st.st_mode & 07777));
+	ASSERT_SUCC(stat(sysfs_attr, &st));
+	ASSERT_SUCC(chmod(sysfs_attr, (st.st_mode & 07777) | S_IWUSR));
+	int sysfs_fd = ASSERT_SUCC(open(sysfs_attr, O_WRONLY));
+	ASSERT_SUCC(chmod(sysfs_attr, st.st_mode & 07777));
 
-	TEST_RES(write(sysfs_fd, "", 0), _ret == 0);
+	ASSERT_RES(write(sysfs_fd, "", 0), _ret == 0);
 
-	TEST_SUCC(close(sysfs_fd));
+	ASSERT_SUCC(close(sysfs_fd));
 }
-END_TEST()
 
 FN_TEST(empty_writes_to_cgroupfs)
 {
 	int cgroup_fd =
-		TEST_SUCC(open("/sys/fs/cgroup/cgroup.procs", O_WRONLY));
+		ASSERT_SUCC(open("/sys/fs/cgroup/cgroup.procs", O_WRONLY));
 
 	/* Empty writes must not reach the PID parser. */
-	TEST_RES(write(cgroup_fd, "", 0), _ret == 0);
+	ASSERT_RES(write(cgroup_fd, "", 0), _ret == 0);
 
-	TEST_SUCC(close(cgroup_fd));
+	ASSERT_SUCC(close(cgroup_fd));
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(io_fd));
-	CHECK(close(fd));
-	CHECK(unlink(path));
+	ASSERT_SUCC(close(io_fd));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(path));
 }
-END_SETUP()

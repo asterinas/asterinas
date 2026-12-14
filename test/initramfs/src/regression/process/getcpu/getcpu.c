@@ -17,13 +17,12 @@ FN_TEST(getcpu)
 
 	// Use `syscall()` here because `getcpu()` from glibc may not use
 	// the system call to retrieve CPU information.
-	TEST_SUCC(syscall(SYS_getcpu, NULL, NULL));
+	ASSERT_SUCC(syscall(SYS_getcpu, NULL, NULL));
 
 	// Our CI has a maximum of 4 CPUs, and NUMA support is not yet
 	// available. Update these conditions if we have more than 4 CPUs
 	// or if NUMA support is added.
-	TEST_RES(syscall(SYS_getcpu, &cpu, &node),
-		 cpu.first < 4 && cpu.second == 0xbeefdead && node.first == 0 &&
-			 node.second == 0xdeadbeef);
+	ASSERT_RES(syscall(SYS_getcpu, &cpu, &node),
+		   cpu.first < 4 && cpu.second == 0xbeefdead &&
+			   node.first == 0 && node.second == 0xdeadbeef);
 }
-END_TEST()

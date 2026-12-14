@@ -24,7 +24,7 @@
 static int fb_fd = -1;
 static size_t fb_smem_len;
 
-FN_SETUP(open_framebuffer)
+FN_BEFORE_ALL(open_framebuffer)
 {
 	struct fb_fix_screeninfo fix_info;
 	struct fb_var_screeninfo var_info;
@@ -42,14 +42,13 @@ FN_SETUP(open_framebuffer)
 		exit(EXIT_FAILURE);
 	}
 
-	CHECK_WITH(ioctl(fb_fd, FBIOGET_FSCREENINFO, &fix_info),
+	ASSERT_RES(ioctl(fb_fd, FBIOGET_FSCREENINFO, &fix_info),
 		   _ret == 0 && fix_info.smem_len != 0);
-	CHECK_WITH(ioctl(fb_fd, FBIOGET_VSCREENINFO, &var_info),
+	ASSERT_RES(ioctl(fb_fd, FBIOGET_VSCREENINFO, &var_info),
 		   _ret == 0 && var_info.xres != 0);
 
 	fb_smem_len = fix_info.smem_len;
 }
-END_SETUP()
 
 FN_TEST(color_map)
 {
@@ -80,7 +79,7 @@ FN_TEST(color_map)
 		.transp = NULL,
 	};
 
-	TEST_SUCC(ioctl(fb_fd, FBIOPUTCMAP, &set_cmap));
+	ASSERT_SUCC(ioctl(fb_fd, FBIOPUTCMAP, &set_cmap));
 
 	memset(red, 0, sizeof(red));
 	memset(green, 0, sizeof(green));
@@ -95,10 +94,10 @@ FN_TEST(color_map)
 		.transp = NULL,
 	};
 
-	TEST_SUCC(ioctl(fb_fd, FBIOGETCMAP, &get_cmap));
-	TEST_RES(memcmp(red, red_expected, sizeof(red)), _ret == 0);
-	TEST_RES(memcmp(green, green_expected, sizeof(green)), _ret == 0);
-	TEST_RES(memcmp(blue, blue_expected, sizeof(blue)), _ret == 0);
+	ASSERT_SUCC(ioctl(fb_fd, FBIOGETCMAP, &get_cmap));
+	ASSERT_RES(memcmp(red, red_expected, sizeof(red)), _ret == 0);
+	ASSERT_RES(memcmp(green, green_expected, sizeof(green)), _ret == 0);
+	ASSERT_RES(memcmp(blue, blue_expected, sizeof(blue)), _ret == 0);
 
 	// Test invalid color map: use a start index that's definitely out of range
 	// Most devices have 256 entries or less, so start=0x10000 should always fail
@@ -111,9 +110,8 @@ FN_TEST(color_map)
 		.transp = NULL,
 	};
 
-	TEST_ERRNO(ioctl(fb_fd, FBIOPUTCMAP, &invalid_cmap), EINVAL);
+	ASSERT_ERRNO(ioctl(fb_fd, FBIOPUTCMAP, &invalid_cmap), EINVAL);
 }
-END_TEST()
 
 FN_TEST(write_enospc)
 {
@@ -121,24 +119,23 @@ FN_TEST(write_enospc)
 
 	// First, read the last byte to preserve it
 	unsigned char original_byte = 0;
-	TEST_RES(lseek(fb_fd, (off_t)(fb_smem_len - 1), SEEK_SET),
-		 _ret == (off_t)(fb_smem_len - 1));
-	TEST_RES(read(fb_fd, &original_byte, 1), _ret == 1);
+	ASSERT_RES(lseek(fb_fd, (off_t)(fb_smem_len - 1), SEEK_SET),
+		   _ret == (off_t)(fb_smem_len - 1));
+	ASSERT_RES(read(fb_fd, &original_byte, 1), _ret == 1);
 
 	// Now seek to the end and try to write beyond the end of the framebuffer
-	TEST_RES(lseek(fb_fd, (off_t)fb_smem_len, SEEK_SET),
-		 _ret == (off_t)fb_smem_len);
-	TEST_ERRNO(write(fb_fd, &test_pattern, sizeof(test_pattern)), ENOSPC);
+	ASSERT_RES(lseek(fb_fd, (off_t)fb_smem_len, SEEK_SET),
+		   _ret == (off_t)fb_smem_len);
+	ASSERT_ERRNO(write(fb_fd, &test_pattern, sizeof(test_pattern)), ENOSPC);
 
 	// Finally, verify that the last byte is unchanged
-	TEST_RES(lseek(fb_fd, (off_t)(fb_smem_len - 1), SEEK_SET),
-		 _ret == (off_t)(fb_smem_len - 1));
+	ASSERT_RES(lseek(fb_fd, (off_t)(fb_smem_len - 1), SEEK_SET),
+		   _ret == (off_t)(fb_smem_len - 1));
 	unsigned char check_byte = 0;
-	TEST_RES(read(fb_fd, &check_byte, 1), _ret == 1);
-	TEST_RES(memcmp(&check_byte, &original_byte, sizeof(check_byte)),
-		 _ret == 0);
+	ASSERT_RES(read(fb_fd, &check_byte, 1), _ret == 1);
+	ASSERT_RES(memcmp(&check_byte, &original_byte, sizeof(check_byte)),
+		   _ret == 0);
 }
-END_TEST()
 
 FN_TEST(mmap_with_map_private)
 {
@@ -146,25 +143,24 @@ FN_TEST(mmap_with_map_private)
 	// When adding support, complete this to ensure correct copying and
 	// copy-on-write (COW) behavior.
 #ifdef __asterinas__
-	TEST_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE,
-			fb_fd, 0),
-		   EINVAL);
+	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+			  fb_fd, 0),
+		     EINVAL);
 #else
-	uint8_t *mapped = TEST_SUCC((uint8_t *)mmap(NULL, PAGE_SIZE,
-						    PROT_READ | PROT_WRITE,
-						    MAP_PRIVATE, fb_fd, 0));
-	TEST_RES(munmap(mapped, PAGE_SIZE), _ret == 0);
+	uint8_t *mapped = ASSERT_SUCC((uint8_t *)mmap(NULL, PAGE_SIZE,
+						      PROT_READ | PROT_WRITE,
+						      MAP_PRIVATE, fb_fd, 0));
+	ASSERT_RES(munmap(mapped, PAGE_SIZE), _ret == 0);
 #endif
 }
-END_TEST()
 
 FN_TEST(mmap_and_mprotect)
 {
-	uint8_t *mapped = TEST_SUCC((uint8_t *)mmap(NULL, PAGE_SIZE, PROT_READ,
-						    MAP_SHARED, fb_fd, 0));
+	uint8_t *mapped = ASSERT_SUCC((uint8_t *)mmap(
+		NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fb_fd, 0));
 	uint8_t byte = *mapped;
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		// Child process
 		*mapped = byte ^ 0xee;
@@ -173,13 +169,13 @@ FN_TEST(mmap_and_mprotect)
 
 	// Parent process
 	int status = 0;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFSIGNALED(status) &&
-			 WTERMSIG(status) == SIGSEGV && *mapped == byte);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGSEGV && *mapped == byte);
 
-	TEST_SUCC(mprotect(mapped, PAGE_SIZE, PROT_READ | PROT_WRITE));
+	ASSERT_SUCC(mprotect(mapped, PAGE_SIZE, PROT_READ | PROT_WRITE));
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		// Child process
 		*mapped = byte ^ 0xee;
@@ -188,13 +184,12 @@ FN_TEST(mmap_and_mprotect)
 
 	// Parent process
 	status = 0;
-	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
-						   WEXITSTATUS(status) == 0 &&
-						   *mapped == (byte ^ 0xee));
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0 &&
+						     *mapped == (byte ^ 0xee));
 
-	TEST_RES(munmap(mapped, PAGE_SIZE), _ret == 0);
+	ASSERT_RES(munmap(mapped, PAGE_SIZE), _ret == 0);
 }
-END_TEST()
 
 FN_TEST(mmap_mremap_and_fork)
 {
@@ -211,39 +206,37 @@ FN_TEST(mmap_mremap_and_fork)
 		fork_pattern[i] = (uint8_t)(0xaa ^ (i & 0xff));
 	}
 
-	uint8_t *mapped = TEST_SUCC((uint8_t *)mmap(
+	uint8_t *mapped = ASSERT_SUCC((uint8_t *)mmap(
 		NULL, map_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd, 0));
 	memcpy(mapped, pattern, map_len);
-	TEST_RES(memcmp(mapped, pattern, map_len), _ret == 0);
+	ASSERT_RES(memcmp(mapped, pattern, map_len), _ret == 0);
 
-	uint8_t *remapped = TEST_SUCC(
+	uint8_t *remapped = ASSERT_SUCC(
 		(uint8_t *)mremap(mapped, map_len, map_len, MREMAP_MAYMOVE));
 	if (remapped != mapped) {
 		mapped = remapped;
 	}
 
-	TEST_RES(memcmp(mapped, pattern, map_len), _ret == 0);
+	ASSERT_RES(memcmp(mapped, pattern, map_len), _ret == 0);
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		// Child process: avoid TEST_* so the parent sees the status via waitpid
-		CHECK_WITH(memcmp(mapped, pattern, map_len), _ret == 0);
+		ASSERT_RES(memcmp(mapped, pattern, map_len), _ret == 0);
 		memcpy(mapped, fork_pattern, map_len);
 		_exit(EXIT_SUCCESS);
 	}
 
 	// Parent process
 	int status = 0;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-	TEST_RES(memcmp(mapped, fork_pattern, map_len), _ret == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+	ASSERT_RES(memcmp(mapped, fork_pattern, map_len), _ret == 0);
 
-	TEST_RES(munmap(mapped, map_len), _ret == 0);
+	ASSERT_RES(munmap(mapped, map_len), _ret == 0);
 }
-END_TEST()
 
-FN_SETUP(close_framebuffer)
+FN_AFTER_ALL(close_framebuffer)
 {
-	CHECK(close(fb_fd));
+	ASSERT_SUCC(close(fb_fd));
 }
-END_SETUP()

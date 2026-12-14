@@ -26,19 +26,19 @@ static void get_child_path(char *path, size_t size)
 	ssize_t len;
 	char *last_slash;
 
-	len = CHECK(
+	len = ASSERT_SUCC(
 		readlink("/proc/self/exe", self_path, sizeof(self_path) - 1));
 	self_path[len] = '\0';
 
-	last_slash = CHECK_WITH(strrchr(self_path, '/'), _ret != NULL);
+	last_slash = ASSERT_RES(strrchr(self_path, '/'), _ret != NULL);
 	*last_slash = '\0';
-	CHECK_WITH(snprintf(path, size, "%s/%s", self_path, CHILD_NAME),
+	ASSERT_RES(snprintf(path, size, "%s/%s", self_path, CHILD_NAME),
 		   _ret < (int)size);
 }
 
 static void split_dirname(char *path, char **dir, char **name)
 {
-	char *last_slash = CHECK_WITH(strrchr(path, '/'), _ret != NULL);
+	char *last_slash = ASSERT_RES(strrchr(path, '/'), _ret != NULL);
 
 	*last_slash = '\0';
 	*dir = path;
@@ -91,20 +91,19 @@ FN_TEST(execve_symlink)
 	pid_t pid;
 
 	get_child_path(child_path, sizeof(child_path));
-	TEST_SUCC(symlink(child_path, LINK_PATH));
+	ASSERT_SUCC(symlink(child_path, LINK_PATH));
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		execve(LINK_PATH, argv, envp);
 		_exit(127);
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
-	TEST_SUCC(unlink(LINK_PATH));
+	ASSERT_SUCC(unlink(LINK_PATH));
 }
-END_TEST()
 
 FN_TEST(execveat_empty_path)
 {
@@ -122,39 +121,38 @@ FN_TEST(execveat_empty_path)
 
 	char child_path[256];
 	get_child_path(child_path, sizeof(child_path));
-	child_fd = TEST_SUCC(open(child_path, O_PATH));
+	child_fd = ASSERT_SUCC(open(child_path, O_PATH));
 #ifdef __asterinas__
-	TEST_RES(snprintf(child_comm_env, sizeof(child_comm_env), "%s",
-			  CHILD_COMM_ENV),
-		 _ret < (int)sizeof(child_comm_env));
+	ASSERT_RES(snprintf(child_comm_env, sizeof(child_comm_env), "%s",
+			    CHILD_COMM_ENV),
+		   _ret < (int)sizeof(child_comm_env));
 #else
-	TEST_RES(snprintf(child_comm_env, sizeof(child_comm_env),
-			  "EXPECTED_COMM=%d", child_fd),
-		 _ret < (int)sizeof(child_comm_env));
+	ASSERT_RES(snprintf(child_comm_env, sizeof(child_comm_env),
+			    "EXPECTED_COMM=%d", child_fd),
+		   _ret < (int)sizeof(child_comm_env));
 #endif
-	TEST_RES(snprintf(watch_path, sizeof(watch_path), "%s", child_path),
-		 _ret < (int)sizeof(watch_path));
+	ASSERT_RES(snprintf(watch_path, sizeof(watch_path), "%s", child_path),
+		   _ret < (int)sizeof(watch_path));
 	split_dirname(watch_path, &child_dir, &child_name);
-	inotify_fd = TEST_SUCC(inotify_init1(0));
-	wd = TEST_SUCC(inotify_add_watch(inotify_fd, child_dir,
-					 IN_OPEN | IN_CLOSE_NOWRITE));
+	inotify_fd = ASSERT_SUCC(inotify_init1(0));
+	wd = ASSERT_SUCC(inotify_add_watch(inotify_fd, child_dir,
+					   IN_OPEN | IN_CLOSE_NOWRITE));
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(execveat(child_fd, "", argv, envp, AT_EMPTY_PATH));
+		ASSERT_SUCC(execveat(child_fd, "", argv, envp, AT_EMPTY_PATH));
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-	TEST_RES(wait_for_inotify_events(inotify_fd, child_name,
-					 IN_OPEN | IN_CLOSE_NOWRITE),
-		 _ret == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+	ASSERT_RES(wait_for_inotify_events(inotify_fd, child_name,
+					   IN_OPEN | IN_CLOSE_NOWRITE),
+		   _ret == 0);
 
-	TEST_SUCC(inotify_rm_watch(inotify_fd, wd));
-	TEST_SUCC(close(inotify_fd));
-	TEST_SUCC(close(child_fd));
+	ASSERT_SUCC(inotify_rm_watch(inotify_fd, wd));
+	ASSERT_SUCC(close(inotify_fd));
+	ASSERT_SUCC(close(child_fd));
 }
-END_TEST()
 
 FN_TEST(execve_opens_executable_file)
 {
@@ -170,27 +168,26 @@ FN_TEST(execve_opens_executable_file)
 	pid_t pid;
 
 	get_child_path(child_path, sizeof(child_path));
-	TEST_RES(snprintf(watch_path, sizeof(watch_path), "%s", child_path),
-		 _ret < (int)sizeof(watch_path));
+	ASSERT_RES(snprintf(watch_path, sizeof(watch_path), "%s", child_path),
+		   _ret < (int)sizeof(watch_path));
 	split_dirname(watch_path, &child_dir, &child_name);
 
-	inotify_fd = TEST_SUCC(inotify_init1(0));
-	wd = TEST_SUCC(inotify_add_watch(inotify_fd, child_dir,
-					 IN_OPEN | IN_CLOSE_NOWRITE));
+	inotify_fd = ASSERT_SUCC(inotify_init1(0));
+	wd = ASSERT_SUCC(inotify_add_watch(inotify_fd, child_dir,
+					   IN_OPEN | IN_CLOSE_NOWRITE));
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		execve(child_path, argv, envp);
 		_exit(127);
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-	TEST_RES(wait_for_inotify_events(inotify_fd, child_name,
-					 IN_OPEN | IN_CLOSE_NOWRITE),
-		 _ret == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+	ASSERT_RES(wait_for_inotify_events(inotify_fd, child_name,
+					   IN_OPEN | IN_CLOSE_NOWRITE),
+		   _ret == 0);
 
-	TEST_SUCC(inotify_rm_watch(inotify_fd, wd));
-	TEST_SUCC(close(inotify_fd));
+	ASSERT_SUCC(inotify_rm_watch(inotify_fd, wd));
+	ASSERT_SUCC(close(inotify_fd));
 }
-END_TEST()

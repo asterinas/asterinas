@@ -17,158 +17,151 @@
 
 #include "../../common/capability.h"
 
-FN_SETUP(create_chroot_env)
+FN_BEFORE_ALL(create_chroot_env)
 {
 	// Create chroot target structure
-	CHECK_WITH(mkdir("/foo", 0755), _ret >= 0 || errno == EEXIST);
-	CHECK_WITH(mkdir("/foo/proc", 0755), _ret >= 0 || errno == EEXIST);
-	CHECK_WITH(mkdir("/foo/nix", 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT_RES(mkdir("/foo", 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT_RES(mkdir("/foo/proc", 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT_RES(mkdir("/foo/nix", 0755), _ret >= 0 || errno == EEXIST);
 
 	// Perform bind mounts
-	CHECK(mount("proc", "/foo/proc", "proc", 0, ""));
-	CHECK(mount("/nix", "/foo/nix", NULL, MS_BIND, NULL));
+	ASSERT_SUCC(mount("proc", "/foo/proc", "proc", 0, ""));
+	ASSERT_SUCC(mount("/nix", "/foo/nix", NULL, MS_BIND, NULL));
 }
-END_SETUP()
 
 // Helper function to check if a directory does NOT contain a specific entry
 static int dir_not_contains(const char *path, const char *entry_name)
 {
-	DIR *dir = CHECK(opendir(path));
+	DIR *dir = ASSERT_SUCC(opendir(path));
 	struct dirent *entry;
 	while ((entry = readdir(dir)) != NULL) {
 		if (strcmp(entry->d_name, entry_name) == 0) {
-			CHECK(closedir(dir));
+			ASSERT_SUCC(closedir(dir));
 			return -1; // Found the entry, which means failure
 		}
 	}
-	CHECK(closedir(dir));
+	ASSERT_SUCC(closedir(dir));
 	return 0; // Entry not found, success
 }
 
 // Helper function to read a file and check for a substring
 static int file_contains(const char *filepath, const char *substring)
 {
-	int fd = CHECK(open(filepath, O_RDONLY));
+	int fd = ASSERT_SUCC(open(filepath, O_RDONLY));
 	char buf[4096] = { 0 };
-	CHECK(read(fd, buf, sizeof(buf) - 1));
-	CHECK(close(fd));
+	ASSERT_SUCC(read(fd, buf, sizeof(buf) - 1));
+	ASSERT_SUCC(close(fd));
 	return strstr(buf, substring) != NULL ? 0 : -1;
 }
 
 // Macro to wait for a child process and check its exit status
-#define WAIT_AND_CHECK_CHILD(pid)                            \
-	do {                                                 \
-		int status;                                  \
-		TEST_RES(waitpid(pid, &status, 0),           \
-			 _ret == pid && WIFEXITED(status) && \
-				 WEXITSTATUS(status) == 0);  \
+#define WAIT_AND_CHECK_CHILD(pid)                              \
+	do {                                                   \
+		int status;                                    \
+		ASSERT_RES(waitpid(pid, &status, 0),           \
+			   _ret == pid && WIFEXITED(status) && \
+				   WEXITSTATUS(status) == 0);  \
 	} while (0)
 
 FN_TEST(chroot_requires_cap_sys_chroot)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_CHROOT);
-		CHECK_WITH(chroot("/foo"), _ret == -1 && errno == EPERM);
+		ASSERT_RES(chroot("/foo"), _ret == -1 && errno == EPERM);
 
 		exit(EXIT_SUCCESS);
 	} else {
 		WAIT_AND_CHECK_CHILD(pid);
 	}
 }
-END_TEST()
 
 FN_TEST(chroot_getcwd)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(chroot("/foo"));
-		CHECK(chdir("/"));
+		ASSERT_SUCC(chroot("/foo"));
+		ASSERT_SUCC(chdir("/"));
 
 		char cwd[PATH_MAX];
-		CHECK_WITH(getcwd(cwd, sizeof(cwd)), strcmp(cwd, "/") == 0);
+		ASSERT_RES(getcwd(cwd, sizeof(cwd)), strcmp(cwd, "/") == 0);
 
 		exit(EXIT_SUCCESS);
 	} else {
 		WAIT_AND_CHECK_CHILD(pid);
 	}
 }
-END_TEST()
 
 FN_TEST(chroot_chdir)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(chroot("/foo"));
-		CHECK(chdir("/"));
-		CHECK(chdir(".."));
+		ASSERT_SUCC(chroot("/foo"));
+		ASSERT_SUCC(chdir("/"));
+		ASSERT_SUCC(chdir(".."));
 
 		// Verify we can't see 'foo' directory
-		CHECK(dir_not_contains(".", "foo"));
+		ASSERT_SUCC(dir_not_contains(".", "foo"));
 
 		// Verify we are still at root
 		char cwd[PATH_MAX];
-		CHECK_WITH(getcwd(cwd, sizeof(cwd)), strcmp(cwd, "/") == 0);
+		ASSERT_RES(getcwd(cwd, sizeof(cwd)), strcmp(cwd, "/") == 0);
 
 		exit(EXIT_SUCCESS);
 	} else {
 		WAIT_AND_CHECK_CHILD(pid);
 	}
 }
-END_TEST()
 
 FN_TEST(chroot_mountinfo)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(chroot("/foo"));
-		CHECK(chdir("/"));
+		ASSERT_SUCC(chroot("/foo"));
+		ASSERT_SUCC(chdir("/"));
 
-		CHECK(file_contains("/proc/self/mountinfo", "/nix /nix"));
+		ASSERT_SUCC(file_contains("/proc/self/mountinfo", "/nix /nix"));
 
 		exit(EXIT_SUCCESS);
 	} else {
 		WAIT_AND_CHECK_CHILD(pid);
 	}
 }
-END_TEST()
 
 FN_TEST(chroot_fd_escape)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		int pre_chroot_fd =
-			CHECK(open("/test", O_RDONLY | O_DIRECTORY));
+			ASSERT_SUCC(open("/test", O_RDONLY | O_DIRECTORY));
 
-		CHECK(chroot("/foo"));
-		CHECK(chdir("/"));
+		ASSERT_SUCC(chroot("/foo"));
+		ASSERT_SUCC(chdir("/"));
 
 		// Use fchdir to go to the pre-chroot /test directory
-		CHECK(syscall(SYS_fchdir, pre_chroot_fd));
+		ASSERT_SUCC(syscall(SYS_fchdir, pre_chroot_fd));
 
 		// Now getcwd should add "(unreachable)" prefix because we're outside the chroot jail
 		char cwd[PATH_MAX];
-		CHECK_WITH(syscall(SYS_getcwd, cwd, sizeof(cwd)),
+		ASSERT_RES(syscall(SYS_getcwd, cwd, sizeof(cwd)),
 			   strcmp(cwd, "(unreachable)/test") == 0);
 
 		// But we should be able to see 'foo' directory by listing parent
-		CHECK(chdir(".."));
-		CHECK_WITH(dir_not_contains(".", "foo"), _ret == -1);
+		ASSERT_SUCC(chdir(".."));
+		ASSERT_RES(dir_not_contains(".", "foo"), _ret == -1);
 
-		CHECK(close(pre_chroot_fd));
+		ASSERT_SUCC(close(pre_chroot_fd));
 		exit(EXIT_SUCCESS);
 	} else {
 		WAIT_AND_CHECK_CHILD(pid);
 	}
 }
-END_TEST()
 
-FN_SETUP(cleanup_chroot_env)
+FN_AFTER_ALL(cleanup_chroot_env)
 {
-	CHECK(umount("/foo/proc"));
-	CHECK(umount("/foo/nix"));
-	CHECK(rmdir("/foo/proc"));
-	CHECK(rmdir("/foo/nix"));
-	CHECK(rmdir("/foo"));
+	ASSERT_SUCC(umount("/foo/proc"));
+	ASSERT_SUCC(umount("/foo/nix"));
+	ASSERT_SUCC(rmdir("/foo/proc"));
+	ASSERT_SUCC(rmdir("/foo/nix"));
+	ASSERT_SUCC(rmdir("/foo"));
 }
-END_SETUP()

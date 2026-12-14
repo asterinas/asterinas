@@ -20,7 +20,7 @@ struct tid_test_context {
 static void print_command(char *command, size_t command_len, const char *format,
 			  int id)
 {
-	CHECK_WITH(snprintf(command, command_len, format, id),
+	ASSERT_RES(snprintf(command, command_len, format, id),
 		   _ret > 0 && _ret < command_len);
 }
 
@@ -29,9 +29,9 @@ static void *thread_fn(void *arg)
 	struct tid_test_context *context = arg;
 	char ch;
 
-	context->tid = CHECK(syscall(SYS_gettid));
-	CHECK_WITH(write(context->ready_pipe[1], "R", 1), _ret == 1);
-	CHECK_WITH(read(context->exit_pipe[0], &ch, 1), _ret == 1 && ch == 'X');
+	context->tid = ASSERT_SUCC(syscall(SYS_gettid));
+	ASSERT_RES(write(context->ready_pipe[1], "R", 1), _ret == 1);
+	ASSERT_RES(read(context->exit_pipe[0], &ch, 1), _ret == 1 && ch == 'X');
 
 	return NULL;
 }
@@ -48,42 +48,41 @@ FN_TEST(proc_root_tid_entry)
 	struct stat first;
 	struct stat second;
 	pthread_t thread;
-	pid_t pid = TEST_SUCC(getpid());
+	pid_t pid = ASSERT_SUCC(getpid());
 
 	/* Keep a non-leader thread alive while probing its procfs entry. */
-	TEST_SUCC(pipe(context.ready_pipe));
-	TEST_SUCC(pipe(context.exit_pipe));
-	TEST_SUCC(pthread_create(&thread, NULL, thread_fn, &context));
-	TEST_RES(read(context.ready_pipe[0], &ch, 1),
-		 _ret == 1 && ch == 'R' && context.tid > 0 &&
-			 context.tid != pid);
+	ASSERT_SUCC(pipe(context.ready_pipe));
+	ASSERT_SUCC(pipe(context.exit_pipe));
+	ASSERT_SUCC(pthread_create(&thread, NULL, thread_fn, &context));
+	ASSERT_RES(read(context.ready_pipe[0], &ch, 1),
+		   _ret == 1 && ch == 'R' && context.tid > 0 &&
+			   context.tid != pid);
 
 	/* /proc/<tid> exists while the non-leader thread is alive. */
 	print_command(command, sizeof(command), "ls /proc/%d > /dev/null",
 		      context.tid);
-	TEST_RES(system(command), _ret == 0);
+	ASSERT_RES(system(command), _ret == 0);
 
 	/* Repeated lookups of the live /proc/<tid> entry resolve to one inode. */
 	print_command(command, sizeof(command), "/proc/%d", context.tid);
-	TEST_SUCC(stat(command, &first));
-	TEST_RES(stat(command, &second), first.st_ino == second.st_ino);
+	ASSERT_SUCC(stat(command, &first));
+	ASSERT_RES(stat(command, &second), first.st_ino == second.st_ino);
 
 	/* The non-leader tid is directly lookable but not listed in /proc. */
 	print_command(command, sizeof(command),
 		      "ls /proc -al | grep ' %d$' > /dev/null", context.tid);
-	TEST_RES(system(command), _ret != 0);
+	ASSERT_RES(system(command), _ret != 0);
 
 	/* The process leader remains listed in /proc. */
 	print_command(command, sizeof(command),
 		      "ls /proc -al | grep ' %d$' > /dev/null", pid);
-	TEST_RES(system(command), _ret == 0);
+	ASSERT_RES(system(command), _ret == 0);
 
 	/* Release the thread after all /proc/<tid> observations are done. */
-	TEST_RES(write(context.exit_pipe[1], "X", 1), _ret == 1);
-	TEST_SUCC(pthread_join(thread, NULL));
-	TEST_SUCC(close(context.ready_pipe[0]));
-	TEST_SUCC(close(context.ready_pipe[1]));
-	TEST_SUCC(close(context.exit_pipe[0]));
-	TEST_SUCC(close(context.exit_pipe[1]));
+	ASSERT_RES(write(context.exit_pipe[1], "X", 1), _ret == 1);
+	ASSERT_SUCC(pthread_join(thread, NULL));
+	ASSERT_SUCC(close(context.ready_pipe[0]));
+	ASSERT_SUCC(close(context.ready_pipe[1]));
+	ASSERT_SUCC(close(context.exit_pipe[0]));
+	ASSERT_SUCC(close(context.exit_pipe[1]));
 }
-END_TEST()

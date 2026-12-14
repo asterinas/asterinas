@@ -19,7 +19,7 @@ static void read_proc_capbnd(uint64_t *capbnd)
 	char line[256];
 	int found_capbnd = 0;
 
-	status_file = CHECK_WITH(fopen("/proc/self/status", "r"), _ret != NULL);
+	status_file = ASSERT_RES(fopen("/proc/self/status", "r"), _ret != NULL);
 
 	while (fgets(line, sizeof(line), status_file) != NULL) {
 		unsigned long long value;
@@ -33,28 +33,26 @@ static void read_proc_capbnd(uint64_t *capbnd)
 		break;
 	}
 
-	CHECK(fclose(status_file));
-	CHECK_WITH(found_capbnd, _ret == 1);
+	ASSERT_SUCC(fclose(status_file));
+	ASSERT_RES(found_capbnd, _ret == 1);
 }
 
 FN_TEST(read_initial_bounding_set)
 {
-	TEST_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
+	ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
 }
-END_TEST()
 
 FN_TEST(read_invalid_capability)
 {
-	TEST_ERRNO(prctl(PR_CAPBSET_READ, CAP_LAST_CAP + 1), EINVAL);
+	ASSERT_ERRNO(prctl(PR_CAPBSET_READ, CAP_LAST_CAP + 1), EINVAL);
 }
-END_TEST()
 
 FN_TEST(drop_bounding_cap)
 {
 	pid_t pid;
 	int status;
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		uint64_t initial_capbnd;
 		uint64_t capbnd;
@@ -62,13 +60,13 @@ FN_TEST(drop_bounding_cap)
 
 		// Test 1: `PR_CAPBSET_DROP` works.
 
-		CHECK_WITH(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
+		ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
 		read_proc_capbnd(&initial_capbnd);
 
-		CHECK(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN));
-		CHECK_WITH(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 0);
+		ASSERT_SUCC(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN));
+		ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 0);
 		read_proc_capbnd(&capbnd);
-		CHECK_WITH(capbnd,
+		ASSERT_RES(capbnd,
 			   _ret == (initial_capbnd & ~CAP_MASK(CAP_SYS_ADMIN)));
 
 		// Test 2: New inheritable capabilities must be bounding capabilities.
@@ -78,25 +76,24 @@ FN_TEST(drop_bounding_cap)
 		write_cap_data(cap_data);
 
 		cap_data[0].inheritable |= (1U << CAP_SYS_ADMIN);
-		CHECK_WITH(__write_cap_data(cap_data),
+		ASSERT_RES(__write_cap_data(cap_data),
 			   _ret == -1 && errno == EPERM);
 
 		_exit(EXIT_SUCCESS);
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
-	TEST_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
 }
-END_TEST()
 
 FN_TEST(drop_bounding_cap_without_cap_setpcap)
 {
 	pid_t pid;
 	int status;
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		struct __user_cap_data_struct cap_data[2] = {};
 
@@ -104,16 +101,15 @@ FN_TEST(drop_bounding_cap_without_cap_setpcap)
 		cap_data[0].effective &= ~(1U << CAP_SETPCAP);
 		write_cap_data(cap_data);
 
-		CHECK_WITH(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN),
+		ASSERT_RES(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN),
 			   _ret == -1 && errno == EPERM);
-		CHECK_WITH(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
+		ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
 
 		_exit(EXIT_SUCCESS);
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
-	TEST_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
 }
-END_TEST()

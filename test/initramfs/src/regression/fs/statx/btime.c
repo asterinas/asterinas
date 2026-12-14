@@ -27,51 +27,50 @@
 static int blk_fd = -1;
 static int fd = -1;
 
-FN_SETUP(prepare)
+FN_BEFORE_ALL(prepare)
 {
-	CHECK_WITH(mkdir(RAMFS_MOUNT_POINT, 0755),
+	ASSERT_RES(mkdir(RAMFS_MOUNT_POINT, 0755),
 		   _ret == 0 || errno == EEXIST);
-	CHECK(mount("none", RAMFS_MOUNT_POINT, "ramfs", 0, NULL));
+	ASSERT_SUCC(mount("none", RAMFS_MOUNT_POINT, "ramfs", 0, NULL));
 
-	fd = CHECK(open(RAMFS_TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
-	CHECK(write(fd, "test", 4));
+	fd = ASSERT_SUCC(
+		open(RAMFS_TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	ASSERT_SUCC(write(fd, "test", 4));
 
-	CHECK_WITH(mkdir(EXFAT_MOUNT_POINT, 0755),
+	ASSERT_RES(mkdir(EXFAT_MOUNT_POINT, 0755),
 		   _ret == 0 || errno == EEXIST);
-	blk_fd = CHECK(open_block_device(BLOCK_VDB_EXFAT));
-	CHECK(mount_block_device(blk_fd, EXFAT_MOUNT_POINT, "exfat", 0));
+	blk_fd = ASSERT_SUCC(open_block_device(BLOCK_VDB_EXFAT));
+	ASSERT_SUCC(mount_block_device(blk_fd, EXFAT_MOUNT_POINT, "exfat", 0));
 }
-END_SETUP()
 
 FN_TEST(statx_btime_not_requested)
 {
 	struct statx stx;
-	TEST_SUCC(syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS,
-			  &stx));
-	TEST_RES((stx.stx_mask & STATX_BTIME) == 0, _ret);
+	ASSERT_SUCC(syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS,
+			    &stx));
+	ASSERT_RES((stx.stx_mask & STATX_BTIME) == 0, _ret);
 }
-END_TEST()
 
 FN_TEST(statx_btime_ramfs)
 {
 	struct statx stx;
-	TEST_SUCC(syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BTIME, &stx));
-	TEST_RES(stx.stx_btime.tv_sec == 0 && stx.stx_btime.tv_nsec == 0, _ret);
+	ASSERT_SUCC(
+		syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BTIME, &stx));
+	ASSERT_RES(stx.stx_btime.tv_sec == 0 && stx.stx_btime.tv_nsec == 0,
+		   _ret);
 }
-END_TEST()
 
 FN_TEST(exfat_statx_btime_not_requested)
 {
 	struct statx stx;
-	int test_fd = TEST_SUCC(open(EXFAT_TEST_FILE_NOT_REQ,
-				     O_CREAT | O_TRUNC | O_RDWR, 0644));
-	TEST_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH,
-			  STATX_BASIC_STATS, &stx));
+	int test_fd = ASSERT_SUCC(open(EXFAT_TEST_FILE_NOT_REQ,
+				       O_CREAT | O_TRUNC | O_RDWR, 0644));
+	ASSERT_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH,
+			    STATX_BASIC_STATS, &stx));
 	// exfat supports birth time, so `STATX_BTIME` should be set even if not requested
-	TEST_RES((stx.stx_mask & STATX_BTIME) != 0, _ret);
-	TEST_SUCC(close(test_fd));
+	ASSERT_RES((stx.stx_mask & STATX_BTIME) != 0, _ret);
+	ASSERT_SUCC(close(test_fd));
 }
-END_TEST()
 
 FN_TEST(exfat_statx_reports_birth_time)
 {
@@ -79,36 +78,35 @@ FN_TEST(exfat_statx_reports_birth_time)
 	struct timespec before_create;
 	struct timespec after_create;
 
-	TEST_SUCC(clock_gettime(CLOCK_REALTIME, &before_create));
-	int test_fd = TEST_SUCC(
+	ASSERT_SUCC(clock_gettime(CLOCK_REALTIME, &before_create));
+	int test_fd = ASSERT_SUCC(
 		open(EXFAT_TEST_FILE, O_CREAT | O_TRUNC | O_RDWR, 0644));
-	TEST_SUCC(clock_gettime(CLOCK_REALTIME, &after_create));
+	ASSERT_SUCC(clock_gettime(CLOCK_REALTIME, &after_create));
 
 	memset(&stx, 0, sizeof(stx));
-	TEST_RES(write(test_fd, "test", 4), _ret == 4);
-	TEST_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH, STATX_BTIME,
-			  &stx));
-	TEST_RES((stx.stx_mask & STATX_BTIME) != 0, _ret);
-	TEST_RES(stx.stx_btime.tv_sec != 0 || stx.stx_btime.tv_nsec != 0, _ret);
+	ASSERT_RES(write(test_fd, "test", 4), _ret == 4);
+	ASSERT_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH, STATX_BTIME,
+			    &stx));
+	ASSERT_RES((stx.stx_mask & STATX_BTIME) != 0, _ret);
+	ASSERT_RES(stx.stx_btime.tv_sec != 0 || stx.stx_btime.tv_nsec != 0,
+		   _ret);
 	// Verify that the birth time is within the time window around file creation
-	TEST_RES(stx.stx_btime.tv_sec >= before_create.tv_sec - 1, _ret);
-	TEST_RES(stx.stx_btime.tv_sec <= after_create.tv_sec + 1, _ret);
+	ASSERT_RES(stx.stx_btime.tv_sec >= before_create.tv_sec - 1, _ret);
+	ASSERT_RES(stx.stx_btime.tv_sec <= after_create.tv_sec + 1, _ret);
 
-	TEST_SUCC(close(test_fd));
+	ASSERT_SUCC(close(test_fd));
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(fd));
-	CHECK(unlink(RAMFS_TEST_FILE));
-	CHECK(unlink(EXFAT_TEST_FILE));
-	CHECK(unlink(EXFAT_TEST_FILE_NOT_REQ));
-	CHECK(umount(RAMFS_MOUNT_POINT));
-	CHECK(umount_block_device(EXFAT_MOUNT_POINT));
-	CHECK(close_block_device(blk_fd));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(RAMFS_TEST_FILE));
+	ASSERT_SUCC(unlink(EXFAT_TEST_FILE));
+	ASSERT_SUCC(unlink(EXFAT_TEST_FILE_NOT_REQ));
+	ASSERT_SUCC(umount(RAMFS_MOUNT_POINT));
+	ASSERT_SUCC(umount_block_device(EXFAT_MOUNT_POINT));
+	ASSERT_SUCC(close_block_device(blk_fd));
 
-	CHECK(rmdir(EXFAT_MOUNT_POINT));
-	CHECK(rmdir(RAMFS_MOUNT_POINT));
+	ASSERT_SUCC(rmdir(EXFAT_MOUNT_POINT));
+	ASSERT_SUCC(rmdir(RAMFS_MOUNT_POINT));
 }
-END_SETUP()

@@ -178,16 +178,15 @@ FN_TEST(regs_preserved_across_syscalls)
 
 	fill_regs_before(0x0123456789abcdefUL);
 	syscall_with_regs(SYS_getppid);
-	TEST_RES(nr_changed_regs(SYSCALL_CLOBBERED_REGS), _ret == 0);
-	TEST_RES(regs_after[RAX_IDX], _ret == (unsigned long)ppid);
+	ASSERT_RES(nr_changed_regs(SYSCALL_CLOBBERED_REGS), _ret == 0);
+	ASSERT_RES(regs_after[RAX_IDX], _ret == (unsigned long)ppid);
 
 	// This system call may switch to another task before it returns.
 	fill_regs_before(0x13579bdf02468aceUL);
 	syscall_with_regs(SYS_sched_yield);
-	TEST_RES(nr_changed_regs(SYSCALL_CLOBBERED_REGS), _ret == 0);
-	TEST_RES(regs_after[RAX_IDX], _ret == 0);
+	ASSERT_RES(nr_changed_regs(SYSCALL_CLOBBERED_REGS), _ret == 0);
+	ASSERT_RES(regs_after[RAX_IDX], _ret == 0);
 }
-END_TEST()
 
 static void count_signal(int signum)
 {
@@ -204,15 +203,14 @@ FN_TEST(regs_preserved_across_interrupts_and_signals)
 	};
 	struct itimerval no_timer = {};
 
-	TEST_SUCC(sigemptyset(&sa.sa_mask));
-	TEST_SUCC(sigaction(SIGALRM, &sa, NULL));
-	TEST_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
+	ASSERT_SUCC(sigemptyset(&sa.sa_mask));
+	ASSERT_SUCC(sigaction(SIGALRM, &sa, NULL));
+	ASSERT_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
 
 	fill_regs_before(0xfedcba9876543210UL);
 	spin_with_regs();
 
-	TEST_SUCC(setitimer(ITIMER_REAL, &no_timer, NULL));
-	TEST_RES(nr_signals, _ret >= MIN_SIGNALS);
-	TEST_RES(nr_changed_regs(0), _ret == 0);
+	ASSERT_SUCC(setitimer(ITIMER_REAL, &no_timer, NULL));
+	ASSERT_RES(nr_signals, _ret >= MIN_SIGNALS);
+	ASSERT_RES(nr_changed_regs(0), _ret == 0);
 }
-END_TEST()

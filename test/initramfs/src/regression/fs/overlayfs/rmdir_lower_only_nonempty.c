@@ -16,33 +16,27 @@ static void setup_overlay_tree(void)
 
 static void cleanup_overlay_tree(void)
 {
-	CHECK(unlink(LOWER_DIR "/target/.wh.foo"));
-	CHECK(rmdir(LOWER_DIR "/target"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/target/.wh.foo"));
+	ASSERT_SUCC(rmdir(LOWER_DIR "/target"));
 
 	remove_overlay_dirs();
-	CHECK(rmdir(LOWER_DIR));
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(LOWER_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	setup_overlay_tree();
 	mount_overlay();
 }
 
-END_SETUP()
-
 FN_TEST(rmdir_lower_only_nonempty)
 {
-	TEST_ERRNO(rmdir(MERGED_DIR "/target"), ENOTEMPTY);
+	ASSERT_ERRNO(rmdir(MERGED_DIR "/target"), ENOTEMPTY);
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
 	cleanup_overlay_tree();
 }
-
-END_SETUP()

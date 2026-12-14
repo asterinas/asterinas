@@ -54,7 +54,7 @@ static int content_matches(const char *path, const char *expected)
 /* Writes `value` as the private record `name` on `path`. */
 static void create_record(const char *path, const char *name, const char *value)
 {
-	CHECK(setxattr(path, name, value, strlen(value), 0));
+	ASSERT_SUCC(setxattr(path, name, value, strlen(value), 0));
 }
 
 static void create_lower_tree(void)
@@ -135,91 +135,79 @@ static void create_upper_aliases(void)
 	create_record(UPPER_DIR "/bad", REDIRECT_XATTR, "/badopq");
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	create_overlay_dirs();
 	create_dir(L1_DIR);
 	create_lower_tree();
 	create_deeper_lower_tree();
 	create_upper_aliases();
-	CHECK(mount_opaque_overlay());
+	ASSERT_SUCC(mount_opaque_overlay());
 }
-
-END_SETUP()
 
 FN_TEST(opaque_carrier_landing_and_descent)
 {
 	struct stat st;
 
 	/* A final opaque carrier is a landing and keeps its same-layer children. */
-	TEST_RES(content_matches(MERGED_DIR "/plain/d", "plain-d"), _ret == 1);
-	TEST_RES(content_matches(MERGED_DIR "/alias/d", "opq-d"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/plain/d", "plain-d"),
+		   _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/alias/d", "opq-d"), _ret == 1);
 	/* The carrier's own absolute record must not merge the deeper decoy. */
-	TEST_ERRNO(lstat(MERGED_DIR "/alias/c", &st), ENOENT);
+	ASSERT_ERRNO(lstat(MERGED_DIR "/alias/c", &st), ENOENT);
 
 	/* A remount must reach the same results: the scan is not a cache artifact. */
-	TEST_SUCC(umount(MERGED_DIR));
-	TEST_SUCC(mount_opaque_overlay());
-	TEST_RES(content_matches(MERGED_DIR "/plain/d", "plain-d"), _ret == 1);
-	TEST_RES(content_matches(MERGED_DIR "/alias/d", "opq-d"), _ret == 1);
-	TEST_ERRNO(lstat(MERGED_DIR "/alias/c", &st), ENOENT);
+	ASSERT_SUCC(umount(MERGED_DIR));
+	ASSERT_SUCC(mount_opaque_overlay());
+	ASSERT_RES(content_matches(MERGED_DIR "/plain/d", "plain-d"),
+		   _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/alias/d", "opq-d"), _ret == 1);
+	ASSERT_ERRNO(lstat(MERGED_DIR "/alias/c", &st), ENOENT);
 }
-
-END_TEST()
 
 FN_TEST(opaque_non_final_absolute_ignored)
 {
 	struct stat st;
 
 	/* The non-final carrier still resolves the remaining suffix in its own layer. */
-	TEST_RES(content_matches(MERGED_DIR "/alias2/keep", "rest-keep"),
-		 _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/alias2/keep", "rest-keep"),
+		   _ret == 1);
 	/* A non-final carrier must not rewrite its suffix nor merge the decoy. */
-	TEST_ERRNO(lstat(MERGED_DIR "/alias2/x", &st), ENOENT);
+	ASSERT_ERRNO(lstat(MERGED_DIR "/alias2/x", &st), ENOENT);
 }
-
-END_TEST()
 
 FN_TEST(opaque_relative_redirects_ignored)
 {
 	struct stat st;
 
 	/* A final relative record is inert; the carrier is still a landing. */
-	TEST_RES(content_matches(MERGED_DIR "/relfinal/d", "relfin-d"),
-		 _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/relfinal/d", "relfin-d"),
+		   _ret == 1);
 	/* A non-final relative record is ignored: the original components descend. */
-	TEST_RES(content_matches(MERGED_DIR "/rel/want", "want"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/rel/want", "want"), _ret == 1);
 	/* The barrier still holds, so the renamed decoy is not merged. */
-	TEST_ERRNO(lstat(MERGED_DIR "/rel/x", &st), ENOENT);
+	ASSERT_ERRNO(lstat(MERGED_DIR "/rel/x", &st), ENOENT);
 }
-
-END_TEST()
 
 FN_TEST(descendant_absolute_redirect_reopens)
 {
 	/* A descendant component's absolute redirect clears the barrier. */
-	TEST_RES(content_matches(MERGED_DIR "/desc/x", "real-x"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/desc/x", "real-x"), _ret == 1);
 }
-
-END_TEST()
 
 FN_TEST(opaque_redirect_record_not_read)
 {
 	/* A malformed record on the carrier must not produce an error. */
-	TEST_RES(content_matches(MERGED_DIR "/bad/ok", "ok"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/bad/ok", "ok"), _ret == 1);
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
-	CHECK(remove_tree(UPPER_DIR));
-	CHECK(remove_tree(WORK_DIR));
-	CHECK(rmdir(MERGED_DIR));
-	CHECK(remove_tree(LOWER_DIR));
-	CHECK(remove_tree(L1_DIR));
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
+	ASSERT_SUCC(remove_tree(UPPER_DIR));
+	ASSERT_SUCC(remove_tree(WORK_DIR));
+	ASSERT_SUCC(rmdir(MERGED_DIR));
+	ASSERT_SUCC(remove_tree(LOWER_DIR));
+	ASSERT_SUCC(remove_tree(L1_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-
-END_SETUP()

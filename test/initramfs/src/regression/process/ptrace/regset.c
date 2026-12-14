@@ -22,15 +22,15 @@
 
 static pid_t start_tracee(void)
 {
-	pid_t pid = CHECK(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(ptrace(PTRACE_TRACEME, 0, 0, 0));
-		CHECK(raise(SIGSTOP));
+		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
+		ASSERT_SUCC(raise(SIGSTOP));
 		_exit(0);
 	}
 
 	int status = 0;
-	CHECK_WITH(waitpid(pid, &status, 0),
+	ASSERT_RES(waitpid(pid, &status, 0),
 		   _ret == pid && WIFSTOPPED(status) &&
 			   WSTOPSIG(status) == SIGSTOP);
 	return pid;
@@ -43,9 +43,9 @@ FN_TEST(regset_prstatus_read_write)
 	pid_t pid = start_tracee();
 	struct user_regs_struct original, regs;
 	struct iovec iov = { &original, sizeof(original) };
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(original) &&
-			 iov.iov_base == &original);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(original) &&
+			   iov.iov_base == &original);
 
 	// Short reads copy only the prefix; oversized reads leave the tail intact.
 	unsigned char buf[sizeof(regs) + sizeof(unsigned long)];
@@ -60,66 +60,65 @@ FN_TEST(regset_prstatus_read_write)
 							      sizeof(regs);
 		memset(expected_buf, 0xa5, sizeof(expected_buf));
 		memcpy(expected_buf, &original, expected);
-		TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov),
-			 _ret == 0 && iov.iov_len == expected &&
-				 iov.iov_base == buf &&
-				 memcmp(buf, expected_buf, sizeof(buf)) == 0);
+		ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov),
+			   _ret == 0 && iov.iov_len == expected &&
+				   iov.iov_base == buf &&
+				   memcmp(buf, expected_buf, sizeof(buf)) == 0);
 	}
 
 	// Short writes preserve every register outside the supplied prefix.
 	regs = original;
 	regs.r15 ^= 0x1234;
 	iov = (struct iovec){ &regs, sizeof(regs.r15) };
-	TEST_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(regs.r15) &&
-			 iov.iov_base == &regs);
+	ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(regs.r15) &&
+			   iov.iov_base == &regs);
 	struct user_regs_struct actual;
 	struct iovec read_iov = { &actual, sizeof(actual) };
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
-		 _ret == 0 && read_iov.iov_len == sizeof(actual) &&
-			 read_iov.iov_base == &actual &&
-			 memcmp(&actual, &regs, sizeof(regs)) == 0);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
+		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
+			   read_iov.iov_base == &actual &&
+			   memcmp(&actual, &regs, sizeof(regs)) == 0);
 
 	// Full writes update all supplied registers, including orig_rax.
 	regs.rax = 233;
 	regs.orig_rax = SYS_getpid;
 	iov.iov_len = sizeof(regs);
-	TEST_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(regs) &&
-			 iov.iov_base == &regs);
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
-		 _ret == 0 && read_iov.iov_len == sizeof(actual) &&
-			 read_iov.iov_base == &actual &&
-			 memcmp(&actual, &regs, sizeof(regs)) == 0);
+	ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(regs) &&
+			   iov.iov_base == &regs);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
+		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
+			   read_iov.iov_base == &actual &&
+			   memcmp(&actual, &regs, sizeof(regs)) == 0);
 
 	// The kernel must truncate before accessing an oversized input buffer.
 	regs.r15 ^= 0x5678;
 	iov.iov_len = SIZE_MAX & ~(sizeof(unsigned long) - 1);
-	TEST_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(regs) &&
-			 iov.iov_base == &regs);
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
-		 _ret == 0 && read_iov.iov_len == sizeof(actual) &&
-			 read_iov.iov_base == &actual &&
-			 memcmp(&actual, &regs, sizeof(regs)) == 0);
+	ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(regs) &&
+			   iov.iov_base == &regs);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
+		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
+			   read_iov.iov_base == &actual &&
+			   memcmp(&actual, &regs, sizeof(regs)) == 0);
 
 	// Restore the original registers before resuming the tracee.
 	regs = original;
 	iov = (struct iovec){ &regs, sizeof(regs) };
-	TEST_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(regs) &&
-			 iov.iov_base == &regs);
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
-		 _ret == 0 && read_iov.iov_len == sizeof(actual) &&
-			 read_iov.iov_base == &actual &&
-			 memcmp(&actual, &regs, sizeof(regs)) == 0);
+	ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(regs) &&
+			   iov.iov_base == &regs);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &read_iov),
+		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
+			   read_iov.iov_base == &actual &&
+			   memcmp(&actual, &regs, sizeof(regs)) == 0);
 
 	int status = 0;
-	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 }
-END_TEST()
 
 FN_TEST(regset_zero_length_address_validation)
 {
@@ -127,7 +126,7 @@ FN_TEST(regset_zero_length_address_validation)
 
 	pid_t pid = start_tracee();
 	struct user_regs_struct before, after;
-	TEST_SUCC(ptrace(PTRACE_GETREGS, pid, 0, &before));
+	ASSERT_SUCC(ptrace(PTRACE_GETREGS, pid, 0, &before));
 
 	const struct {
 		void *base;
@@ -138,9 +137,9 @@ FN_TEST(regset_zero_length_address_validation)
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		struct iovec iov = { cases[i].base, 0 };
 		// Zero-length GET accepts any address, including kernel addresses.
-		TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov),
-			 _ret == 0 && iov.iov_base == cases[i].base &&
-				 iov.iov_len == 0);
+		ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &iov),
+			   _ret == 0 && iov.iov_base == cases[i].base &&
+				   iov.iov_len == 0);
 
 		// Zero-length SET accepts unmapped user addresses, but rejects
 		// addresses outside user space without changing any registers.
@@ -148,25 +147,24 @@ FN_TEST(regset_zero_length_address_validation)
 		     cases[i].set_errno,
 		     _ret == (cases[i].set_errno ? -1 : 0) &&
 			     iov.iov_base == cases[i].base && iov.iov_len == 0);
-		TEST_RES(ptrace(PTRACE_GETREGS, pid, 0, &after),
-			 _ret == 0 &&
-				 memcmp(&before, &after, sizeof(before)) == 0);
+		ASSERT_RES(ptrace(PTRACE_GETREGS, pid, 0, &after),
+			   _ret == 0 && memcmp(&before, &after,
+					       sizeof(before)) == 0);
 	}
 
 	int status = 0;
-	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 }
-END_TEST()
 
 FN_TEST(regset_prstatus_prefix_with_invalid_rsp)
 {
 	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(ptrace(PTRACE_TRACEME, 0, 0, 0));
+		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		// INT3 enters the kernel without using the user stack. Restore
 		// RSP before returning to compiler-generated code after the stop.
 		asm volatile("mov %%rsp, %%r12\n\t"
@@ -180,27 +178,27 @@ FN_TEST(regset_prstatus_prefix_with_invalid_rsp)
 	}
 
 	int status = 0;
-	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFSTOPPED(status) &&
-						   WSTOPSIG(status) == SIGTRAP);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSTOPPED(status) &&
+			   WSTOPSIG(status) == SIGTRAP);
 	struct user_regs_struct original, regs, actual;
-	TEST_RES(ptrace(PTRACE_GETREGS, pid, 0, &original),
-		 _ret == 0 && original.rsp == UINT64_MAX);
+	ASSERT_RES(ptrace(PTRACE_GETREGS, pid, 0, &original),
+		   _ret == 0 && original.rsp == UINT64_MAX);
 
 	// Writing only R15 must preserve every other register, including RSP.
 	regs = original;
 	regs.r15 ^= 0x1234;
 	struct iovec iov = { &regs, sizeof(regs.r15) };
-	TEST_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(regs.r15) &&
-			 iov.iov_base == &regs);
-	TEST_RES(ptrace(PTRACE_GETREGS, pid, 0, &actual),
-		 _ret == 0 && memcmp(&actual, &regs, sizeof(actual)) == 0);
+	ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(regs.r15) &&
+			   iov.iov_base == &regs);
+	ASSERT_RES(ptrace(PTRACE_GETREGS, pid, 0, &actual),
+		   _ret == 0 && memcmp(&actual, &regs, sizeof(actual)) == 0);
 
-	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 }
-END_TEST()
 
 static int fpregs_equal(const struct user_fpregs_struct *a,
 			const struct user_fpregs_struct *b)
@@ -218,9 +216,9 @@ FN_TEST(regset_prfpreg_rejects_invalid_writes)
 	pid_t pid = start_tracee();
 	struct user_fpregs_struct original, invalid, actual;
 	struct iovec iov = { &original, sizeof(original) };
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov),
-		 _ret == 0 && iov.iov_len == sizeof(original) &&
-			 iov.iov_base == &original);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov),
+		   _ret == 0 && iov.iov_len == sizeof(original) &&
+			   iov.iov_base == &original);
 
 	// Unlike PRSTATUS, FPREG requires a complete register image.
 	invalid = original;
@@ -230,10 +228,10 @@ FN_TEST(regset_prfpreg_rejects_invalid_writes)
 	     _ret == -1 && iov.iov_len == sizeof(unsigned long) &&
 		     iov.iov_base == &invalid);
 	struct iovec read_iov = { &actual, sizeof(actual) };
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &read_iov),
-		 _ret == 0 && read_iov.iov_len == sizeof(actual) &&
-			 read_iov.iov_base == &actual &&
-			 memcmp(&actual, &original, sizeof(actual)) == 0);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &read_iov),
+		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
+			   read_iov.iov_base == &actual &&
+			   memcmp(&actual, &original, sizeof(actual)) == 0);
 
 	// A caller-supplied mask must not allow reserved MXCSR bits.
 	invalid.mxcsr |= 1U << 31;
@@ -244,17 +242,16 @@ FN_TEST(regset_prfpreg_rejects_invalid_writes)
 		     iov.iov_base == &invalid);
 
 	// Rejected writes must leave the register image unchanged.
-	TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &read_iov),
-		 _ret == 0 && read_iov.iov_len == sizeof(actual) &&
-			 read_iov.iov_base == &actual &&
-			 memcmp(&actual, &original, sizeof(actual)) == 0);
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &read_iov),
+		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
+			   read_iov.iov_base == &actual &&
+			   memcmp(&actual, &original, sizeof(actual)) == 0);
 
 	int status = 0;
-	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 }
-END_TEST()
 
 FN_TEST(regset_prfpreg_read_write)
 {
@@ -289,9 +286,9 @@ FN_TEST(regset_prfpreg_read_write)
 			uint64_t header[8];
 		} empty_xstate
 			__attribute__((aligned(64))) = { .regs = initial };
-		pid_t pid = TEST_SUCC(fork());
+		pid_t pid = ASSERT_SUCC(fork());
 		if (pid == 0) {
-			CHECK(ptrace(PTRACE_TRACEME, 0, 0, 0));
+			ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 			struct user_fpregs_struct read_only
 				__attribute__((aligned(16))) = { 0 };
 			struct user_fpregs_struct written
@@ -323,43 +320,42 @@ FN_TEST(regset_prfpreg_read_write)
 				       "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
 				       "xmm11", "xmm12", "xmm13", "xmm14",
 				       "xmm15");
-			CHECK_WITH(fpregs_equal(&read_only, &initial), _ret);
-			CHECK_WITH(fpregs_equal(&written, &modified), _ret);
+			ASSERT_RES(fpregs_equal(&read_only, &initial), _ret);
+			ASSERT_RES(fpregs_equal(&written, &modified), _ret);
 			_exit(0);
 		}
 
 		int status = 0;
-		TEST_RES(waitpid(pid, &status, 0),
-			 _ret == pid && WIFSTOPPED(status) &&
-				 WSTOPSIG(status) == SIGTRAP);
+		ASSERT_RES(waitpid(pid, &status, 0),
+			   _ret == pid && WIFSTOPPED(status) &&
+				   WSTOPSIG(status) == SIGTRAP);
 		struct user_fpregs_struct original, actual;
 		struct iovec iov = { &original, sizeof(original) };
-		TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov),
-			 _ret == 0 && iov.iov_len == sizeof(original) &&
-				 iov.iov_base == &original &&
-				 fpregs_equal(&original, &initial));
+		ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov),
+			   _ret == 0 && iov.iov_len == sizeof(original) &&
+				   iov.iov_base == &original &&
+				   fpregs_equal(&original, &initial));
 
 		// Read-only stops must preserve the CPU state on resumption.
-		TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
-		TEST_RES(waitpid(pid, &status, 0),
-			 _ret == pid && WIFSTOPPED(status) &&
-				 WSTOPSIG(status) == SIGTRAP);
+		ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+		ASSERT_RES(waitpid(pid, &status, 0),
+			   _ret == pid && WIFSTOPPED(status) &&
+				   WSTOPSIG(status) == SIGTRAP);
 
 		// Written values must be visible both to the tracer and on resumption.
 		iov = (struct iovec){ &modified, sizeof(modified) };
-		TEST_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRFPREG, &iov),
-			 _ret == 0 && iov.iov_len == sizeof(modified) &&
-				 iov.iov_base == &modified);
+		ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRFPREG, &iov),
+			   _ret == 0 && iov.iov_len == sizeof(modified) &&
+				   iov.iov_base == &modified);
 		iov = (struct iovec){ &actual, sizeof(actual) };
-		TEST_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov),
-			 _ret == 0 && iov.iov_len == sizeof(actual) &&
-				 iov.iov_base == &actual &&
-				 fpregs_equal(&actual, &modified));
+		ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &iov),
+			   _ret == 0 && iov.iov_len == sizeof(actual) &&
+				   iov.iov_base == &actual &&
+				   fpregs_equal(&actual, &modified));
 
-		TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
-		TEST_RES(waitpid(pid, &status, 0),
-			 _ret == pid && WIFEXITED(status) &&
-				 WEXITSTATUS(status) == 0);
+		ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+		ASSERT_RES(waitpid(pid, &status, 0),
+			   _ret == pid && WIFEXITED(status) &&
+				   WEXITSTATUS(status) == 0);
 	}
 }
-END_TEST()

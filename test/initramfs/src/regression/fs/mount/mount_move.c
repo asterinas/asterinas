@@ -16,26 +16,25 @@
 
 static void ensure_dir(const char *path)
 {
-	CHECK_WITH(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
 }
 
 FN_TEST(move_mount_rejects_descendant_target)
 {
-	TEST_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(unshare(CLONE_NEWNS));
 
 	ensure_dir(MOVE_ROOT);
-	TEST_SUCC(mount("tmpfs", MOVE_ROOT, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("tmpfs", MOVE_ROOT, "tmpfs", 0, NULL));
 
 	ensure_dir(MOVE_CHILD);
-	TEST_SUCC(mount("tmpfs", MOVE_CHILD, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("tmpfs", MOVE_CHILD, "tmpfs", 0, NULL));
 
 	ensure_dir(MOVE_TARGET);
 
-	TEST_ERRNO(mount(MOVE_ROOT, MOVE_ROOT, NULL, MS_MOVE, NULL), ELOOP);
-	TEST_ERRNO(mount(MOVE_ROOT, MOVE_CHILD, NULL, MS_MOVE, NULL), ELOOP);
-	TEST_ERRNO(mount(MOVE_ROOT, MOVE_TARGET, NULL, MS_MOVE, NULL), ELOOP);
+	ASSERT_ERRNO(mount(MOVE_ROOT, MOVE_ROOT, NULL, MS_MOVE, NULL), ELOOP);
+	ASSERT_ERRNO(mount(MOVE_ROOT, MOVE_CHILD, NULL, MS_MOVE, NULL), ELOOP);
+	ASSERT_ERRNO(mount(MOVE_ROOT, MOVE_TARGET, NULL, MS_MOVE, NULL), ELOOP);
 
-	TEST_SUCC(umount(MOVE_CHILD));
-	TEST_SUCC(umount(MOVE_ROOT));
+	ASSERT_SUCC(umount(MOVE_CHILD));
+	ASSERT_SUCC(umount(MOVE_ROOT));
 }
-END_TEST()

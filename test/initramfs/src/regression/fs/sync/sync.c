@@ -12,40 +12,36 @@
 
 FN_TEST(syncfs_file)
 {
-	int fd = TEST_SUCC(open(TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0600));
+	int fd = ASSERT_SUCC(open(TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0600));
 
-	TEST_SUCC(syncfs(fd));
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(TEST_FILE));
+	ASSERT_SUCC(syncfs(fd));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(TEST_FILE));
 }
-END_TEST()
 
 FN_TEST(syncfs_pipe)
 {
 	int fds[2];
 
-	TEST_SUCC(pipe(fds));
-	TEST_SUCC(syncfs(fds[0]));
-	TEST_SUCC(syncfs(fds[1]));
-	TEST_SUCC(close(fds[0]));
-	TEST_SUCC(close(fds[1]));
+	ASSERT_SUCC(pipe(fds));
+	ASSERT_SUCC(syncfs(fds[0]));
+	ASSERT_SUCC(syncfs(fds[1]));
+	ASSERT_SUCC(close(fds[0]));
+	ASSERT_SUCC(close(fds[1]));
 }
-END_TEST()
 
 FN_TEST(syncfs_bad_fd)
 {
-	TEST_ERRNO(syncfs(-1), EBADF);
+	ASSERT_ERRNO(syncfs(-1), EBADF);
 }
-END_TEST()
 
 FN_TEST(syncfs_opath_fd)
 {
-	int fd = TEST_SUCC(open(TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0600));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0600));
+	ASSERT_SUCC(close(fd));
 
-	fd = TEST_SUCC(open(TEST_FILE, O_PATH));
-	TEST_ERRNO(syncfs(fd), EBADF);
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(TEST_FILE));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_PATH));
+	ASSERT_ERRNO(syncfs(fd), EBADF);
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(TEST_FILE));
 }
-END_TEST()

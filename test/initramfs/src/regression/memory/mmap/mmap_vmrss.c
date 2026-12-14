@@ -31,7 +31,7 @@ long get_rss_deviation_kb()
 		return cached_deviation_kb;
 
 	// Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/lib/percpu_counter.c#L258-L264>.
-	long nrcpus = CHECK(sysconf(_SC_NPROCESSORS_ONLN));
+	long nrcpus = ASSERT_SUCC(sysconf(_SC_NPROCESSORS_ONLN));
 	long batch = nrcpus * 2;
 	if (batch < 32)
 		batch = 32;
@@ -96,21 +96,21 @@ long get_vm_rss_kb(rss_type type)
 
 // Tests whether the returned RSS value is within the expected range.
 #define TEST_RSS(expr, expected) \
-	TEST_RES(expr, (labs(_ret - (expected)) <= get_rss_deviation_kb()))
+	ASSERT_RES(expr, (labs(_ret - (expected)) <= get_rss_deviation_kb()))
 
 FN_TEST(rss_anon)
 {
-	void *mem = TEST_SUCC(mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
-				   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	void *mem = ASSERT_SUCC(mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
+				     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
 
-	// The first call to `TEST_SUCC` and `get_vm_rss_kb()` may trigger
+	// The first call to `ASSERT_SUCC` and `get_vm_rss_kb()` may trigger
 	// lazy mapping of additional pages, such as shared libraries or files.
 	// These pages are not counted in RSS until they are actually accessed.
-	TEST_SUCC(get_vm_rss_kb(anon));
+	ASSERT_SUCC(get_vm_rss_kb(anon));
 
-	long rss_anon_before = TEST_SUCC(get_vm_rss_kb(anon));
-	long rss_file_before = TEST_SUCC(get_vm_rss_kb(file));
-	long rss_before = TEST_SUCC(get_vm_rss_kb(total));
+	long rss_anon_before = ASSERT_SUCC(get_vm_rss_kb(anon));
+	long rss_file_before = ASSERT_SUCC(get_vm_rss_kb(file));
+	long rss_before = ASSERT_SUCC(get_vm_rss_kb(total));
 
 	// Trigger page faults
 	for (int i = 0; i < NUM_PAGES; ++i) {
@@ -124,32 +124,31 @@ FN_TEST(rss_anon)
 	TEST_RSS(get_vm_rss_kb(total),
 		 rss_before + NUM_PAGES * (PAGE_SIZE / 1024));
 
-	TEST_SUCC(munmap(mem, TOTAL_SIZE));
+	ASSERT_SUCC(munmap(mem, TOTAL_SIZE));
 
 	TEST_RSS(get_vm_rss_kb(anon), rss_anon_before);
 	TEST_RSS(get_vm_rss_kb(file), rss_file_before);
 	TEST_RSS(get_vm_rss_kb(total), rss_before);
 }
-END_TEST()
 
 FN_TEST(rss_file)
 {
 	const char *filename = "rss_test_file";
-	int fd = TEST_SUCC(open(filename, O_CREAT | O_RDWR, 0600));
+	int fd = ASSERT_SUCC(open(filename, O_CREAT | O_RDWR, 0600));
 
-	TEST_SUCC(ftruncate(fd, TOTAL_SIZE));
+	ASSERT_SUCC(ftruncate(fd, TOTAL_SIZE));
 
-	// The first call to `TEST_SUCC` and `get_vm_rss_kb()` may trigger
+	// The first call to `ASSERT_SUCC` and `get_vm_rss_kb()` may trigger
 	// lazy mapping of additional pages, such as shared libraries or files.
 	// These pages are not counted in RSS until they are actually accessed.
-	TEST_SUCC(get_vm_rss_kb(anon));
+	ASSERT_SUCC(get_vm_rss_kb(anon));
 
-	long rss_anon_before = TEST_SUCC(get_vm_rss_kb(anon));
-	long rss_file_before = TEST_SUCC(get_vm_rss_kb(file));
-	long rss_before = TEST_SUCC(get_vm_rss_kb(total));
+	long rss_anon_before = ASSERT_SUCC(get_vm_rss_kb(anon));
+	long rss_file_before = ASSERT_SUCC(get_vm_rss_kb(file));
+	long rss_before = ASSERT_SUCC(get_vm_rss_kb(total));
 
-	void *mem = TEST_SUCC(mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
-				   MAP_PRIVATE, fd, 0));
+	void *mem = ASSERT_SUCC(mmap(NULL, TOTAL_SIZE, PROT_READ | PROT_WRITE,
+				     MAP_PRIVATE, fd, 0));
 
 	// Trigger page faults
 	for (int i = 0; i < NUM_PAGES; ++i) {
@@ -185,13 +184,12 @@ FN_TEST(rss_file)
 	TEST_RSS(get_vm_rss_kb(total),
 		 rss_before + NUM_PAGES * (PAGE_SIZE / 1024));
 
-	TEST_SUCC(munmap(mem, TOTAL_SIZE));
+	ASSERT_SUCC(munmap(mem, TOTAL_SIZE));
 
 	TEST_RSS(get_vm_rss_kb(anon), rss_anon_before);
 	TEST_RSS(get_vm_rss_kb(file), rss_file_before);
 	TEST_RSS(get_vm_rss_kb(total), rss_before);
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(filename));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(filename));
 }
-END_TEST()

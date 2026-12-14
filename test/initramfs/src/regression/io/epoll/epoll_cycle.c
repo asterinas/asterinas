@@ -11,22 +11,21 @@ FN_TEST(epoll_self_disallowed)
 	struct epoll_event ev = { .events = EPOLLIN, .data.u64 = 0 };
 	int epfd, dup_epfd;
 
-	epfd = TEST_SUCC(epoll_create1(0));
-	dup_epfd = TEST_SUCC(dup(epfd));
+	epfd = ASSERT_SUCC(epoll_create1(0));
+	dup_epfd = ASSERT_SUCC(dup(epfd));
 
-	TEST_ERRNO(epoll_ctl(epfd, EPOLL_CTL_ADD, epfd, &ev), EINVAL);
-	TEST_ERRNO(epoll_ctl(epfd, EPOLL_CTL_ADD, dup_epfd, &ev), EINVAL);
-	TEST_ERRNO(epoll_ctl(dup_epfd, EPOLL_CTL_ADD, epfd, &ev), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(epfd, EPOLL_CTL_ADD, epfd, &ev), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(epfd, EPOLL_CTL_ADD, dup_epfd, &ev), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(dup_epfd, EPOLL_CTL_ADD, epfd, &ev), EINVAL);
 
-	TEST_ERRNO(epoll_ctl(epfd, EPOLL_CTL_DEL, epfd, NULL), EINVAL);
-	TEST_ERRNO(epoll_ctl(epfd, EPOLL_CTL_DEL, dup_epfd, NULL), EINVAL);
-	TEST_ERRNO(epoll_ctl(dup_epfd, EPOLL_CTL_DEL, epfd, NULL), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(epfd, EPOLL_CTL_DEL, epfd, NULL), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(epfd, EPOLL_CTL_DEL, dup_epfd, NULL), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(dup_epfd, EPOLL_CTL_DEL, epfd, NULL), EINVAL);
 
-	TEST_ERRNO(epoll_ctl(epfd, EPOLL_CTL_MOD, epfd, &ev), EINVAL);
-	TEST_ERRNO(epoll_ctl(epfd, EPOLL_CTL_MOD, dup_epfd, &ev), EINVAL);
-	TEST_ERRNO(epoll_ctl(dup_epfd, EPOLL_CTL_MOD, epfd, &ev), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(epfd, EPOLL_CTL_MOD, epfd, &ev), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(epfd, EPOLL_CTL_MOD, dup_epfd, &ev), EINVAL);
+	ASSERT_ERRNO(epoll_ctl(dup_epfd, EPOLL_CTL_MOD, epfd, &ev), EINVAL);
 
-	TEST_SUCC(close(epfd));
-	TEST_SUCC(close(dup_epfd));
+	ASSERT_SUCC(close(epfd));
+	ASSERT_SUCC(close(dup_epfd));
 }
-END_TEST()
