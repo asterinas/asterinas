@@ -7,7 +7,6 @@ edition.workspace = true
 
 [dependencies]
 int-to-c-enum.workspace = true
-lending-iterator.workspace = true
 
 [lints]
 workspace = true

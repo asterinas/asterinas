@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use lending_iterator::LendingIterator;
-
 use super::{CpioDecoder, FileType, error::*};
 
 struct FailingWriter;

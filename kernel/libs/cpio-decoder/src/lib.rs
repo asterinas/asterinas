@@ -6,7 +6,6 @@
 //!
 //! ```rust
 //! use cpio_decoder::CpioDecoder;
-//! use lending_iterator::LendingIterator;
 //!
 //! let short_buffer: Vec<u8> = Vec::new();
 //! let mut decoder = CpioDecoder::new(short_buffer.as_slice());
@@ -30,7 +29,6 @@ use alloc::{
 use core::cmp::min;
 
 use int_to_c_enum::TryFromInt;
-use lending_iterator::prelude::*;
 
 use crate::error::{Error, Result};
 
@@ -58,25 +56,22 @@ impl<R> CpioDecoder<R>
 where
     R: Read,
 {
-    /// Create a decoder.
+    /// Creates a new CPIO decoder.
     pub fn new(reader: R) -> Self {
         Self {
             reader,
             is_error: false,
         }
     }
-}
 
-#[gat]
-impl<R> LendingIterator for CpioDecoder<R>
-where
-    R: Read,
-{
-    type Item<'a> = Result<CpioEntry<'a, R>>;
-
-    /// Stops if reaches to the trailer entry or encounters an error.
-    fn next(&mut self) -> Option<Self::Item<'_>> {
-        // Stop to iterate entries if encounters an error.
+    /// Returns the next CPIO entry.
+    ///
+    /// Returns `None` at the trailer or after a decoding error.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "`Iterator` cannot be implemented because `CpioEntry` borrows `&mut self`"
+    )]
+    pub fn next(&mut self) -> Option<Result<CpioEntry<'_, R>>> {
         if self.is_error {
             return None;
         }

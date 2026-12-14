@@ -2,7 +2,6 @@
 
 use core::marker::PhantomData;
 
-use lending_iterator::LendingIterator;
 use ostd_pod::{IntoBytes, Pod};
 use serde::{
     Deserialize, Serialize,

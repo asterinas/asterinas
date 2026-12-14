@@ -2,7 +2,6 @@
 
 use core::ops::Range;
 
-use lending_iterator::prelude::*;
 use ostd_pod::{IntoBytes, Pod};
 
 use super::{Iv, Key, Mac};
@@ -276,13 +275,9 @@ impl<L: BlockLog> Recovery<L> {
             block_macs: self.block_macs,
         }
     }
-}
 
-#[gat]
-impl<L: BlockLog> LendingIterator for Recovery<L> {
-    type Item<'a> = &'a [u8];
-
-    fn next(&mut self) -> Option<Self::Item<'_>> {
+    /// Returns the next valid block's payload.
+    pub(crate) fn next(&mut self) -> Option<&[u8]> {
         let next_block_id = self.block_range.end;
         self.block_log
             .read(next_block_id, self.read_buf.as_mut())
@@ -329,8 +324,6 @@ impl<L: BlockLog> LendingIterator for Recovery<L> {
 
 #[cfg(test)]
 mod tests {
-    use lending_iterator::LendingIterator;
-
     use super::CryptoChain;
     use crate::layers::bio::{BlockLog, BlockRing, BlockSet, MemDisk};
 
