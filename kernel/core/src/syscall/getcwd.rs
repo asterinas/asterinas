@@ -3,13 +3,16 @@
 use ostd::mm::VmIo;
 
 use super::SyscallReturn;
-use crate::{fs::vfs::path::AbsPathResult, prelude::*};
+use crate::{
+    fs::{utils::PATH_MAX, vfs::path::AbsPathResult},
+    prelude::*,
+};
 
 pub(super) fn sys_getcwd(buf: Vaddr, len: usize, ctx: &Context) -> Result<SyscallReturn> {
     let abs_path = {
         let fs_ref = ctx.thread_local.borrow_fs();
         let path_resolver = fs_ref.resolver().read();
-        path_resolver.make_abs_path(path_resolver.cwd())
+        path_resolver.make_abs_path(path_resolver.cwd())?
     };
 
     debug!("getcwd: {:?}", abs_path);
@@ -24,6 +27,12 @@ pub(super) fn sys_getcwd(buf: Vaddr, len: usize, ctx: &Context) -> Result<Syscal
         AbsPathResult::Reachable(s) => s,
         AbsPathResult::Unreachable(s) => alloc::format!("(unreachable){}", s),
     };
+
+    // Check the final path length again because adding the "(unreachable)"
+    // prefix may push it over the limit.
+    if abs_path.len() >= PATH_MAX {
+        return Err(errno!(ENAMETOOLONG, "the CWD path is too long"));
+    }
 
     let cwd = CString::new(abs_path)?;
     let bytes = cwd.as_bytes_with_nul();

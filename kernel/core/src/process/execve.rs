@@ -54,7 +54,7 @@ pub(crate) fn do_execve(
 
     debug!(
         "file path: {:?}, argv = {:?}, envp = {:?}",
-        path_resolver.make_abs_path(executable.path()).into_string(),
+        path_resolver.make_abs_path(executable.path()),
         argv,
         envp
     );

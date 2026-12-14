@@ -345,7 +345,9 @@ impl VmMapping {
 
             if let Some(file) = &self.file {
                 return Some(Cow::Owned(
-                    path_resolver.make_abs_path(file.path()).into_string(),
+                    path_resolver
+                        .make_abs_path_unlimited(file.path())
+                        .into_string(),
                 ));
             }
 
