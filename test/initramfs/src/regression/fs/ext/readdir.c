@@ -13,11 +13,10 @@
 
 #define BASE_DIR EXT_TEST_ROOT "/readdir_test"
 
-FN_SETUP(setup_base_dir)
+FN_BEFORE_ALL(setup_base_dir)
 {
-	CHECK(mkdir(BASE_DIR, 0755));
+	ASSERT_SUCC(mkdir(BASE_DIR, 0755));
 }
-END_SETUP()
 
 FN_TEST(readdir_seekdir_resume)
 {
@@ -25,49 +24,48 @@ FN_TEST(readdir_seekdir_resume)
 	char path[256];
 	const int num_files = 6;
 
-	TEST_SUCC(mkdir(dir, 0755));
+	ASSERT_SUCC(mkdir(dir, 0755));
 	for (int i = 0; i < num_files; i++) {
 		snprintf(path, sizeof(path), "%s/file_%03d", dir, i);
-		int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
-		TEST_SUCC(close(fd));
+		int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
+		ASSERT_SUCC(close(fd));
 	}
 
-	DIR *dp = TEST_SUCC(opendir(dir));
+	DIR *dp = ASSERT_SUCC(opendir(dir));
 
 	struct dirent *ent;
 	int skip = 3;
 	for (int i = 0; i < skip; i++)
-		ent = TEST_RES(readdir(dp), _ret != NULL);
+		ent = ASSERT_RES(readdir(dp), _ret != NULL);
 
-	long saved_pos = TEST_RES(telldir(dp), _ret >= 0);
+	long saved_pos = ASSERT_RES(telldir(dp), _ret >= 0);
 
 	char first_remaining[256] = { 0 };
-	ent = TEST_RES(readdir(dp), _ret != NULL);
+	ent = ASSERT_RES(readdir(dp), _ret != NULL);
 	snprintf(first_remaining, sizeof(first_remaining), "%s", ent->d_name);
-	TEST_SUCC(closedir(dp));
+	ASSERT_SUCC(closedir(dp));
 
-	dp = TEST_SUCC(opendir(dir));
+	dp = ASSERT_SUCC(opendir(dir));
 
 	seekdir(dp, saved_pos);
-	TEST_RES(readdir(dp),
-		 _ret != NULL && strcmp(_ret->d_name, first_remaining) == 0);
-	TEST_SUCC(closedir(dp));
+	ASSERT_RES(readdir(dp),
+		   _ret != NULL && strcmp(_ret->d_name, first_remaining) == 0);
+	ASSERT_SUCC(closedir(dp));
 
 	for (int i = num_files - 1; i >= 0; i--) {
 		snprintf(path, sizeof(path), "%s/file_%03d", dir, i);
-		TEST_SUCC(unlink(path));
+		ASSERT_SUCC(unlink(path));
 	}
-	TEST_SUCC(rmdir(dir));
+	ASSERT_SUCC(rmdir(dir));
 }
-END_TEST()
 
 FN_TEST(mkdir_contains_dot_dotdot)
 {
 	const char *dir = BASE_DIR "/dot_dotdot";
 
-	TEST_SUCC(mkdir(dir, 0755));
+	ASSERT_SUCC(mkdir(dir, 0755));
 
-	DIR *dp = TEST_SUCC(opendir(dir));
+	DIR *dp = ASSERT_SUCC(opendir(dir));
 
 	struct dirent *ent;
 	int count = 0;
@@ -79,15 +77,14 @@ FN_TEST(mkdir_contains_dot_dotdot)
 			found_dotdot = 1;
 		count++;
 	}
-	TEST_SUCC(closedir(dp));
+	ASSERT_SUCC(closedir(dp));
 
-	TEST_RES(count, _ret == 2);
-	TEST_RES(found_dot, _ret == 1);
-	TEST_RES(found_dotdot, _ret == 1);
+	ASSERT_RES(count, _ret == 2);
+	ASSERT_RES(found_dot, _ret == 1);
+	ASSERT_RES(found_dotdot, _ret == 1);
 
-	TEST_SUCC(rmdir(dir));
+	ASSERT_SUCC(rmdir(dir));
 }
-END_TEST()
 
 FN_TEST(dir_growth_many_files)
 {
@@ -95,30 +92,29 @@ FN_TEST(dir_growth_many_files)
 	const int num_files = 200;
 	char path[256];
 
-	TEST_SUCC(mkdir(dir, 0755));
+	ASSERT_SUCC(mkdir(dir, 0755));
 
 	for (int i = 0; i < num_files; i++) {
 		snprintf(path, sizeof(path), "%s/file_%03d", dir, i);
-		int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
-		TEST_SUCC(close(fd));
+		int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
+		ASSERT_SUCC(close(fd));
 	}
 
-	DIR *dp = TEST_SUCC(opendir(dir));
+	DIR *dp = ASSERT_SUCC(opendir(dir));
 
 	int count = 0;
 	while (readdir(dp) != NULL)
 		count++;
-	TEST_SUCC(closedir(dp));
+	ASSERT_SUCC(closedir(dp));
 
-	TEST_RES(count, _ret == num_files + 2);
+	ASSERT_RES(count, _ret == num_files + 2);
 
 	for (int i = num_files - 1; i >= 0; i--) {
 		snprintf(path, sizeof(path), "%s/file_%03d", dir, i);
-		TEST_SUCC(unlink(path));
+		ASSERT_SUCC(unlink(path));
 	}
-	TEST_SUCC(rmdir(dir));
+	ASSERT_SUCC(rmdir(dir));
 }
-END_TEST()
 
 FN_TEST(dot_dotdot_semantics)
 {
@@ -127,27 +123,25 @@ FN_TEST(dot_dotdot_semantics)
 	struct stat st_parent, st_child, st_dot, st_dotdot;
 	char dot_path[256], dotdot_path[256];
 
-	TEST_SUCC(mkdir(parent, 0755));
-	TEST_SUCC(mkdir(child, 0755));
+	ASSERT_SUCC(mkdir(parent, 0755));
+	ASSERT_SUCC(mkdir(child, 0755));
 
-	TEST_SUCC(stat(parent, &st_parent));
-	TEST_SUCC(stat(child, &st_child));
+	ASSERT_SUCC(stat(parent, &st_parent));
+	ASSERT_SUCC(stat(child, &st_child));
 
 	snprintf(dot_path, sizeof(dot_path), "%s/.", child);
 	snprintf(dotdot_path, sizeof(dotdot_path), "%s/..", child);
 
-	TEST_RES(stat(dot_path, &st_dot),
-		 (ino_t)st_dot.st_ino == (ino_t)st_child.st_ino);
-	TEST_RES(stat(dotdot_path, &st_dotdot),
-		 (ino_t)st_dotdot.st_ino == (ino_t)st_parent.st_ino);
+	ASSERT_RES(stat(dot_path, &st_dot),
+		   (ino_t)st_dot.st_ino == (ino_t)st_child.st_ino);
+	ASSERT_RES(stat(dotdot_path, &st_dotdot),
+		   (ino_t)st_dotdot.st_ino == (ino_t)st_parent.st_ino);
 
-	TEST_SUCC(rmdir(child));
-	TEST_SUCC(rmdir(parent));
+	ASSERT_SUCC(rmdir(child));
+	ASSERT_SUCC(rmdir(parent));
 }
-END_TEST()
 
-FN_SETUP(cleanup_base_dir)
+FN_AFTER_ALL(cleanup_base_dir)
 {
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-END_SETUP()

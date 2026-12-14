@@ -10,11 +10,10 @@ static void on_sigalrm(int sig)
 	// Do nothing.
 }
 
-FN_SETUP(set_sigalrm)
+FN_BEFORE_ALL(set_sigalrm)
 {
-	CHECK(signal(SIGALRM, &on_sigalrm));
+	ASSERT_SUCC(signal(SIGALRM, &on_sigalrm));
 }
-END_SETUP()
 
 FN_TEST(poll_nval)
 {
@@ -22,10 +21,10 @@ FN_TEST(poll_nval)
 	int rfd, wfd;
 	struct pollfd fds[3];
 
-	TEST_SUCC(pipe(fildes));
+	ASSERT_SUCC(pipe(fildes));
 	rfd = fildes[0];
 	wfd = fildes[1];
-	TEST_SUCC(write(wfd, "", 1));
+	ASSERT_SUCC(write(wfd, "", 1));
 
 	fds[0].fd = rfd;
 	fds[1].fd = 1000;
@@ -35,14 +34,13 @@ FN_TEST(poll_nval)
 	fds[1].events = POLLIN | POLLOUT;
 	fds[2].events = POLLIN | POLLOUT;
 
-	TEST_RES(poll(fds, 3, 0), _ret == 3 && fds[0].revents == POLLIN &&
-					  fds[1].revents == POLLNVAL &&
-					  fds[2].revents == POLLOUT);
+	ASSERT_RES(poll(fds, 3, 0), _ret == 3 && fds[0].revents == POLLIN &&
+					    fds[1].revents == POLLNVAL &&
+					    fds[2].revents == POLLOUT);
 
-	TEST_SUCC(close(rfd));
-	TEST_SUCC(close(wfd));
+	ASSERT_SUCC(close(rfd));
+	ASSERT_SUCC(close(wfd));
 }
-END_TEST()
 
 FN_TEST(select_bafd)
 {
@@ -57,10 +55,9 @@ FN_TEST(select_bafd)
 	// <https://man7.org/linux/man-pages/man2/select.2.html>.
 	// But Asterinas will always report `EBADF` in this case.
 #ifdef __asterinas__
-	TEST_ERRNO(select(200, &rfds, NULL, NULL, NULL), EBADF);
+	ASSERT_ERRNO(select(200, &rfds, NULL, NULL, NULL), EBADF);
 #endif
 }
-END_TEST()
 
 FN_TEST(poll_eintr)
 {
@@ -68,7 +65,7 @@ FN_TEST(poll_eintr)
 	int rfd, wfd;
 	struct pollfd fds[2];
 
-	TEST_SUCC(pipe(fildes));
+	ASSERT_SUCC(pipe(fildes));
 	rfd = fildes[0];
 	wfd = fildes[1];
 
@@ -82,20 +79,19 @@ FN_TEST(poll_eintr)
 	fds[1].revents = POLLIN;
 
 	// Do a `poll` syscall that will be interrupted by SIGALRM.
-	TEST_SUCC(alarm(1));
-	TEST_ERRNO(poll(fds, 2, 2000), EINTR);
+	ASSERT_SUCC(alarm(1));
+	ASSERT_ERRNO(poll(fds, 2, 2000), EINTR);
 
 	// Even if `poll` fails with `EINTR`, `revents` must be cleared.
-	TEST_RES(fds[0].revents, _ret == 0);
-	TEST_RES(fds[1].revents, _ret == 0);
+	ASSERT_RES(fds[0].revents, _ret == 0);
+	ASSERT_RES(fds[1].revents, _ret == 0);
 	// However, the FD should not be altered for either valid or invalid entries.
-	TEST_RES(fds[0].fd, _ret == rfd);
-	TEST_RES(fds[1].fd, _ret == -rfd);
+	ASSERT_RES(fds[0].fd, _ret == rfd);
+	ASSERT_RES(fds[1].fd, _ret == -rfd);
 
-	TEST_SUCC(close(rfd));
-	TEST_SUCC(close(wfd));
+	ASSERT_SUCC(close(rfd));
+	ASSERT_SUCC(close(wfd));
 }
-END_TEST()
 
 FN_TEST(select_eintr)
 {
@@ -103,7 +99,7 @@ FN_TEST(select_eintr)
 	int rfd, wfd;
 	fd_set rfds;
 
-	TEST_SUCC(pipe(fildes));
+	ASSERT_SUCC(pipe(fildes));
 	rfd = fildes[0];
 	wfd = fildes[1];
 
@@ -111,13 +107,12 @@ FN_TEST(select_eintr)
 	FD_SET(rfd, &rfds);
 
 	// Do a `select` syscall that will be interrupted by SIGALRM.
-	TEST_SUCC(alarm(1));
-	TEST_ERRNO(select(rfd + 1, &rfds, NULL, NULL, NULL), EINTR);
+	ASSERT_SUCC(alarm(1));
+	ASSERT_ERRNO(select(rfd + 1, &rfds, NULL, NULL, NULL), EINTR);
 
 	// If `select` fails with `EINTR`, `rfds` will not be cleared.
-	TEST_RES(FD_ISSET(rfd, &rfds), _ret);
+	ASSERT_RES(FD_ISSET(rfd, &rfds), _ret);
 
-	TEST_SUCC(close(rfd));
-	TEST_SUCC(close(wfd));
+	ASSERT_SUCC(close(rfd));
+	ASSERT_SUCC(close(wfd));
 }
-END_TEST()

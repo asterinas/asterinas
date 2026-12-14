@@ -12,14 +12,13 @@
 
 static sigset_t sigio_set;
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
-	CHECK_WITH(getuid(), _ret == 0);
-	CHECK_WITH(geteuid(), _ret == 0);
-	CHECK(sigemptyset(&sigio_set));
-	CHECK(sigaddset(&sigio_set, SIGIO));
+	ASSERT_RES(getuid(), _ret == 0);
+	ASSERT_RES(geteuid(), _ret == 0);
+	ASSERT_SUCC(sigemptyset(&sigio_set));
+	ASSERT_SUCC(sigaddset(&sigio_set, SIGIO));
 }
-END_SETUP()
 
 FN_TEST(sigio_permissions)
 {
@@ -47,70 +46,69 @@ FN_TEST(sigio_permissions)
 		printf("SIGIO permission case: %s\n", cases[i].name);
 		int io[2], proceed[2], ready[2];
 		char byte;
-		TEST_SUCC(pipe(io));
-		TEST_SUCC(pipe(proceed));
-		TEST_SUCC(pipe(ready));
+		ASSERT_SUCC(pipe(io));
+		ASSERT_SUCC(pipe(proceed));
+		ASSERT_SUCC(pipe(ready));
 
 		// Each case has its own recipient, so queued signals cannot leak between cases.
-		pid_t pid = TEST_SUCC(fork());
+		pid_t pid = ASSERT_SUCC(fork());
 		if (pid == 0) {
-			CHECK(close(io[1]));
-			CHECK(close(proceed[1]));
-			CHECK(close(ready[0]));
-			CHECK(sigprocmask(SIG_BLOCK, &sigio_set, NULL));
-			CHECK_WITH(read(proceed[0], &byte, 1),
+			ASSERT_SUCC(close(io[1]));
+			ASSERT_SUCC(close(proceed[1]));
+			ASSERT_SUCC(close(ready[0]));
+			ASSERT_SUCC(sigprocmask(SIG_BLOCK, &sigio_set, NULL));
+			ASSERT_RES(read(proceed[0], &byte, 1),
 				   _ret == 1 && byte == 'p');
 
 			// Change the target's credentials only after its owner has been set.
-			CHECK(setresuid(cases[i].target_ruid,
-					cases[i].target_euid,
-					cases[i].target_suid));
-			CHECK_WITH(write(ready[1], "r", 1), _ret == 1);
-			CHECK_WITH(read(io[0], &byte, 1),
+			ASSERT_SUCC(setresuid(cases[i].target_ruid,
+					      cases[i].target_euid,
+					      cases[i].target_suid));
+			ASSERT_RES(write(ready[1], "r", 1), _ret == 1);
+			ASSERT_RES(read(io[0], &byte, 1),
 				   _ret == 1 && byte == 'i');
 
 			struct timespec timeout = { .tv_sec = 1 };
-			CHECK_WITH(sigtimedwait(&sigio_set, NULL, &timeout),
+			ASSERT_RES(sigtimedwait(&sigio_set, NULL, &timeout),
 				   _ret == cases[i].expected_signal &&
 					   (_ret == SIGIO || errno == EAGAIN));
 
-			CHECK(close(io[0]));
-			CHECK(close(proceed[0]));
-			CHECK(close(ready[1]));
+			ASSERT_SUCC(close(io[0]));
+			ASSERT_SUCC(close(proceed[0]));
+			ASSERT_SUCC(close(ready[1]));
 			_exit(EXIT_SUCCESS);
 		}
 
-		TEST_SUCC(close(proceed[0]));
-		TEST_SUCC(close(ready[1]));
+		ASSERT_SUCC(close(proceed[0]));
+		ASSERT_SUCC(close(ready[1]));
 
 		// Replacing the same owner must refresh the saved credentials.
-		TEST_SUCC(fcntl(io[0], F_SETOWN, pid));
-		TEST_SUCC(setresuid(cases[i].sender_ruid, cases[i].sender_euid,
-				    0));
-		TEST_SUCC(fcntl(io[0], F_SETOWN, pid));
-		TEST_RES(syscall(SYS_fcntl, io[0], F_GETOWN, 0), _ret == pid);
+		ASSERT_SUCC(fcntl(io[0], F_SETOWN, pid));
+		ASSERT_SUCC(setresuid(cases[i].sender_ruid,
+				      cases[i].sender_euid, 0));
+		ASSERT_SUCC(fcntl(io[0], F_SETOWN, pid));
+		ASSERT_RES(syscall(SYS_fcntl, io[0], F_GETOWN, 0), _ret == pid);
 
 		// Restoring root must not grant permission to a previously unprivileged owner.
-		TEST_SUCC(setresuid(0, 0, 0));
-		TEST_RES(write(proceed[1], "p", 1), _ret == 1);
-		TEST_RES(read(ready[0], &byte, 1), _ret == 1 && byte == 'r');
+		ASSERT_SUCC(setresuid(0, 0, 0));
+		ASSERT_RES(write(proceed[1], "p", 1), _ret == 1);
+		ASSERT_RES(read(ready[0], &byte, 1), _ret == 1 && byte == 'r');
 
-		int flags = TEST_SUCC(fcntl(io[0], F_GETFL));
-		TEST_SUCC(fcntl(io[0], F_SETFL, flags | O_ASYNC));
+		int flags = ASSERT_SUCC(fcntl(io[0], F_GETFL));
+		ASSERT_SUCC(fcntl(io[0], F_SETFL, flags | O_ASYNC));
 		// Re-registering the observer must also preserve the original credentials.
-		TEST_SUCC(fcntl(io[0], F_SETFL, flags));
-		TEST_SUCC(fcntl(io[0], F_SETFL, flags | O_ASYNC));
-		TEST_RES(write(io[1], "i", 1), _ret == 1);
+		ASSERT_SUCC(fcntl(io[0], F_SETFL, flags));
+		ASSERT_SUCC(fcntl(io[0], F_SETFL, flags | O_ASYNC));
+		ASSERT_RES(write(io[1], "i", 1), _ret == 1);
 
 		int status;
-		TEST_RES(waitpid(pid, &status, 0),
-			 _ret == pid && WIFEXITED(status) &&
-				 WEXITSTATUS(status) == EXIT_SUCCESS);
+		ASSERT_RES(waitpid(pid, &status, 0),
+			   _ret == pid && WIFEXITED(status) &&
+				   WEXITSTATUS(status) == EXIT_SUCCESS);
 
-		TEST_SUCC(close(io[0]));
-		TEST_SUCC(close(io[1]));
-		TEST_SUCC(close(proceed[1]));
-		TEST_SUCC(close(ready[0]));
+		ASSERT_SUCC(close(io[0]));
+		ASSERT_SUCC(close(io[1]));
+		ASSERT_SUCC(close(proceed[1]));
+		ASSERT_SUCC(close(ready[0]));
 	}
 }
-END_TEST()

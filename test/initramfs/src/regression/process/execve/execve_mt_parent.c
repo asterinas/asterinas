@@ -24,7 +24,7 @@ struct info {
 int exec_child()
 {
 	char self_path[PATH_MAX];
-	ssize_t len = CHECK(
+	ssize_t len = ASSERT_SUCC(
 		readlink("/proc/self/exe", self_path, sizeof(self_path) - 1));
 	self_path[len] = '\0';
 
@@ -46,20 +46,20 @@ int exec_child()
 	int id, flag;
 
 	id = flag = -1;
-	CHECK_WITH(stat = fopen("/proc/self/stat", "r"), stat != NULL);
-	CHECK_WITH(fscanf(stat, "%d (execve_mt_paren) %n", &id, &flag),
+	ASSERT_RES(stat = fopen("/proc/self/stat", "r"), stat != NULL);
+	ASSERT_RES(fscanf(stat, "%d (execve_mt_paren) %n", &id, &flag),
 		   _ret == 1);
-	CHECK(fclose(stat));
-	CHECK_WITH(getpid(), _ret == id && flag != -1);
+	ASSERT_SUCC(fclose(stat));
+	ASSERT_RES(getpid(), _ret == id && flag != -1);
 
 	id = flag = -1;
-	CHECK_WITH(stat = fopen("/proc/thread-self/stat", "r"), stat != NULL);
-	CHECK_WITH(fscanf(stat, "%d (execve_mt_paren) %n", &id, &flag),
+	ASSERT_RES(stat = fopen("/proc/thread-self/stat", "r"), stat != NULL);
+	ASSERT_RES(fscanf(stat, "%d (execve_mt_paren) %n", &id, &flag),
 		   _ret == 1);
-	CHECK(fclose(stat));
-	CHECK_WITH(syscall(SYS_gettid), _ret == id && flag != -1);
+	ASSERT_SUCC(fclose(stat));
+	ASSERT_RES(syscall(SYS_gettid), _ret == id && flag != -1);
 
-	CHECK(execl(exec_path, child_name, NULL));
+	ASSERT_SUCC(execl(exec_path, child_name, NULL));
 
 	exit(EXIT_FAILURE);
 }
@@ -89,50 +89,49 @@ int write_stat(int exit_code, int pipefd)
 	fprintf(file, "%d\n", exit_code);
 	fprintf(file, "%d\n", pipefd);
 
-	CHECK(fclose(file));
+	ASSERT_SUCC(fclose(file));
 	return 0;
 }
 
 FN_TEST(exec_in_main_thread)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
-		CHECK(write_stat(100, 0));
+		ASSERT_SUCC(write_stat(100, 0));
 
 		struct info info = { .should_sleep = true };
 
 		pthread_t tid1;
-		CHECK_WITH(pthread_create(&tid1, NULL, &thread_slave, &info),
+		ASSERT_RES(pthread_create(&tid1, NULL, &thread_slave, &info),
 			   _ret == 0);
 		pthread_t tid2;
-		CHECK_WITH(pthread_create(&tid2, NULL, &thread_slave, &info),
+		ASSERT_RES(pthread_create(&tid2, NULL, &thread_slave, &info),
 			   _ret == 0);
 
 		exec_child();
 	}
 
 	int status = 0;
-	TEST_RES(wait4(pid, &status, 0, NULL),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == 100);
+	ASSERT_RES(wait4(pid, &status, 0, NULL),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 100);
 }
-END_TEST()
 
 FN_TEST(exec_in_slave_thread)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
-		CHECK(write_stat(101, 0));
+		ASSERT_SUCC(write_stat(101, 0));
 
 		pthread_t tid1;
 		struct info info1 = { .should_sleep = true };
-		CHECK_WITH(pthread_create(&tid1, NULL, &thread_slave, &info1),
+		ASSERT_RES(pthread_create(&tid1, NULL, &thread_slave, &info1),
 			   _ret == 0);
 		pthread_t tid2;
 		struct info info2 = { .should_sleep = false };
-		CHECK_WITH(pthread_create(&tid2, NULL, &thread_slave, &info2),
+		ASSERT_RES(pthread_create(&tid2, NULL, &thread_slave, &info2),
 			   _ret == 0);
 
 		pthread_join(tid1, NULL);
@@ -141,11 +140,10 @@ FN_TEST(exec_in_slave_thread)
 	}
 
 	int status = 0;
-	TEST_RES(wait4(pid, &status, 0, NULL),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == 101);
+	ASSERT_RES(wait4(pid, &status, 0, NULL),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 101);
 }
-END_TEST()
 
 pid_t sys_clone3(struct clone_args *args)
 {
@@ -155,43 +153,44 @@ pid_t sys_clone3(struct clone_args *args)
 FN_TEST(clone_files)
 {
 	int pipefds[2];
-	TEST_SUCC(syscall(SYS_pipe2, pipefds, O_CLOEXEC));
+	ASSERT_SUCC(syscall(SYS_pipe2, pipefds, O_CLOEXEC));
 
 	// Duplicate the pipe fds to high-value FDs to prevent unrelated
 	// open operations during multi-threaded exec from reusing them.
 	int dupped_pipe_fd = 100;
 	int dupped_pipe_write_fd = 101;
-	TEST_SUCC(syscall(SYS_dup3, pipefds[0], dupped_pipe_fd, O_CLOEXEC));
-	TEST_SUCC(syscall(SYS_dup3, pipefds[1], dupped_pipe_write_fd, 0));
-	TEST_SUCC(close(pipefds[0]));
-	TEST_SUCC(close(pipefds[1]));
+	ASSERT_SUCC(syscall(SYS_dup3, pipefds[0], dupped_pipe_fd, O_CLOEXEC));
+	ASSERT_SUCC(syscall(SYS_dup3, pipefds[1], dupped_pipe_write_fd, 0));
+	ASSERT_SUCC(close(pipefds[0]));
+	ASSERT_SUCC(close(pipefds[1]));
 
 	struct clone_args args = { .flags = CLONE_FILES,
 				   .exit_signal = SIGCHLD };
-	pid_t pid = TEST_SUCC(sys_clone3(&args));
+	pid_t pid = ASSERT_SUCC(sys_clone3(&args));
 
 	if (pid == 0) {
-		CHECK(close(dupped_pipe_write_fd));
+		ASSERT_SUCC(close(dupped_pipe_write_fd));
 		exit(EXIT_SUCCESS);
 	}
 
 	int status;
-	TEST_RES(wait4(pid, &status, 0, NULL),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(wait4(pid, &status, 0, NULL),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 0);
 
-	pid = TEST_SUCC(sys_clone3(&args));
+	pid = ASSERT_SUCC(sys_clone3(&args));
 
 	if (pid == 0) {
-		CHECK(access("/proc/self/fd/100", F_OK));
-		CHECK(access("/proc/thread-self/fd/100", F_OK));
-		CHECK(write_stat(102, dupped_pipe_fd));
+		ASSERT_SUCC(access("/proc/self/fd/100", F_OK));
+		ASSERT_SUCC(access("/proc/thread-self/fd/100", F_OK));
+		ASSERT_SUCC(write_stat(102, dupped_pipe_fd));
 
 		struct info info = { .should_sleep = false };
 		pthread_t tid1;
-		CHECK_WITH(pthread_create(&tid1, NULL, &thread_slave, &info),
+		ASSERT_RES(pthread_create(&tid1, NULL, &thread_slave, &info),
 			   _ret == 0);
 		pthread_t tid2;
-		CHECK_WITH(pthread_create(&tid2, NULL, &thread_slave, &info),
+		ASSERT_RES(pthread_create(&tid2, NULL, &thread_slave, &info),
 			   _ret == 0);
 
 		pthread_join(tid1, NULL);
@@ -199,10 +198,9 @@ FN_TEST(clone_files)
 		exit(EXIT_FAILURE);
 	}
 
-	TEST_RES(wait4(pid, &status, 0, NULL),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == 102);
-	TEST_SUCC(close(dupped_pipe_fd));
-	TEST_ERRNO(close(dupped_pipe_write_fd), EBADF);
+	ASSERT_RES(wait4(pid, &status, 0, NULL),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 102);
+	ASSERT_SUCC(close(dupped_pipe_fd));
+	ASSERT_ERRNO(close(dupped_pipe_write_fd), EBADF);
 }
-END_TEST()

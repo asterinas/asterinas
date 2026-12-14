@@ -95,13 +95,12 @@ static int same_visible_dirent(const struct proc_dirent *lhs,
 	return strcmp(lhs->name, rhs->name) == 0 && lhs->type == rhs->type;
 }
 
-FN_SETUP(open_extra_proc_fds)
+FN_BEFORE_ALL(open_extra_proc_fds)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(extra_fds); i++) {
-		extra_fds[i] = CHECK(dup(STDIN_FILENO));
+		extra_fds[i] = ASSERT_SUCC(dup(STDIN_FILENO));
 	}
 }
-END_SETUP()
 
 FN_TEST(proc_self_dirent_types_match_stat)
 {
@@ -113,12 +112,12 @@ FN_TEST(proc_self_dirent_types_match_stat)
 	struct proc_dirent entries[MAX_DIRENTS];
 	char buf[NORMAL_DIRENT_BUF_SIZE];
 	size_t count = 0;
-	int fd = TEST_SUCC(open("/proc/self", O_RDONLY | O_DIRECTORY));
+	int fd = ASSERT_SUCC(open("/proc/self", O_RDONLY | O_DIRECTORY));
 
 	for (;;) {
-		ssize_t bytes =
-			TEST_RES(syscall(SYS_getdents64, fd, buf, sizeof(buf)),
-				 _ret >= 0);
+		ssize_t bytes = ASSERT_RES(syscall(SYS_getdents64, fd, buf,
+						   sizeof(buf)),
+					   _ret >= 0);
 		if (bytes <= 0) {
 			break;
 		}
@@ -133,15 +132,14 @@ FN_TEST(proc_self_dirent_types_match_stat)
 			continue;
 		}
 
-		TEST_RES(fstatat(fd, entries[i].name, &stat_buf,
-				 AT_SYMLINK_NOFOLLOW),
-			 entries[i].type ==
-				 dirent_type_from_mode(stat_buf.st_mode));
+		ASSERT_RES(fstatat(fd, entries[i].name, &stat_buf,
+				   AT_SYMLINK_NOFOLLOW),
+			   entries[i].type ==
+				   dirent_type_from_mode(stat_buf.st_mode));
 	}
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
 FN_TEST(proc_self_task_dirent_types_match_stat)
 {
@@ -153,12 +151,12 @@ FN_TEST(proc_self_task_dirent_types_match_stat)
 	struct proc_dirent entries[MAX_DIRENTS];
 	char buf[NORMAL_DIRENT_BUF_SIZE];
 	size_t count = 0;
-	int fd = TEST_SUCC(open("/proc/self/task", O_RDONLY | O_DIRECTORY));
+	int fd = ASSERT_SUCC(open("/proc/self/task", O_RDONLY | O_DIRECTORY));
 
 	for (;;) {
-		ssize_t bytes =
-			TEST_RES(syscall(SYS_getdents64, fd, buf, sizeof(buf)),
-				 _ret >= 0);
+		ssize_t bytes = ASSERT_RES(syscall(SYS_getdents64, fd, buf,
+						   sizeof(buf)),
+					   _ret >= 0);
 		if (bytes <= 0) {
 			break;
 		}
@@ -173,15 +171,14 @@ FN_TEST(proc_self_task_dirent_types_match_stat)
 			continue;
 		}
 
-		TEST_RES(fstatat(fd, entries[i].name, &stat_buf,
-				 AT_SYMLINK_NOFOLLOW),
-			 entries[i].type ==
-				 dirent_type_from_mode(stat_buf.st_mode));
+		ASSERT_RES(fstatat(fd, entries[i].name, &stat_buf,
+				   AT_SYMLINK_NOFOLLOW),
+			   entries[i].type ==
+				   dirent_type_from_mode(stat_buf.st_mode));
 	}
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
 FN_TEST(proc_self_fd_dirent_types_match_stat)
 {
@@ -192,12 +189,12 @@ FN_TEST(proc_self_fd_dirent_types_match_stat)
 	struct proc_dirent entries[MAX_DIRENTS];
 	char buf[NORMAL_DIRENT_BUF_SIZE];
 	size_t count = 0;
-	int fd = TEST_SUCC(open("/proc/self/fd", O_RDONLY | O_DIRECTORY));
+	int fd = ASSERT_SUCC(open("/proc/self/fd", O_RDONLY | O_DIRECTORY));
 
 	for (;;) {
-		ssize_t bytes =
-			TEST_RES(syscall(SYS_getdents64, fd, buf, sizeof(buf)),
-				 _ret >= 0);
+		ssize_t bytes = ASSERT_RES(syscall(SYS_getdents64, fd, buf,
+						   sizeof(buf)),
+					   _ret >= 0);
 		if (bytes <= 0) {
 			break;
 		}
@@ -212,15 +209,14 @@ FN_TEST(proc_self_fd_dirent_types_match_stat)
 			continue;
 		}
 
-		TEST_RES(fstatat(fd, entries[i].name, &stat_buf,
-				 AT_SYMLINK_NOFOLLOW),
-			 entries[i].type ==
-				 dirent_type_from_mode(stat_buf.st_mode));
+		ASSERT_RES(fstatat(fd, entries[i].name, &stat_buf,
+				   AT_SYMLINK_NOFOLLOW),
+			   entries[i].type ==
+				   dirent_type_from_mode(stat_buf.st_mode));
 	}
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
 FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 {
@@ -236,23 +232,24 @@ FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 	size_t full_count = 0;
 	size_t prefix_count = 0;
 	size_t resumed_count = 0;
-	int fd = TEST_SUCC(open("/proc/self/fd", O_RDONLY | O_DIRECTORY));
+	int fd = ASSERT_SUCC(open("/proc/self/fd", O_RDONLY | O_DIRECTORY));
 
-	ssize_t prefix_bytes = TEST_RES(syscall(SYS_getdents64, fd, small_buf,
-						sizeof(small_buf)),
-					_ret > 0);
+	ssize_t prefix_bytes = ASSERT_RES(syscall(SYS_getdents64, fd, small_buf,
+						  sizeof(small_buf)),
+					  _ret > 0);
 
 	prefix_count =
 		append_dirents(prefix, prefix_count, small_buf, prefix_bytes);
-	TEST_RES(prefix_count, _ret > 0);
+	ASSERT_RES(prefix_count, _ret > 0);
 
 	int64_t next_off = prefix[prefix_count - 1].next_off;
-	TEST_RES(lseek(fd, 0, SEEK_SET), _ret == 0);
+	ASSERT_RES(lseek(fd, 0, SEEK_SET), _ret == 0);
 
 	for (;;) {
-		ssize_t bytes = TEST_RES(syscall(SYS_getdents64, fd, normal_buf,
-						 sizeof(normal_buf)),
-					 _ret >= 0);
+		ssize_t bytes =
+			ASSERT_RES(syscall(SYS_getdents64, fd, normal_buf,
+					   sizeof(normal_buf)),
+				   _ret >= 0);
 		if (bytes <= 0) {
 			break;
 		}
@@ -261,12 +258,13 @@ FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 					    bytes);
 	}
 
-	TEST_RES(lseek(fd, next_off, SEEK_SET), _ret == next_off);
+	ASSERT_RES(lseek(fd, next_off, SEEK_SET), _ret == next_off);
 
 	for (;;) {
-		ssize_t bytes = TEST_RES(syscall(SYS_getdents64, fd, normal_buf,
-						 sizeof(normal_buf)),
-					 _ret >= 0);
+		ssize_t bytes =
+			ASSERT_RES(syscall(SYS_getdents64, fd, normal_buf,
+					   sizeof(normal_buf)),
+				   _ret >= 0);
 		if (bytes <= 0) {
 			break;
 		}
@@ -276,7 +274,7 @@ FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 	}
 
 	size_t split_count = prefix_count + resumed_count;
-	TEST_RES(split_count, _ret == full_count);
+	ASSERT_RES(split_count, _ret == full_count);
 
 	size_t compare_count = split_count < full_count ? split_count :
 							  full_count;
@@ -285,12 +283,11 @@ FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 			i < prefix_count ? &prefix[i] :
 					   &resumed[i - prefix_count];
 
-		TEST_RES(same_visible_dirent(actual, &full_scan[i]), _ret);
+		ASSERT_RES(same_visible_dirent(actual, &full_scan[i]), _ret);
 	}
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
 FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 {
@@ -313,20 +310,20 @@ FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 			_exit(0);
 		}
 
-		TEST_RES(pid, _ret > 0);
+		ASSERT_RES(pid, _ret > 0);
 		children[i] = pid;
 	}
 
-	int fd = TEST_SUCC(open("/proc", O_RDONLY | O_DIRECTORY));
+	int fd = ASSERT_SUCC(open("/proc", O_RDONLY | O_DIRECTORY));
 
 	for (;;) {
 		errno = 0;
 		ssize_t bytes = syscall(SYS_getdents64, fd, buf, sizeof(buf));
 		int saved_errno = errno;
 
-		TEST_RES(saved_errno,
-			 bytes >= 0 || (_ret != ENOENT && _ret != ESRCH));
-		TEST_RES(bytes, _ret >= 0);
+		ASSERT_RES(saved_errno,
+			   bytes >= 0 || (_ret != ENOENT && _ret != ESRCH));
+		ASSERT_RES(bytes, _ret >= 0);
 		if (bytes < 0) {
 			break;
 		}
@@ -363,40 +360,38 @@ FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 
 			pos += dirent->d_reclen;
 		}
-		TEST_RES(valid_dirents, _ret);
-		TEST_RES(monotonic_offsets, _ret);
+		ASSERT_RES(valid_dirents, _ret);
+		ASSERT_RES(monotonic_offsets, _ret);
 
 		for (size_t i = 0; i < ARRAY_SIZE(children); i++) {
 			if (child_seen[i] || child_reaped[i]) {
 				continue;
 			}
 
-			TEST_RES(waitpid(children[i], NULL, 0),
-				 _ret == children[i]);
+			ASSERT_RES(waitpid(children[i], NULL, 0),
+				   _ret == children[i]);
 			child_reaped[i] = true;
 			reaped_mid_iteration++;
 			break;
 		}
 	}
 
-	TEST_RES(nonzero_reads, _ret > 1);
-	TEST_RES(reaped_mid_iteration, _ret > 0);
+	ASSERT_RES(nonzero_reads, _ret > 1);
+	ASSERT_RES(reaped_mid_iteration, _ret > 0);
 
 	for (size_t i = 0; i < ARRAY_SIZE(children); i++) {
 		if (!child_reaped[i]) {
-			TEST_RES(waitpid(children[i], NULL, 0),
-				 _ret == children[i]);
+			ASSERT_RES(waitpid(children[i], NULL, 0),
+				   _ret == children[i]);
 		}
 	}
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
-FN_SETUP(close_extra_proc_fds)
+FN_AFTER_ALL(close_extra_proc_fds)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(extra_fds); i++) {
-		CHECK(close(extra_fds[i]));
+		ASSERT_SUCC(close(extra_fds[i]));
 	}
 }
-END_SETUP()

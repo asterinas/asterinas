@@ -86,8 +86,8 @@ static void setup_overlay_tree(void)
 	create_dir(LOWER_BASE);
 	create_dir(BASE_DIR);
 
-	CHECK(mount("tmpfs", LOWER_BASE, "tmpfs", 0, NULL));
-	CHECK(mount("tmpfs", BASE_DIR, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("tmpfs", LOWER_BASE, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("tmpfs", BASE_DIR, "tmpfs", 0, NULL));
 
 	create_dir(LOWER_DIR);
 	create_dir(UPPER_DIR);
@@ -102,111 +102,101 @@ static void setup_overlay_tree(void)
 
 static void cleanup_overlay_tree(void)
 {
-	CHECK(unlink(UPPER_DIR "/ufile"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/ufile"));
 	/* `lfile` reached the upper layer through copy-up. */
-	CHECK(unlink(UPPER_DIR "/lfile"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/lfile"));
 
 	remove_overlay_dirs();
 
-	CHECK(unlink(LOWER_DIR "/lfile"));
-	CHECK(unlink(LOWER_DIR "/ldir/inner"));
-	CHECK(rmdir(LOWER_DIR "/ldir"));
-	CHECK(rmdir(LOWER_DIR));
+	ASSERT_SUCC(unlink(LOWER_DIR "/lfile"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/ldir/inner"));
+	ASSERT_SUCC(rmdir(LOWER_DIR "/ldir"));
+	ASSERT_SUCC(rmdir(LOWER_DIR));
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	setup_overlay_tree();
 	mount_overlay_with(",xino=on");
 }
 
-END_SETUP()
-
 FN_TEST(xino_publishes_uniform_dev_and_encoded_ino)
 {
 	struct stat st_lfile, st_ufile, st_ldir, st_lower_lfile;
 
-	TEST_SUCC(stat(MERGED_DIR "/lfile", &st_lfile));
-	TEST_SUCC(stat(MERGED_DIR "/ufile", &st_ufile));
-	TEST_SUCC(stat(MERGED_DIR "/ldir", &st_ldir));
-	TEST_SUCC(stat(LOWER_DIR "/lfile", &st_lower_lfile));
+	ASSERT_SUCC(stat(MERGED_DIR "/lfile", &st_lfile));
+	ASSERT_SUCC(stat(MERGED_DIR "/ufile", &st_ufile));
+	ASSERT_SUCC(stat(MERGED_DIR "/ldir", &st_ldir));
+	ASSERT_SUCC(stat(LOWER_DIR "/lfile", &st_lower_lfile));
 
-	TEST_RES(st_lfile.st_dev, _ret == st_ufile.st_dev);
-	TEST_RES(st_ufile.st_dev, _ret == st_ldir.st_dev);
-	TEST_RES(st_lfile.st_dev, _ret != st_lower_lfile.st_dev);
+	ASSERT_RES(st_lfile.st_dev, _ret == st_ufile.st_dev);
+	ASSERT_RES(st_ufile.st_dev, _ret == st_ldir.st_dev);
+	ASSERT_RES(st_lfile.st_dev, _ret != st_lower_lfile.st_dev);
 
-	TEST_RES(st_lfile.st_ino, _ret != st_lower_lfile.st_ino);
+	ASSERT_RES(st_lfile.st_ino, _ret != st_lower_lfile.st_ino);
 }
-
-END_TEST()
 
 FN_TEST(dino_matches_stat_and_is_stable)
 {
 	struct stat st_lfile, st_ufile, st_ldir, st_root;
 	struct merged_dinos first_pass, second_pass;
 
-	TEST_SUCC(stat(MERGED_DIR "/lfile", &st_lfile));
-	TEST_SUCC(stat(MERGED_DIR "/ufile", &st_ufile));
-	TEST_SUCC(stat(MERGED_DIR "/ldir", &st_ldir));
-	TEST_SUCC(stat(MERGED_DIR, &st_root));
+	ASSERT_SUCC(stat(MERGED_DIR "/lfile", &st_lfile));
+	ASSERT_SUCC(stat(MERGED_DIR "/ufile", &st_ufile));
+	ASSERT_SUCC(stat(MERGED_DIR "/ldir", &st_ldir));
+	ASSERT_SUCC(stat(MERGED_DIR, &st_root));
 
-	TEST_SUCC(scan_merged_dinos(&first_pass));
-	TEST_SUCC(scan_merged_dinos(&second_pass));
+	ASSERT_SUCC(scan_merged_dinos(&first_pass));
+	ASSERT_SUCC(scan_merged_dinos(&second_pass));
 
-	TEST_RES(first_pass.lfile_count, _ret == 1);
-	TEST_RES(first_pass.ufile_count, _ret == 1);
-	TEST_RES(first_pass.ldir_count, _ret == 1);
-	TEST_RES(first_pass.parent_count, _ret == 1);
-	TEST_RES(second_pass.lfile_count, _ret == 1);
-	TEST_RES(second_pass.ufile_count, _ret == 1);
-	TEST_RES(second_pass.ldir_count, _ret == 1);
-	TEST_RES(second_pass.parent_count, _ret == 1);
+	ASSERT_RES(first_pass.lfile_count, _ret == 1);
+	ASSERT_RES(first_pass.ufile_count, _ret == 1);
+	ASSERT_RES(first_pass.ldir_count, _ret == 1);
+	ASSERT_RES(first_pass.parent_count, _ret == 1);
+	ASSERT_RES(second_pass.lfile_count, _ret == 1);
+	ASSERT_RES(second_pass.ufile_count, _ret == 1);
+	ASSERT_RES(second_pass.ldir_count, _ret == 1);
+	ASSERT_RES(second_pass.parent_count, _ret == 1);
 
-	TEST_RES(first_pass.lfile, _ret == st_lfile.st_ino);
-	TEST_RES(first_pass.ufile, _ret == st_ufile.st_ino);
-	TEST_RES(first_pass.ldir, _ret == st_ldir.st_ino);
-	TEST_RES(first_pass.parent, _ret == st_root.st_ino);
+	ASSERT_RES(first_pass.lfile, _ret == st_lfile.st_ino);
+	ASSERT_RES(first_pass.ufile, _ret == st_ufile.st_ino);
+	ASSERT_RES(first_pass.ldir, _ret == st_ldir.st_ino);
+	ASSERT_RES(first_pass.parent, _ret == st_root.st_ino);
 
-	TEST_RES(second_pass.lfile, _ret == first_pass.lfile);
-	TEST_RES(second_pass.ufile, _ret == first_pass.ufile);
-	TEST_RES(second_pass.ldir, _ret == first_pass.ldir);
-	TEST_RES(second_pass.parent, _ret == first_pass.parent);
+	ASSERT_RES(second_pass.lfile, _ret == first_pass.lfile);
+	ASSERT_RES(second_pass.ufile, _ret == first_pass.ufile);
+	ASSERT_RES(second_pass.ldir, _ret == first_pass.ldir);
+	ASSERT_RES(second_pass.parent, _ret == first_pass.parent);
 }
-
-END_TEST()
 
 FN_TEST(ino_stable_across_copyup)
 {
 	char buf[16];
 	struct stat st_before, st_after;
 
-	TEST_SUCC(stat(MERGED_DIR "/lfile", &st_before));
+	ASSERT_SUCC(stat(MERGED_DIR "/lfile", &st_before));
 
-	int fd = TEST_SUCC(open(MERGED_DIR "/lfile", O_WRONLY));
-	TEST_SUCC(lseek(fd, 0, SEEK_SET));
-	TEST_RES(write(fd, "H", 1), _ret == 1);
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(MERGED_DIR "/lfile", O_WRONLY));
+	ASSERT_SUCC(lseek(fd, 0, SEEK_SET));
+	ASSERT_RES(write(fd, "H", 1), _ret == 1);
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(stat(MERGED_DIR "/lfile", &st_after));
-	TEST_RES(st_after.st_ino, _ret == st_before.st_ino);
-	TEST_RES(st_after.st_dev, _ret == st_before.st_dev);
+	ASSERT_SUCC(stat(MERGED_DIR "/lfile", &st_after));
+	ASSERT_RES(st_after.st_ino, _ret == st_before.st_ino);
+	ASSERT_RES(st_after.st_dev, _ret == st_before.st_dev);
 
-	fd = TEST_SUCC(open(MERGED_DIR "/lfile", O_RDONLY));
-	TEST_RES(read(fd, buf, sizeof(buf)), _ret == strlen(LOWER_CONTENT));
-	TEST_SUCC(close(fd));
-	TEST_RES(memcmp(buf, "Hower-data", strlen("Hower-data")), _ret == 0);
+	fd = ASSERT_SUCC(open(MERGED_DIR "/lfile", O_RDONLY));
+	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == strlen(LOWER_CONTENT));
+	ASSERT_SUCC(close(fd));
+	ASSERT_RES(memcmp(buf, "Hower-data", strlen("Hower-data")), _ret == 0);
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
 	cleanup_overlay_tree();
-	CHECK(umount(BASE_DIR));
-	CHECK(umount(LOWER_BASE));
-	CHECK(rmdir(BASE_DIR));
-	CHECK(rmdir(LOWER_BASE));
+	ASSERT_SUCC(umount(BASE_DIR));
+	ASSERT_SUCC(umount(LOWER_BASE));
+	ASSERT_SUCC(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(LOWER_BASE));
 }
-
-END_SETUP()

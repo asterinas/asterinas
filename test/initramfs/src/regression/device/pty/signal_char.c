@@ -30,50 +30,47 @@ static void count_signal(int signum)
 	}
 }
 
-FN_SETUP(openpty)
+FN_BEFORE_ALL(openpty)
 {
-	CHECK(openpty(&master, &slave, NULL, NULL, NULL));
+	ASSERT_SUCC(openpty(&master, &slave, NULL, NULL, NULL));
 
-	CHECK(fcntl(master, F_SETFL, O_NONBLOCK));
-	CHECK(fcntl(slave, F_SETFL, O_NONBLOCK));
+	ASSERT_SUCC(fcntl(master, F_SETFL, O_NONBLOCK));
+	ASSERT_SUCC(fcntl(slave, F_SETFL, O_NONBLOCK));
 }
-END_SETUP()
 
-FN_SETUP(new_session)
+FN_BEFORE_ALL(new_session)
 {
 	int status;
 
-	if (CHECK(fork()) != 0) {
-		CHECK_WITH(wait(&status),
+	if (ASSERT_SUCC(fork()) != 0) {
+		ASSERT_RES(wait(&status),
 			   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 		exit(EXIT_SUCCESS);
 	}
 
-	CHECK(setsid());
-	CHECK(ioctl(slave, TIOCSCTTY, 0));
+	ASSERT_SUCC(setsid());
+	ASSERT_SUCC(ioctl(slave, TIOCSCTTY, 0));
 }
-END_SETUP()
 
-FN_SETUP(signal_handlers)
+FN_BEFORE_ALL(signal_handlers)
 {
 	struct sigaction sa = { .sa_handler = count_signal,
 				.sa_flags = SA_RESTART };
 
-	CHECK(sigaction(SIGINT, &sa, NULL));
-	CHECK(sigaction(SIGQUIT, &sa, NULL));
-	CHECK(sigaction(SIGTSTP, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGINT, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGQUIT, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGTSTP, &sa, NULL));
 }
-END_SETUP()
 
 static void set_lflags(tcflag_t lflags)
 {
 	struct termios termios;
 
-	CHECK(tcgetattr(slave, &termios));
+	ASSERT_SUCC(tcgetattr(slave, &termios));
 	termios.c_lflag = lflags;
 	termios.c_cc[VMIN] = 1;
 	termios.c_cc[VTIME] = 0;
-	CHECK(tcsetattr(slave, TCSANOW, &termios));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &termios));
 }
 
 static void reset_state(void)
@@ -123,19 +120,18 @@ FN_TEST(raw_isig_signal_chars)
 	set_lflags(ISIG);
 	reset_state();
 
-	TEST_RES(write(master, "\x03", 1), _ret == 1);
-	TEST_RES(wait_sig(&nr_sigint), _ret == 1);
-	TEST_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
+	ASSERT_RES(write(master, "\x03", 1), _ret == 1);
+	ASSERT_RES(wait_sig(&nr_sigint), _ret == 1);
+	ASSERT_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
 
-	TEST_RES(write(master, "\x1c", 1), _ret == 1);
-	TEST_RES(wait_sig(&nr_sigquit), _ret == 1);
-	TEST_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
+	ASSERT_RES(write(master, "\x1c", 1), _ret == 1);
+	ASSERT_RES(wait_sig(&nr_sigquit), _ret == 1);
+	ASSERT_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
 
-	TEST_RES(write(master, "\x1a", 1), _ret == 1);
-	TEST_RES(wait_sig(&nr_sigtstp), _ret == 1);
-	TEST_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
+	ASSERT_RES(write(master, "\x1a", 1), _ret == 1);
+	ASSERT_RES(wait_sig(&nr_sigtstp), _ret == 1);
+	ASSERT_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
 }
-END_TEST()
 
 // Without NOFLSH, a signal character discards pending input.
 FN_TEST(signal_char_flushes_input)
@@ -145,11 +141,10 @@ FN_TEST(signal_char_flushes_input)
 	set_lflags(ISIG);
 	reset_state();
 
-	TEST_RES(write(master, "ab\x03", 3), _ret == 3);
-	TEST_RES(wait_sig(&nr_sigint), _ret == 1);
-	TEST_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
+	ASSERT_RES(write(master, "ab\x03", 3), _ret == 3);
+	ASSERT_RES(wait_sig(&nr_sigint), _ret == 1);
+	ASSERT_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
 }
-END_TEST()
 
 // With NOFLSH, pending input survives, but the signal character is still
 // consumed.
@@ -160,14 +155,13 @@ FN_TEST(noflsh_keeps_input)
 	set_lflags(ISIG | NOFLSH);
 	reset_state();
 
-	TEST_RES(write(master, "cd\x03", 3), _ret == 3);
-	TEST_RES(wait_sig(&nr_sigint), _ret == 1);
-	TEST_RES(poll_in(slave), _ret == 1);
-	TEST_RES(read(slave, buf, sizeof(buf)),
-		 _ret == 2 && buf[0] == 'c' && buf[1] == 'd');
-	TEST_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
+	ASSERT_RES(write(master, "cd\x03", 3), _ret == 3);
+	ASSERT_RES(wait_sig(&nr_sigint), _ret == 1);
+	ASSERT_RES(poll_in(slave), _ret == 1);
+	ASSERT_RES(read(slave, buf, sizeof(buf)),
+		   _ret == 2 && buf[0] == 'c' && buf[1] == 'd');
+	ASSERT_ERRNO(read(slave, buf, sizeof(buf)), EAGAIN);
 }
-END_TEST()
 
 // Without ISIG, signal characters are ordinary input.
 FN_TEST(isig_off_passes_through)
@@ -177,14 +171,14 @@ FN_TEST(isig_off_passes_through)
 	set_lflags(0);
 	reset_state();
 
-	TEST_RES(write(master, "\x03", 1), _ret == 1);
-	TEST_RES(poll_in(slave), _ret == 1);
-	TEST_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\x03');
+	ASSERT_RES(write(master, "\x03", 1), _ret == 1);
+	ASSERT_RES(poll_in(slave), _ret == 1);
+	ASSERT_RES(read(slave, buf, sizeof(buf)),
+		   _ret == 1 && buf[0] == '\x03');
 
 	usleep(100 * 1000);
-	TEST_RES((int)nr_sigint, _ret == 0);
+	ASSERT_RES((int)nr_sigint, _ret == 0);
 }
-END_TEST()
 
 // In canonical mode, a signal character also discards the unfinished line.
 FN_TEST(canonical_isig_flushes_line)
@@ -194,14 +188,13 @@ FN_TEST(canonical_isig_flushes_line)
 	set_lflags(ICANON | ISIG);
 	reset_state();
 
-	TEST_RES(write(master, "ab\x03", 3), _ret == 3);
-	TEST_RES(wait_sig(&nr_sigint), _ret == 1);
+	ASSERT_RES(write(master, "ab\x03", 3), _ret == 3);
+	ASSERT_RES(wait_sig(&nr_sigint), _ret == 1);
 
-	TEST_RES(write(master, "\n", 1), _ret == 1);
-	TEST_RES(poll_in(slave), _ret == 1);
-	TEST_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\n');
+	ASSERT_RES(write(master, "\n", 1), _ret == 1);
+	ASSERT_RES(poll_in(slave), _ret == 1);
+	ASSERT_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\n');
 }
-END_TEST()
 
 // A special character whose value is `_POSIX_VDISABLE` is disabled, so a NUL
 // byte must stay ordinary input. Keep this last: it leaves VINTR disabled.
@@ -211,23 +204,21 @@ FN_TEST(disabled_intr_char)
 	char buf[8];
 
 	set_lflags(ISIG);
-	CHECK(tcgetattr(slave, &termios));
+	ASSERT_SUCC(tcgetattr(slave, &termios));
 	termios.c_cc[VINTR] = _POSIX_VDISABLE;
-	CHECK(tcsetattr(slave, TCSANOW, &termios));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &termios));
 	reset_state();
 
-	TEST_RES(write(master, "\0", 1), _ret == 1);
-	TEST_RES(poll_in(slave), _ret == 1);
-	TEST_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\0');
+	ASSERT_RES(write(master, "\0", 1), _ret == 1);
+	ASSERT_RES(poll_in(slave), _ret == 1);
+	ASSERT_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\0');
 
 	usleep(100 * 1000);
-	TEST_RES((int)nr_sigint, _ret == 0);
+	ASSERT_RES((int)nr_sigint, _ret == 0);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(slave));
-	CHECK(close(master));
+	ASSERT_SUCC(close(slave));
+	ASSERT_SUCC(close(master));
 }
-END_SETUP()

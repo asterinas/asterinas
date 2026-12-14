@@ -101,87 +101,90 @@ static ssize_t fill_queue(int fd, int dst, unsigned int port,
 FN_TEST(unicast)
 {
 	char buf[sizeof(bulk_payload) + 1];
-	int sender = TEST_SUCC(create_uevent_socket_and_join_groups(0));
-	int receiver = TEST_SUCC(create_uevent_socket_and_join_groups(0));
-	int other = TEST_SUCC(create_uevent_socket_and_join_groups(0));
-	unsigned int sender_port = TEST_RES(port_of(sender), _ret != 0);
-	unsigned int receiver_port = TEST_RES(port_of(receiver), _ret != 0);
-	unsigned int other_port = TEST_RES(port_of(other), _ret != 0);
+	int sender = ASSERT_SUCC(create_uevent_socket_and_join_groups(0));
+	int receiver = ASSERT_SUCC(create_uevent_socket_and_join_groups(0));
+	int other = ASSERT_SUCC(create_uevent_socket_and_join_groups(0));
+	unsigned int sender_port = ASSERT_RES(port_of(sender), _ret != 0);
+	unsigned int receiver_port = ASSERT_RES(port_of(receiver), _ret != 0);
+	unsigned int other_port = ASSERT_RES(port_of(other), _ret != 0);
 
-	TEST_SUCC(send_msg(sender, payload, sizeof(payload), 0, receiver_port,
-			   0));
-	TEST_RES(recv_payload(receiver, sender_port, 0), _ret);
+	ASSERT_SUCC(send_msg(sender, payload, sizeof(payload), 0, receiver_port,
+			     0));
+	ASSERT_RES(recv_payload(receiver, sender_port, 0), _ret);
 
-	TEST_SUCC(connect_to(receiver, sender_port, 0));
-	TEST_SUCC(send(receiver, payload, sizeof(payload), 0));
-	TEST_RES(recv_payload(sender, receiver_port, 0), _ret);
-	TEST_SUCC(send_msg(sender, payload, sizeof(payload), 0, receiver_port,
-			   0));
-	TEST_RES(recv_payload(receiver, sender_port, 0), _ret);
+	ASSERT_SUCC(connect_to(receiver, sender_port, 0));
+	ASSERT_SUCC(send(receiver, payload, sizeof(payload), 0));
+	ASSERT_RES(recv_payload(sender, receiver_port, 0), _ret);
+	ASSERT_SUCC(send_msg(sender, payload, sizeof(payload), 0, receiver_port,
+			     0));
+	ASSERT_RES(recv_payload(receiver, sender_port, 0), _ret);
 
-	TEST_SUCC(close(other));
-	TEST_ERRNO(send_msg(sender, payload, sizeof(payload), 0, other_port, 0),
-		   ECONNREFUSED);
+	ASSERT_SUCC(close(other));
+	ASSERT_ERRNO(send_msg(sender, payload, sizeof(payload), 0, other_port,
+			      0),
+		     ECONNREFUSED);
 
 	int sndbuf = 0;
 	socklen_t sndbuf_len = sizeof(sndbuf);
-	TEST_RES(getsockopt(sender, SOL_SOCKET, SO_SNDBUF, &sndbuf,
-			    &sndbuf_len),
-		 _ret == 0 && sndbuf > 0);
+	ASSERT_RES(getsockopt(sender, SOL_SOCKET, SO_SNDBUF, &sndbuf,
+			      &sndbuf_len),
+		   _ret == 0 && sndbuf > 0);
 	size_t len = (size_t)sndbuf + 1;
-	char *oversized = TEST_RES(calloc(len, 1), _ret != NULL);
+	char *oversized = ASSERT_RES(calloc(len, 1), _ret != NULL);
 	if (oversized) {
-		TEST_ERRNO(send_msg(sender, oversized, len, 0, receiver_port,
-				    0),
-			   EMSGSIZE);
+		ASSERT_ERRNO(send_msg(sender, oversized, len, 0, receiver_port,
+				      0),
+			     EMSGSIZE);
 		free(oversized);
 	}
 
-	TEST_ERRNO(fill_queue(sender, receiver, receiver_port, 0), EAGAIN);
-	TEST_RES(recv(receiver, buf, sizeof(buf), 0),
-		 _ret == (ssize_t)sizeof(bulk_payload) &&
-			 memcmp(buf, bulk_payload, sizeof(bulk_payload)) == 0);
+	ASSERT_ERRNO(fill_queue(sender, receiver, receiver_port, 0), EAGAIN);
+	ASSERT_RES(recv(receiver, buf, sizeof(buf), 0),
+		   _ret == (ssize_t)sizeof(bulk_payload) &&
+			   memcmp(buf, bulk_payload, sizeof(bulk_payload)) ==
+				   0);
 	while (recv(receiver, buf, sizeof(buf), MSG_DONTWAIT) > 0)
 		;
 
-	TEST_SUCC(connect_to(receiver, 0, 0));
-	TEST_RES(send_msg(sender, payload, sizeof(payload), 0, 0, 0),
-		 _ret == (ssize_t)sizeof(payload));
-	TEST_ERRNO(recv(receiver, buf, sizeof(buf), MSG_DONTWAIT), EAGAIN);
-	TEST_SUCC(close(receiver));
-	TEST_SUCC(close(sender));
+	ASSERT_SUCC(connect_to(receiver, 0, 0));
+	ASSERT_RES(send_msg(sender, payload, sizeof(payload), 0, 0, 0),
+		   _ret == (ssize_t)sizeof(payload));
+	ASSERT_ERRNO(recv(receiver, buf, sizeof(buf), MSG_DONTWAIT), EAGAIN);
+	ASSERT_SUCC(close(receiver));
+	ASSERT_SUCC(close(sender));
 }
-END_TEST()
 
 FN_TEST(multicast)
 {
 	char byte;
-	int sender = TEST_SUCC(create_uevent_socket_and_join_groups(GROUP_LOW));
-	int low = TEST_SUCC(create_uevent_socket_and_join_groups(GROUP_LOW));
-	int high = TEST_SUCC(create_uevent_socket_and_join_groups(GROUP_HIGH));
-	unsigned int sender_port = TEST_RES(port_of(sender), _ret != 0);
-	unsigned int low_port = TEST_RES(port_of(low), _ret != 0);
+	int sender =
+		ASSERT_SUCC(create_uevent_socket_and_join_groups(GROUP_LOW));
+	int low = ASSERT_SUCC(create_uevent_socket_and_join_groups(GROUP_LOW));
+	int high =
+		ASSERT_SUCC(create_uevent_socket_and_join_groups(GROUP_HIGH));
+	unsigned int sender_port = ASSERT_RES(port_of(sender), _ret != 0);
+	unsigned int low_port = ASSERT_RES(port_of(low), _ret != 0);
 
-	TEST_SUCC(send_msg(sender, payload, sizeof(payload), 0, 0, GROUP_LOW));
-	TEST_RES(recv_payload(low, sender_port, GROUP_LOW), _ret);
-	TEST_ERRNO(recv(sender, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
-	TEST_ERRNO(recv(high, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
+	ASSERT_SUCC(
+		send_msg(sender, payload, sizeof(payload), 0, 0, GROUP_LOW));
+	ASSERT_RES(recv_payload(low, sender_port, GROUP_LOW), _ret);
+	ASSERT_ERRNO(recv(sender, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
+	ASSERT_ERRNO(recv(high, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
 
-	TEST_SUCC(send_msg(sender, payload, sizeof(payload), 0, low_port,
-			   GROUP_LOW));
-	TEST_RES(recv_payload(low, sender_port, GROUP_LOW), _ret);
-	TEST_ERRNO(recv(low, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
+	ASSERT_SUCC(send_msg(sender, payload, sizeof(payload), 0, low_port,
+			     GROUP_LOW));
+	ASSERT_RES(recv_payload(low, sender_port, GROUP_LOW), _ret);
+	ASSERT_ERRNO(recv(low, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
 
-	TEST_SUCC(send_msg(sender, payload, sizeof(payload), 0, 0,
-			   GROUP_LOW | GROUP_HIGH));
-	TEST_RES(recv_payload(low, sender_port, GROUP_LOW), _ret);
-	TEST_ERRNO(recv(high, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
+	ASSERT_SUCC(send_msg(sender, payload, sizeof(payload), 0, 0,
+			     GROUP_LOW | GROUP_HIGH));
+	ASSERT_RES(recv_payload(low, sender_port, GROUP_LOW), _ret);
+	ASSERT_ERRNO(recv(high, &byte, sizeof(byte), MSG_DONTWAIT), EAGAIN);
 
-	TEST_RES(fill_queue(sender, low, 0, GROUP_LOW),
-		 _ret == (ssize_t)sizeof(bulk_payload));
-	TEST_ERRNO(recv(low, &byte, sizeof(byte), MSG_DONTWAIT), ENOBUFS);
-	TEST_SUCC(close(high));
-	TEST_SUCC(close(low));
-	TEST_SUCC(close(sender));
+	ASSERT_RES(fill_queue(sender, low, 0, GROUP_LOW),
+		   _ret == (ssize_t)sizeof(bulk_payload));
+	ASSERT_ERRNO(recv(low, &byte, sizeof(byte), MSG_DONTWAIT), ENOBUFS);
+	ASSERT_SUCC(close(high));
+	ASSERT_SUCC(close(low));
+	ASSERT_SUCC(close(sender));
 }
-END_TEST()

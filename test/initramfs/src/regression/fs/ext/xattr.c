@@ -17,30 +17,28 @@
 
 static void ensure_base_dir(void)
 {
-	CHECK(mkdir(BASE_DIR, 0755));
+	ASSERT_SUCC(mkdir(BASE_DIR, 0755));
 }
 
-FN_SETUP(prepare_base_dir)
+FN_BEFORE_ALL(prepare_base_dir)
 {
 	ensure_base_dir();
 }
-END_SETUP()
 
 FN_TEST(xattr_set_get_roundtrip)
 {
 	const char *path = BASE_DIR "/roundtrip";
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(setxattr(path, "user.test", "value123", 8, 0));
+	ASSERT_SUCC(setxattr(path, "user.test", "value123", 8, 0));
 
 	char buf[64] = { 0 };
-	TEST_RES(getxattr(path, "user.test", buf, sizeof(buf)),
-		 _ret == 8 && strcmp(buf, "value123") == 0);
+	ASSERT_RES(getxattr(path, "user.test", buf, sizeof(buf)),
+		   _ret == 8 && strcmp(buf, "value123") == 0);
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 // Currently, the `listxattr()` syscall in Asterinas only lists xattrs within
 // one namespace ("Trusted" when running as root), so `user.*` xattrs are
@@ -51,32 +49,30 @@ END_TEST()
 FN_TEST(xattr_remove_enodata)
 {
 	const char *path = BASE_DIR "/removefile";
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(setxattr(path, "user.gone", "tmp", 3, 0));
-	TEST_SUCC(removexattr(path, "user.gone"));
+	ASSERT_SUCC(setxattr(path, "user.gone", "tmp", 3, 0));
+	ASSERT_SUCC(removexattr(path, "user.gone"));
 
 	char buf[64] = { 0 };
-	TEST_ERRNO(getxattr(path, "user.gone", buf, sizeof(buf)), ENODATA);
+	ASSERT_ERRNO(getxattr(path, "user.gone", buf, sizeof(buf)), ENODATA);
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(xattr_nonexistent_enodata)
 {
 	const char *path = BASE_DIR "/noattr";
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
 	char buf[64] = { 0 };
-	TEST_ERRNO(getxattr(path, "user.nonexistent", buf, sizeof(buf)),
-		   ENODATA);
+	ASSERT_ERRNO(getxattr(path, "user.nonexistent", buf, sizeof(buf)),
+		     ENODATA);
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(xattr_with_o_path_fd)
 {
@@ -86,25 +82,24 @@ FN_TEST(xattr_with_o_path_fd)
 	char buf[sizeof(val)];
 	char list[sizeof(name)];
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
-	int opath_fd = TEST_SUCC(open(path, O_PATH));
-	TEST_ERRNO(syscall(SYS_fsetxattr, opath_fd, name, &val, sizeof(val), 0),
-		   EBADF);
-	TEST_ERRNO(syscall(SYS_fgetxattr, opath_fd, name, buf, sizeof(buf)),
-		   EBADF);
-	TEST_ERRNO(syscall(SYS_flistxattr, opath_fd, list, sizeof(list)),
-		   EBADF);
-	TEST_ERRNO(syscall(SYS_fremovexattr, opath_fd, name), EBADF);
-	TEST_SUCC(close(opath_fd));
+	int opath_fd = ASSERT_SUCC(open(path, O_PATH));
+	ASSERT_ERRNO(syscall(SYS_fsetxattr, opath_fd, name, &val, sizeof(val),
+			     0),
+		     EBADF);
+	ASSERT_ERRNO(syscall(SYS_fgetxattr, opath_fd, name, buf, sizeof(buf)),
+		     EBADF);
+	ASSERT_ERRNO(syscall(SYS_flistxattr, opath_fd, list, sizeof(list)),
+		     EBADF);
+	ASSERT_ERRNO(syscall(SYS_fremovexattr, opath_fd, name), EBADF);
+	ASSERT_SUCC(close(opath_fd));
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
-FN_SETUP(cleanup_base_dir)
+FN_AFTER_ALL(cleanup_base_dir)
 {
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-END_SETUP()

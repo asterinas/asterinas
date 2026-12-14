@@ -113,39 +113,36 @@ out:
 	return ret;
 }
 
-FN_SETUP(load_kms_resources)
+FN_BEFORE_ALL(load_kms_resources)
 {
 	card_fd = open_drm_node_or_skip(DRM_CARD_DEVICE);
 	resources = get_kms_resources_or_skip(card_fd);
-	CHECK(drmSetClientCap(card_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1));
-	planes = CHECK_WITH(drmModeGetPlaneResources(card_fd), _ret != NULL);
-	CHECK_WITH(has_property_test_objects(), _ret == 0);
+	ASSERT_SUCC(
+		drmSetClientCap(card_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1));
+	planes = ASSERT_RES(drmModeGetPlaneResources(card_fd), _ret != NULL);
+	ASSERT_RES(has_property_test_objects(), _ret == 0);
 }
-END_SETUP()
 
 FN_TEST(plane_properties_and_blob)
 {
-	TEST_RES(validate_plane_properties(planes->planes[0]), _ret == 0);
+	ASSERT_RES(validate_plane_properties(planes->planes[0]), _ret == 0);
 }
-END_TEST()
 
 FN_TEST(invalid_property_objects)
 {
-	TEST_ERRNO(drmModeObjectGetProperties(card_fd, UINT32_MAX,
-					      DRM_MODE_OBJECT_PLANE),
-		   ENOENT);
-	TEST_ERRNO(drmModeObjectGetProperties(card_fd, resources->crtcs[0],
-					      DRM_MODE_OBJECT_CONNECTOR),
-		   ENOENT);
-	TEST_ERRNO(drmModeGetProperty(card_fd, UINT32_MAX), ENOENT);
-	TEST_ERRNO(drmModeGetPropertyBlob(card_fd, UINT32_MAX), ENOENT);
+	ASSERT_ERRNO(drmModeObjectGetProperties(card_fd, UINT32_MAX,
+						DRM_MODE_OBJECT_PLANE),
+		     ENOENT);
+	ASSERT_ERRNO(drmModeObjectGetProperties(card_fd, resources->crtcs[0],
+						DRM_MODE_OBJECT_CONNECTOR),
+		     ENOENT);
+	ASSERT_ERRNO(drmModeGetProperty(card_fd, UINT32_MAX), ENOENT);
+	ASSERT_ERRNO(drmModeGetPropertyBlob(card_fd, UINT32_MAX), ENOENT);
 }
-END_TEST()
 
-FN_SETUP(release_kms_resources)
+FN_AFTER_ALL(release_kms_resources)
 {
 	drmModeFreePlaneResources(planes);
 	drmModeFreeResources(resources);
-	CHECK(close(card_fd));
+	ASSERT_SUCC(close(card_fd));
 }
-END_SETUP()
