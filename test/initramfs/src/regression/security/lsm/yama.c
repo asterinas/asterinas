@@ -158,7 +158,7 @@ FN_TEST(disabled_allows_sibling_pidfd_getfd)
 		ASSERT_SUCC(close(pidfd));
 
 		buf[len] = '\0';
-		ASSERT_RES(strcmp(buf, TEST_CONTENT), _ret == 0);
+		ASSERT(strcmp(buf, TEST_CONTENT) == 0);
 
 		_exit(EXIT_SUCCESS);
 	}

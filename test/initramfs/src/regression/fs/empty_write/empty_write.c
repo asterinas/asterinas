@@ -46,7 +46,7 @@ static void reset_fixture(struct stat *before, off_t position)
 	ASSERT_SUCC(futimens(fd, times));
 
 	ASSERT_SUCC(fstat(fd, before));
-	ASSERT_RES(before->st_size, _ret == 2);
+	ASSERT(before->st_size == 2);
 
 	ASSERT_RES(lseek(io_fd, position, SEEK_SET), _ret == position);
 }
@@ -104,8 +104,8 @@ FN_TEST(empty_writes_preserve_metadata_and_position)
 			ASSERT_RES(empty_write(ops[o], offsets[i]), _ret == 0);
 
 			ASSERT_SUCC(fstat(fd, &after));
-			ASSERT_RES(after.st_size, _ret == before.st_size);
-			ASSERT_RES(after.st_blocks, _ret == before.st_blocks);
+			ASSERT(after.st_size == before.st_size);
+			ASSERT(after.st_blocks == before.st_blocks);
 			ASSERT_RES(same_time(before.st_atim, after.st_atim),
 				   _ret);
 			ASSERT_RES(same_time(before.st_mtim, after.st_mtim),

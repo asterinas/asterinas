@@ -54,10 +54,10 @@ FN_TEST(sparse_hole_and_tail_read_through)
 	long nonzero = 0;
 	for (int i = 0; i < WINDOW_SIZE; i++)
 		nonzero += buf[i] != 0;
-	ASSERT_RES(nonzero, _ret == 0);
+	ASSERT(nonzero == 0);
 
 	ASSERT_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
-	ASSERT_RES(memcmp(buf, TAIL, TAIL_LEN), _ret == 0);
+	ASSERT(memcmp(buf, TAIL, TAIL_LEN) == 0);
 
 	ASSERT_SUCC(close(fd));
 }
@@ -81,9 +81,9 @@ FN_TEST(copyup_preserves_sparse_content)
 	long nonzero = 0;
 	for (int i = 0; i < WINDOW_SIZE; i++)
 		nonzero += buf[i] != 0;
-	ASSERT_RES(nonzero, _ret == 0);
+	ASSERT(nonzero == 0);
 	ASSERT_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
-	ASSERT_RES(memcmp(buf, TAIL, TAIL_LEN), _ret == 0);
+	ASSERT(memcmp(buf, TAIL, TAIL_LEN) == 0);
 	ASSERT_SUCC(close(fd));
 
 	ASSERT_RES(stat(LOWER_DIR "/sparse", &st),
@@ -91,7 +91,7 @@ FN_TEST(copyup_preserves_sparse_content)
 	fd = ASSERT_SUCC(open(LOWER_DIR "/sparse", O_RDONLY));
 	ASSERT_RES(pread(fd, buf, 1, 0), _ret == 1 && buf[0] == '\0');
 	ASSERT_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
-	ASSERT_RES(memcmp(buf, TAIL, TAIL_LEN), _ret == 0);
+	ASSERT(memcmp(buf, TAIL, TAIL_LEN) == 0);
 	ASSERT_SUCC(close(fd));
 }
 

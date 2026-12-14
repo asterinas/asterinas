@@ -44,12 +44,10 @@ FN_BEFORE_ALL(setup_nvme)
 		exit(EXIT_FAILURE);
 	}
 
-	ASSERT_RES(posix_memalign((void **)&nvme_write_buf, ALIGNMENT,
-				  BUFFER_SIZE),
-		   _ret == 0);
-	ASSERT_RES(posix_memalign((void **)&nvme_read_buf, ALIGNMENT,
-				  BUFFER_SIZE),
-		   _ret == 0);
+	ASSERT(posix_memalign((void **)&nvme_write_buf, ALIGNMENT,
+			      BUFFER_SIZE) == 0);
+	ASSERT(posix_memalign((void **)&nvme_read_buf, ALIGNMENT,
+			      BUFFER_SIZE) == 0);
 }
 
 FN_TEST(rw_direct_verify)
@@ -64,8 +62,7 @@ FN_TEST(rw_direct_verify)
 	ASSERT_RES(write(fd, nvme_write_buf, BUFFER_SIZE), _ret == BUFFER_SIZE);
 	ASSERT_SUCC(lseek(fd, 0, SEEK_SET));
 	ASSERT_RES(read(fd, nvme_read_buf, BUFFER_SIZE), _ret == BUFFER_SIZE);
-	ASSERT_RES(memcmp(nvme_write_buf, nvme_read_buf, BUFFER_SIZE),
-		   _ret == 0);
+	ASSERT(memcmp(nvme_write_buf, nvme_read_buf, BUFFER_SIZE) == 0);
 	ASSERT_SUCC(close(fd));
 }
 

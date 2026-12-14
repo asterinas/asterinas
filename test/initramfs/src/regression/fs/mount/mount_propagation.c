@@ -65,7 +65,7 @@ static int read_propagation_info(const char *target,
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 FN_BEFORE_ALL(init)

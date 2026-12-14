@@ -29,13 +29,13 @@ static void cleanup_test_files(void)
 
 	for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
 		make_path(path, files[i]);
-		ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+		ASSERT(unlink(path) == 0 || errno == ENOENT);
 	}
 	for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
 		make_path(path, dirs[i]);
-		ASSERT_RES(rmdir(path), _ret == 0 || errno == ENOENT);
+		ASSERT(rmdir(path) == 0 || errno == ENOENT);
 	}
-	ASSERT_RES(rmdir(base), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(base) == 0 || errno == ENOENT);
 }
 
 FN_BEFORE_ALL(create_base_dir)

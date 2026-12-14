@@ -150,13 +150,12 @@ static struct itimerspec timerspec = { .it_value = { .tv_nsec = DELAY_NS } };
 		lateness_ns = atomic_load(&delivery_ns) - start_ns - DELAY_NS; \
 		printf("%s timer delivery lateness: %lld ns\n", #prefix,       \
 		       lateness_ns);                                           \
-		ASSERT_RES(lateness_ns, _ret >= 0 && _ret < MAX_LATENESS_NS);  \
+		ASSERT(lateness_ns >= 0 && lateness_ns < MAX_LATENESS_NS);     \
                                                                                \
 		if (sev)                                                       \
-			ASSERT_RES(sig_val,                                    \
-				   _ret == (sev)->sigev_value.sival_int);      \
+			ASSERT(sig_val == (sev)->sigev_value.sival_int);       \
 		else                                                           \
-			ASSERT_RES(sig_val, _ret == (int)(long)timerid);       \
+			ASSERT(sig_val == (int)(long)timerid);                 \
 	} while (0)
 
 #define SIG_EV                                                      \
@@ -170,10 +169,10 @@ FN_TEST(timer_signal)
 	sev.sigev_notify = SIGEV_SIGNAL;
 
 	FIRE_TIMER(GLIBC, &sev);
-	ASSERT_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 
 	FIRE_TIMER(RAW, &sev);
-	ASSERT_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 }
 
 FN_TEST(timer_thread_id)
@@ -184,10 +183,10 @@ FN_TEST(timer_thread_id)
 	sev._sigev_un._tid = tid;
 
 	FIRE_TIMER(GLIBC, &sev);
-	ASSERT_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 
 	FIRE_TIMER(RAW, &sev);
-	ASSERT_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 }
 
 FN_TEST(timer_thread)
@@ -199,14 +198,14 @@ FN_TEST(timer_thread)
 	sev.sigev_notify = SIGEV_THREAD;
 	sev._sigev_un._sigev_thread._function = &sig_function;
 	FIRE_TIMER(GLIBC, &sev);
-	ASSERT_RES(sig_tid, _ret != 0 && _ret != tid);
+	ASSERT(sig_tid != 0 && sig_tid != tid);
 
 	// SIGEV_THREAD is implemented by glibc.
 	// The raw syscall treats it the same as SIGEV_SIGNAL.
 	sev.sigev_notify = SIGEV_THREAD;
 	sev.sigev_signo = SIGRTMIN;
 	FIRE_TIMER(RAW, &sev);
-	ASSERT_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 }
 
 FN_TEST(timer_null)
@@ -218,7 +217,7 @@ FN_TEST(timer_null)
 	// provided by the kernel, resulting in an incorrect sig_val.
 
 	FIRE_TIMER(RAW, (struct sigevent *)NULL);
-	ASSERT_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 
 	expected_sig = saved_expected_sig;
 }

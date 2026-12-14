@@ -58,7 +58,7 @@ FN_TEST(read_and_readv_restart_with_sa_restart)
 {
 	for (int use_readv = 0; use_readv <= 1; use_readv++) {
 		signal_count = 0;
-		ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+		alarm(TEST_TIMEOUT_SECONDS);
 
 		int pipefds[2];
 		ASSERT_SUCC(pipe(pipefds));
@@ -96,14 +96,14 @@ FN_TEST(read_and_readv_restart_with_sa_restart)
 			   _ret == child && WIFEXITED(status) &&
 				   WEXITSTATUS(status) == 0);
 		ASSERT_SUCC(close(pipefds[0]));
-		ASSERT_SUCC(alarm(0));
+		alarm(0);
 	}
 }
 
 FN_TEST(poll_does_not_restart_with_sa_restart)
 {
 	signal_count = 0;
-	ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+	alarm(TEST_TIMEOUT_SECONDS);
 
 	int pipefds[2];
 	ASSERT_SUCC(pipe(pipefds));
@@ -113,29 +113,30 @@ FN_TEST(poll_does_not_restart_with_sa_restart)
 		.events = POLLIN,
 	};
 	ASSERT_SUCC(timer_settime(signal_timer, 0, &periodic_timer, NULL));
-	TEST(poll(&pfd, 1, -1), EINTR, _ret == -1 && signal_count > 0);
+	ASSERT_ERRNO(poll(&pfd, 1, -1), EINTR);
+	ASSERT(signal_count > 0);
 	ASSERT_SUCC(timer_settime(signal_timer, 0, &stopped_timer, NULL));
 
 	ASSERT_SUCC(close(pipefds[0]));
 	ASSERT_SUCC(close(pipefds[1]));
-	ASSERT_SUCC(alarm(0));
+	alarm(0);
 }
 
 FN_TEST(futex_wait_without_timeout_restarts)
 {
 	signal_count = 0;
-	ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+	alarm(TEST_TIMEOUT_SECONDS);
 
-	uint32_t *futex_word = ASSERT_RES(
-		mmap(NULL, sizeof(*futex_word), PROT_READ | PROT_WRITE,
-		     MAP_SHARED | MAP_ANONYMOUS, -1, 0),
-		_ret != MAP_FAILED);
+	uint32_t *futex_word = mmap(NULL, sizeof(*futex_word),
+				    PROT_READ | PROT_WRITE,
+				    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	ASSERT(futex_word != MAP_FAILED);
 	*futex_word = 0;
 
 	pid_t parent = getpid();
 	pid_t child = ASSERT_SUCC(fork());
 	if (child == 0) {
-		ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+		alarm(TEST_TIMEOUT_SECONDS);
 		sleep(1);
 		ASSERT_SUCC(kill(parent, SIGUSR1));
 		sleep(1);
@@ -154,14 +155,14 @@ FN_TEST(futex_wait_without_timeout_restarts)
 		   _ret == child && WIFEXITED(status) &&
 			   WEXITSTATUS(status) == 0);
 	ASSERT_SUCC(munmap(futex_word, sizeof(*futex_word)));
-	ASSERT_SUCC(alarm(0));
+	alarm(0);
 }
 
 FN_TEST(futex_wait_with_timeout_does_not_restart)
 {
 	for (int wait_bitset = 0; wait_bitset <= 1; wait_bitset++) {
 		signal_count = 0;
-		ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+		alarm(TEST_TIMEOUT_SECONDS);
 		uint32_t futex_word = 0;
 		struct timespec timeout;
 		if (wait_bitset) {
@@ -177,19 +178,20 @@ FN_TEST(futex_wait_with_timeout_does_not_restart)
 		uint32_t bitset = wait_bitset ? FUTEX_BITSET_MATCH_ANY : 0;
 		ASSERT_SUCC(
 			timer_settime(signal_timer, 0, &periodic_timer, NULL));
-		TEST(syscall(SYS_futex, &futex_word, futex_op, 0, &timeout,
-			     NULL, bitset),
-		     EINTR, _ret == -1 && signal_count > 0);
+		ASSERT_ERRNO(syscall(SYS_futex, &futex_word, futex_op, 0,
+				     &timeout, NULL, bitset),
+			     EINTR);
+		ASSERT(signal_count > 0);
 		ASSERT_SUCC(
 			timer_settime(signal_timer, 0, &stopped_timer, NULL));
-		ASSERT_SUCC(alarm(0));
+		alarm(0);
 	}
 }
 
 FN_TEST(socket_read_without_timeout_restarts)
 {
 	signal_count = 0;
-	ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+	alarm(TEST_TIMEOUT_SECONDS);
 
 	int sockets[2];
 	ASSERT_SUCC(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
@@ -216,13 +218,13 @@ FN_TEST(socket_read_without_timeout_restarts)
 		   _ret == child && WIFEXITED(status) &&
 			   WEXITSTATUS(status) == 0);
 	ASSERT_SUCC(close(sockets[0]));
-	ASSERT_SUCC(alarm(0));
+	alarm(0);
 }
 
 FN_TEST(socket_read_with_timeout_does_not_restart)
 {
 	signal_count = 0;
-	ASSERT_SUCC(alarm(TEST_TIMEOUT_SECONDS));
+	alarm(TEST_TIMEOUT_SECONDS);
 
 	int sockets[2];
 	ASSERT_SUCC(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
@@ -233,13 +235,13 @@ FN_TEST(socket_read_with_timeout_does_not_restart)
 
 	char byte = 0;
 	ASSERT_SUCC(timer_settime(signal_timer, 0, &periodic_timer, NULL));
-	TEST(read(sockets[0], &byte, sizeof(byte)), EINTR,
-	     _ret == -1 && signal_count > 0);
+	ASSERT_ERRNO(read(sockets[0], &byte, sizeof(byte)), EINTR);
+	ASSERT(signal_count > 0);
 	ASSERT_SUCC(timer_settime(signal_timer, 0, &stopped_timer, NULL));
 
 	ASSERT_SUCC(close(sockets[0]));
 	ASSERT_SUCC(close(sockets[1]));
-	ASSERT_SUCC(alarm(0));
+	alarm(0);
 }
 
 FN_AFTER_ALL(cleanup)

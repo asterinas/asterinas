@@ -240,7 +240,7 @@ FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 
 	prefix_count =
 		append_dirents(prefix, prefix_count, small_buf, prefix_bytes);
-	ASSERT_RES(prefix_count, _ret > 0);
+	ASSERT(prefix_count > 0);
 
 	int64_t next_off = prefix[prefix_count - 1].next_off;
 	ASSERT_RES(lseek(fd, 0, SEEK_SET), _ret == 0);
@@ -274,7 +274,7 @@ FN_TEST(proc_self_fd_d_off_resumes_from_next_entry)
 	}
 
 	size_t split_count = prefix_count + resumed_count;
-	ASSERT_RES(split_count, _ret == full_count);
+	ASSERT(split_count == full_count);
 
 	size_t compare_count = split_count < full_count ? split_count :
 							  full_count;
@@ -310,7 +310,7 @@ FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 			_exit(0);
 		}
 
-		ASSERT_RES(pid, _ret > 0);
+		ASSERT(pid > 0);
 		children[i] = pid;
 	}
 
@@ -321,9 +321,9 @@ FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 		ssize_t bytes = syscall(SYS_getdents64, fd, buf, sizeof(buf));
 		int saved_errno = errno;
 
-		ASSERT_RES(saved_errno,
-			   bytes >= 0 || (_ret != ENOENT && _ret != ESRCH));
-		ASSERT_RES(bytes, _ret >= 0);
+		ASSERT(bytes >= 0 ||
+		       (saved_errno != ENOENT && saved_errno != ESRCH));
+		ASSERT(bytes >= 0);
 		if (bytes < 0) {
 			break;
 		}
@@ -360,8 +360,8 @@ FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 
 			pos += dirent->d_reclen;
 		}
-		ASSERT_RES(valid_dirents, _ret);
-		ASSERT_RES(monotonic_offsets, _ret);
+		ASSERT(valid_dirents);
+		ASSERT(monotonic_offsets);
 
 		for (size_t i = 0; i < ARRAY_SIZE(children); i++) {
 			if (child_seen[i] || child_reaped[i]) {
@@ -376,8 +376,8 @@ FN_TEST(getdents_proc_continues_when_child_reaped_mid_iteration)
 		}
 	}
 
-	ASSERT_RES(nonzero_reads, _ret > 1);
-	ASSERT_RES(reaped_mid_iteration, _ret > 0);
+	ASSERT(nonzero_reads > 1);
+	ASSERT(reaped_mid_iteration > 0);
 
 	for (size_t i = 0; i < ARRAY_SIZE(children); i++) {
 		if (!child_reaped[i]) {

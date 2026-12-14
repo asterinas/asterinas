@@ -31,7 +31,7 @@ FN_TEST(clone_process)
 		// CLONE_PARENT cannot be used if exit_signal is not 0
 		struct clone_args args = { .flags = CLONE_PARENT,
 					   .exit_signal = SIGCHLD };
-		ASSERT_RES(sys_clone3(&args), errno == EINVAL);
+		ASSERT_ERRNO(sys_clone3(&args), EINVAL);
 
 		args.exit_signal = 0;
 
@@ -77,7 +77,7 @@ FN_TEST(clone_process)
 			exit(EXIT_SUCCESS);
 		}
 
-		ASSERT_RES(wait4(-1, NULL, 0, NULL), errno == ECHILD);
+		ASSERT_ERRNO(wait4(-1, NULL, 0, NULL), ECHILD);
 		exit(EXIT_SUCCESS);
 	}
 
@@ -102,7 +102,8 @@ char child_stack[2][STACK_SIZE];
 int child_function(void *arg)
 {
 	char buf[1] = { 'a' };
-	ASSERT_SUCC(write(pipefds[1], buf, 1));
+	// These threads share TLS. Do not restore errno after waking the reader.
+	ASSERT(write(pipefds[1], buf, 1) == 1);
 	return 0;
 }
 
@@ -115,14 +116,14 @@ FN_TEST(clone_thread)
 	ASSERT_SUCC(clone(
 		child_function, child_stack[0] + STACK_SIZE,
 		CLONE_PARENT | CLONE_THREAD | CLONE_VM | CLONE_SIGHAND, NULL));
-	ASSERT_RES(read(pipefds[0], buf, 1), buf[0] == 'a');
+	ASSERT_RES(read(pipefds[0], buf, 1), _ret == 1 && buf[0] == 'a');
 
 	// Clone
 	ASSERT_SUCC(clone(child_function, child_stack[1] + STACK_SIZE,
 			  CLONE_PARENT | CLONE_THREAD | CLONE_VM |
 				  CLONE_SIGHAND | SIGCHLD,
 			  NULL));
-	ASSERT_RES(read(pipefds[0], buf, 1), buf[0] == 'a');
+	ASSERT_RES(read(pipefds[0], buf, 1), _ret == 1 && buf[0] == 'a');
 
 	// Clone3
 	struct clone_args args = { .flags = CLONE_PARENT | CLONE_THREAD |
@@ -148,11 +149,11 @@ FN_TEST(clone_thread)
 // 		ASSERT_RES(getpid(), _ret == 1);
 //
 // 		args.flags = CLONE_PARENT;
-// 		ASSERT_RES(sys_clone3(&args), errno == EINVAL);
+// 		ASSERT_ERRNO(sys_clone3(&args), EINVAL);
 //
 // 		args.flags = CLONE_PARENT | CLONE_THREAD | CLONE_VM |
 // 			     CLONE_SIGHAND;
-// 		ASSERT_RES(sys_clone3(&args), errno == EINVAL);
+// 		ASSERT_ERRNO(sys_clone3(&args), EINVAL);
 //
 // 		exit(EXIT_SUCCESS);
 // 	}

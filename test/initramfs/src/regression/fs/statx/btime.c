@@ -29,16 +29,14 @@ static int fd = -1;
 
 FN_BEFORE_ALL(prepare)
 {
-	ASSERT_RES(mkdir(RAMFS_MOUNT_POINT, 0755),
-		   _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(RAMFS_MOUNT_POINT, 0755) == 0 || errno == EEXIST);
 	ASSERT_SUCC(mount("none", RAMFS_MOUNT_POINT, "ramfs", 0, NULL));
 
 	fd = ASSERT_SUCC(
 		open(RAMFS_TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
 	ASSERT_SUCC(write(fd, "test", 4));
 
-	ASSERT_RES(mkdir(EXFAT_MOUNT_POINT, 0755),
-		   _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(EXFAT_MOUNT_POINT, 0755) == 0 || errno == EEXIST);
 	blk_fd = ASSERT_SUCC(open_block_device(BLOCK_VDB_EXFAT));
 	ASSERT_SUCC(mount_block_device(blk_fd, EXFAT_MOUNT_POINT, "exfat", 0));
 }
@@ -48,7 +46,7 @@ FN_TEST(statx_btime_not_requested)
 	struct statx stx;
 	ASSERT_SUCC(syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS,
 			    &stx));
-	ASSERT_RES((stx.stx_mask & STATX_BTIME) == 0, _ret);
+	ASSERT((stx.stx_mask & STATX_BTIME) == 0);
 }
 
 FN_TEST(statx_btime_ramfs)
@@ -56,8 +54,7 @@ FN_TEST(statx_btime_ramfs)
 	struct statx stx;
 	ASSERT_SUCC(
 		syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BTIME, &stx));
-	ASSERT_RES(stx.stx_btime.tv_sec == 0 && stx.stx_btime.tv_nsec == 0,
-		   _ret);
+	ASSERT(stx.stx_btime.tv_sec == 0 && stx.stx_btime.tv_nsec == 0);
 }
 
 FN_TEST(exfat_statx_btime_not_requested)
@@ -68,7 +65,7 @@ FN_TEST(exfat_statx_btime_not_requested)
 	ASSERT_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH,
 			    STATX_BASIC_STATS, &stx));
 	// exfat supports birth time, so `STATX_BTIME` should be set even if not requested
-	ASSERT_RES((stx.stx_mask & STATX_BTIME) != 0, _ret);
+	ASSERT((stx.stx_mask & STATX_BTIME) != 0);
 	ASSERT_SUCC(close(test_fd));
 }
 
@@ -87,12 +84,11 @@ FN_TEST(exfat_statx_reports_birth_time)
 	ASSERT_RES(write(test_fd, "test", 4), _ret == 4);
 	ASSERT_SUCC(syscall(SYS_statx, test_fd, "", AT_EMPTY_PATH, STATX_BTIME,
 			    &stx));
-	ASSERT_RES((stx.stx_mask & STATX_BTIME) != 0, _ret);
-	ASSERT_RES(stx.stx_btime.tv_sec != 0 || stx.stx_btime.tv_nsec != 0,
-		   _ret);
+	ASSERT((stx.stx_mask & STATX_BTIME) != 0);
+	ASSERT(stx.stx_btime.tv_sec != 0 || stx.stx_btime.tv_nsec != 0);
 	// Verify that the birth time is within the time window around file creation
-	ASSERT_RES(stx.stx_btime.tv_sec >= before_create.tv_sec - 1, _ret);
-	ASSERT_RES(stx.stx_btime.tv_sec <= after_create.tv_sec + 1, _ret);
+	ASSERT(stx.stx_btime.tv_sec >= before_create.tv_sec - 1);
+	ASSERT(stx.stx_btime.tv_sec <= after_create.tv_sec + 1);
 
 	ASSERT_SUCC(close(test_fd));
 }

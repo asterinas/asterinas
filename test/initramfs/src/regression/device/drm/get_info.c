@@ -12,17 +12,16 @@ FN_BEFORE_ALL(open_card)
 
 FN_TEST(version)
 {
-	drmVersionPtr version = ASSERT_RES(drmGetVersion(card_fd),
-					   _ret != NULL && _ret->name != NULL &&
-						   _ret->date != NULL &&
-						   _ret->desc != NULL);
+	drmVersionPtr version = drmGetVersion(card_fd);
+	ASSERT(version != NULL && version->name != NULL &&
+	       version->date != NULL && version->desc != NULL);
 
-	ASSERT_RES(strlen(version->name),
-		   _ret > 0 && version->name_len == _ret);
-	ASSERT_RES(strlen(version->date),
-		   _ret > 0 && version->date_len == _ret);
-	ASSERT_RES(strlen(version->desc),
-		   _ret > 0 && version->desc_len == _ret);
+	ASSERT(version->name_len > 0 &&
+	       (size_t)version->name_len == strlen(version->name));
+	ASSERT(version->date_len > 0 &&
+	       (size_t)version->date_len == strlen(version->date));
+	ASSERT(version->desc_len > 0 &&
+	       (size_t)version->desc_len == strlen(version->desc));
 	drmFreeVersion(version);
 }
 

@@ -45,7 +45,10 @@ static unsigned long long read_seqnum(void)
 	if (len <= 0)
 		return 0;
 	buffer[len] = '\0';
-	return strtoull(buffer, NULL, 10);
+	errno = 0;
+	unsigned long long seqnum = strtoull(buffer, NULL, 10);
+	ASSERT(errno == 0);
+	return seqnum;
 }
 
 static ssize_t receive_event(char *buffer, size_t capacity)
@@ -110,7 +113,7 @@ FN_TEST(sysfs_environment_and_netlink_delivery)
 		   _ret == sizeof(CHANGE_ACTION) - 1);
 
 	// 3. The counter advances at least once after the write.
-	ASSERT_RES(read_seqnum(), _ret > seqnum_before);
+	ASSERT(read_seqnum() > seqnum_before);
 
 	// 4. The synchronous write has already queued the target event.
 	static const char prefix[] = "change@/devices/virtual/mem/null";

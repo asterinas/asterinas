@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #define _GNU_SOURCE
+#include <pthread.h>
 #include "../../common/test.h"
 #include <poll.h>
 #include <sys/socket.h>
@@ -53,18 +54,18 @@ FN_TEST(duplicate_fd_wakeup)
 				};
 
 				pthread_t writer;
-				ASSERT_SUCC(pthread_create(&writer, NULL,
-							   write_delayed,
-							   &sockets[1]));
+				ASSERT(pthread_create(&writer, NULL,
+						      write_delayed,
+						      &sockets[1]) == 0);
 				int num_ready = !!(masks[i][0] & POLLIN) +
 						!!(masks[i][1] & POLLIN);
 				ASSERT_RES(wait_for_events(fds, use_ppoll),
 					   _ret == num_ready);
-				ASSERT_RES(fds[0].revents,
-					   _ret == (masks[i][0] & POLLIN));
-				ASSERT_RES(fds[1].revents,
-					   _ret == (masks[i][1] & POLLIN));
-				ASSERT_SUCC(pthread_join(writer, NULL));
+				ASSERT(fds[0].revents ==
+				       (masks[i][0] & POLLIN));
+				ASSERT(fds[1].revents ==
+				       (masks[i][1] & POLLIN));
+				ASSERT(pthread_join(writer, NULL) == 0);
 
 				if (use_dup)
 					ASSERT_SUCC(close(fd));
@@ -87,8 +88,8 @@ FN_TEST(duplicate_fd_hangup)
 			{ .fd = fds[0], .events = 0 },
 		};
 		ASSERT_RES(wait_for_events(poll_fds, use_ppoll), _ret == 2);
-		ASSERT_RES(poll_fds[0].revents, _ret == POLLHUP);
-		ASSERT_RES(poll_fds[1].revents, _ret == POLLHUP);
+		ASSERT(poll_fds[0].revents == POLLHUP);
+		ASSERT(poll_fds[1].revents == POLLHUP);
 
 		ASSERT_SUCC(close(fds[0]));
 	}

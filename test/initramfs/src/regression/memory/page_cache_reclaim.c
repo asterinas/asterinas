@@ -3,7 +3,10 @@
 #define _GNU_SOURCE
 
 #include <fcntl.h>
+#include <pthread.h>
 #include <sched.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/param.h>
 #include <sys/sysinfo.h>
@@ -30,7 +33,8 @@ struct worker {
 static void *read_file(void *arg)
 {
 	int index = ((struct worker *)arg)->index;
-	char *buffer = ASSERT_RES(malloc(READ_SIZE), _ret != NULL);
+	char *buffer = malloc(READ_SIZE);
+	ASSERT(buffer != NULL);
 	memset(buffer, 0, READ_SIZE);
 
 	/* Anonymous pages create pressure without filling the reclaim queue. */
@@ -41,8 +45,8 @@ static void *read_file(void *arg)
 	for (size_t offset = start; offset < end; offset += page_size)
 		ballast[offset] = 1;
 
-	ASSERT_RES(pthread_barrier_wait(&ready),
-		   _ret == 0 || _ret == PTHREAD_BARRIER_SERIAL_THREAD);
+	int rc = pthread_barrier_wait(&ready);
+	ASSERT(rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD);
 
 	int reclaim_waits = 0;
 	for (size_t offset = index * READ_SIZE; offset < file_bytes;
@@ -111,15 +115,15 @@ FN_TEST(read_file_under_memory_pressure)
 	file_bytes = (total_bytes / 5 / READ_SIZE + 1) * READ_SIZE;
 	ASSERT_SUCC(ftruncate(fd, file_bytes));
 
-	if (ballast_bytes != 0)
-		ballast = ASSERT_RES(mmap(NULL, ballast_bytes,
-					  PROT_READ | PROT_WRITE,
-					  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
-				     _ret != MAP_FAILED);
+	if (ballast_bytes != 0) {
+		ballast = mmap(NULL, ballast_bytes, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		ASSERT(ballast != MAP_FAILED);
+	}
 
-	struct worker *workers =
-		ASSERT_RES(calloc(num_workers, sizeof(*workers)), _ret != NULL);
-	ASSERT_SUCC(pthread_barrier_init(&ready, NULL, num_workers));
+	struct worker *workers = calloc(num_workers, sizeof(*workers));
+	ASSERT(workers != NULL);
+	ASSERT(pthread_barrier_init(&ready, NULL, num_workers) == 0);
 
 	int index = 0;
 	for (int cpu = 0; cpu < CPU_SETSIZE && index < num_workers; cpu++) {
@@ -133,18 +137,18 @@ FN_TEST(read_file_under_memory_pressure)
 		/* New threads inherit affinity; existing threads need not migrate. */
 		ASSERT_SUCC(sched_setaffinity(0, sizeof(affinity), &affinity));
 		workers[index].index = index;
-		ASSERT_SUCC(pthread_create(&workers[index].thread, NULL,
-					   read_file, &workers[index]));
+		ASSERT(pthread_create(&workers[index].thread, NULL, read_file,
+				      &workers[index]) == 0);
 		index++;
 	}
 	ASSERT_SUCC(sched_setaffinity(0, sizeof(allowed_cpus), &allowed_cpus));
 
 	for (int i = 0; i < num_workers; i++)
-		ASSERT_SUCC(pthread_join(workers[i].thread, NULL));
+		ASSERT(pthread_join(workers[i].thread, NULL) == 0);
 
 	if (ballast_bytes != 0)
 		ASSERT_SUCC(munmap(ballast, ballast_bytes));
 	ASSERT_SUCC(close(fd));
-	ASSERT_SUCC(pthread_barrier_destroy(&ready));
+	ASSERT(pthread_barrier_destroy(&ready) == 0);
 	free(workers);
 }

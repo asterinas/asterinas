@@ -53,11 +53,11 @@ FN_TEST(sched_attr)
 
 	// Test `sched_setattr` with invalid sizes.
 	attr.sched.size = SCHED_ATTR_SIZE_VER0 - 1;
-	TEST(sched_setattr(0, &attr.sched, 0), E2BIG,
-	     attr.sched.size == SCHED_ATTR_SIZE_VER1);
+	ASSERT_ERRNO(sched_setattr(0, &attr.sched, 0), E2BIG);
+	ASSERT(attr.sched.size == SCHED_ATTR_SIZE_VER1);
 	attr.sched.size = PAGE_SIZE + 1;
-	TEST(sched_setattr(0, &attr.sched, 0), E2BIG,
-	     attr.sched.size == SCHED_ATTR_SIZE_VER1);
+	ASSERT_ERRNO(sched_setattr(0, &attr.sched, 0), E2BIG);
+	ASSERT(attr.sched.size == SCHED_ATTR_SIZE_VER1);
 
 	// Test `sched_setattr` with valid sizes.
 	attr.sched.size = SCHED_ATTR_SIZE_VER0;
@@ -73,8 +73,8 @@ FN_TEST(sched_attr)
 
 		attr.sched.size = sizeof(attr.buf);
 		// The size is updated even if `sched_setattr` fails with `E2BIG`.
-		TEST(sched_setattr(0, &attr.sched, 0), E2BIG,
-		     attr.sched.size == SCHED_ATTR_SIZE_VER1);
+		ASSERT_ERRNO(sched_setattr(0, &attr.sched, 0), E2BIG);
+		ASSERT(attr.sched.size == SCHED_ATTR_SIZE_VER1);
 
 		attr.buf[sizeof(struct sched_attr) + i] = 0;
 	}

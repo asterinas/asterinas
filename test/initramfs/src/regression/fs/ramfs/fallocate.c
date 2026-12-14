@@ -132,7 +132,7 @@ FN_TEST(punch_hole_is_cheap)
 			      BIG_SIZE));
 	ASSERT_SUCC(clock_gettime(CLOCK_MONOTONIC, &end));
 
-	ASSERT_RES(elapsed_ms(&begin, &end), _ret <= TIME_LIMIT_MS);
+	ASSERT(elapsed_ms(&begin, &end) <= TIME_LIMIT_MS);
 
 	struct stat st;
 	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == BIG_SIZE);
@@ -198,10 +198,9 @@ FN_TEST(punch_hole_boundaries)
 		ASSERT_RES(pwrite(fd, expected, sizeof(expected), 0),
 			   _ret == sizeof(expected));
 
-		char *mapping = ASSERT_RES(mmap(NULL, sizeof(expected),
-						PROT_READ | PROT_WRITE,
-						MAP_SHARED, fd, 0),
-					   _ret != MAP_FAILED);
+		char *mapping = mmap(NULL, sizeof(expected),
+				     PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		ASSERT(mapping != MAP_FAILED);
 		// Populate writable mappings before punching the hole.
 		memset(mapping, 'X', sizeof(expected));
 

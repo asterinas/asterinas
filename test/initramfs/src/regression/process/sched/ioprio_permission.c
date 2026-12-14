@@ -43,12 +43,12 @@ FN_TEST(ioprio_set_permissions)
 
 		ASSERT_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
 				    BE_PRIORITY));
-		ASSERT_RES(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS,
-				   getppid(), BE_PRIORITY),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
-				   RT_PRIORITY),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS,
+				     getppid(), BE_PRIORITY),
+			     EPERM);
+		ASSERT_ERRNO(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
+				     RT_PRIORITY),
+			     EPERM);
 
 		ASSERT_RES(write(ready[1], &byte, 1), _ret == 1);
 		ASSERT_RES(read(proceed[0], &byte, 1), _ret == 1);

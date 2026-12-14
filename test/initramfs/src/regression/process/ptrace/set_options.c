@@ -160,7 +160,7 @@ FN_TEST(ptrace_trace_exec)
 {
 	PTRACE_SETOPTIONS_TEST(EXEC, tracee_exec);
 
-	ASSERT_RES(eventmsg, _ret == pid);
+	ASSERT(eventmsg == pid);
 	CLEANUP_CHILD();
 }
 
@@ -180,7 +180,7 @@ FN_TEST(ptrace_trace_exit)
 	ASSERT_SUCC(ptrace(PTRACE_GETREGS, pid, 0, &regs));
 #endif
 
-	ASSERT_RES(eventmsg, WIFEXITED(_ret) && WEXITSTATUS(_ret) == 0);
+	ASSERT(WIFEXITED(eventmsg) && WEXITSTATUS(eventmsg) == 0);
 	CLEANUP_CHILD();
 }
 

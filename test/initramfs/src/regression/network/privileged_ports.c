@@ -16,7 +16,7 @@ FN_BEFORE_ALL(init)
 		ASSERT_SUCC(setuid(65534));
 
 	sk_addr.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton("127.0.0.1", &sk_addr.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &sk_addr.sin_addr) == 1);
 }
 
 FN_TEST(tcp_privileged_ports)

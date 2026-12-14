@@ -31,8 +31,8 @@ unsigned long find_symbol_runtime_addr(pid_t pid, const char *file,
 	// PIE is not supported for simplicity.
 	ASSERT_RES(read(fd, &eh, sizeof(eh)),
 		   _ret == sizeof(eh) && eh.e_type != ET_DYN);
-	ASSERT_RES(memcmp(eh.e_ident, ELFMAG, SELFMAG),
-		   _ret == 0 && eh.e_shentsize == sizeof(Elf64_Shdr));
+	ASSERT(memcmp(eh.e_ident, ELFMAG, SELFMAG) == 0 &&
+	       eh.e_shentsize == sizeof(Elf64_Shdr));
 	ASSERT_SUCC(lseek(fd, eh.e_shoff, SEEK_SET));
 
 	// Find `.symtab`.
@@ -42,20 +42,21 @@ unsigned long find_symbol_runtime_addr(pid_t pid, const char *file,
 		if (sh.sh_type == SHT_SYMTAB)
 			symtab = sh;
 	}
-	ASSERT_RES(0, symtab.sh_offset != 0 && symtab.sh_link < eh.e_shnum);
+	ASSERT(symtab.sh_offset != 0 && symtab.sh_link < eh.e_shnum);
 
 	// Use `.symtab`'s `sh_link` to locate the associated string table.
 	unsigned long long strtab_hdr_off =
 		eh.e_shoff +
 		(unsigned long long)symtab.sh_link * eh.e_shentsize;
-	ASSERT_RES(0, strtab_hdr_off >= eh.e_shoff);
+	ASSERT(strtab_hdr_off >= eh.e_shoff);
 	ASSERT_SUCC(lseek(fd, strtab_hdr_off, SEEK_SET));
 	ASSERT_RES(read(fd, &strtab, sizeof(strtab)), _ret == sizeof(strtab));
-	ASSERT_RES(0, strtab.sh_type == SHT_STRTAB && strtab.sh_offset != 0);
+	ASSERT(strtab.sh_type == SHT_STRTAB && strtab.sh_offset != 0);
 
 	// Read all symbol name strings.
 	ASSERT_SUCC(lseek(fd, strtab.sh_offset, SEEK_SET));
-	char *strs = ASSERT_RES(malloc(strtab.sh_size), _ret != NULL);
+	char *strs = malloc(strtab.sh_size);
+	ASSERT(strs != NULL);
 	ASSERT_RES(read(fd, strs, strtab.sh_size), _ret == strtab.sh_size);
 
 	// Iterate symbols and return the matched symbol value.

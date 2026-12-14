@@ -143,10 +143,16 @@ FN_TEST(regset_zero_length_address_validation)
 
 		// Zero-length SET accepts unmapped user addresses, but rejects
 		// addresses outside user space without changing any registers.
-		TEST(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS, &iov),
-		     cases[i].set_errno,
-		     _ret == (cases[i].set_errno ? -1 : 0) &&
-			     iov.iov_base == cases[i].base && iov.iov_len == 0);
+		if (cases[i].set_errno) {
+			ASSERT_ERRNO(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS,
+					    &iov),
+				     cases[i].set_errno);
+		} else {
+			ASSERT_RES(ptrace(PTRACE_SETREGSET, pid, NT_PRSTATUS,
+					  &iov),
+				   _ret == 0);
+		}
+		ASSERT(iov.iov_base == cases[i].base && iov.iov_len == 0);
 		ASSERT_RES(ptrace(PTRACE_GETREGS, pid, 0, &after),
 			   _ret == 0 && memcmp(&before, &after,
 					       sizeof(before)) == 0);
@@ -224,9 +230,9 @@ FN_TEST(regset_prfpreg_rejects_invalid_writes)
 	invalid = original;
 	invalid.cwd ^= X87_ROUND_DOWN;
 	iov = (struct iovec){ &invalid, sizeof(unsigned long) };
-	TEST(ptrace(PTRACE_SETREGSET, pid, NT_PRFPREG, &iov), EINVAL,
-	     _ret == -1 && iov.iov_len == sizeof(unsigned long) &&
-		     iov.iov_base == &invalid);
+	ASSERT_ERRNO(ptrace(PTRACE_SETREGSET, pid, NT_PRFPREG, &iov), EINVAL);
+	ASSERT(iov.iov_len == sizeof(unsigned long) &&
+	       iov.iov_base == &invalid);
 	struct iovec read_iov = { &actual, sizeof(actual) };
 	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &read_iov),
 		   _ret == 0 && read_iov.iov_len == sizeof(actual) &&
@@ -237,9 +243,8 @@ FN_TEST(regset_prfpreg_rejects_invalid_writes)
 	invalid.mxcsr |= 1U << 31;
 	invalid.mxcr_mask = UINT32_MAX;
 	iov = (struct iovec){ &invalid, sizeof(invalid) };
-	TEST(ptrace(PTRACE_SETREGSET, pid, NT_PRFPREG, &iov), EINVAL,
-	     _ret == -1 && iov.iov_len == sizeof(invalid) &&
-		     iov.iov_base == &invalid);
+	ASSERT_ERRNO(ptrace(PTRACE_SETREGSET, pid, NT_PRFPREG, &iov), EINVAL);
+	ASSERT(iov.iov_len == sizeof(invalid) && iov.iov_base == &invalid);
 
 	// Rejected writes must leave the register image unchanged.
 	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &read_iov),
@@ -320,8 +325,8 @@ FN_TEST(regset_prfpreg_read_write)
 				       "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
 				       "xmm11", "xmm12", "xmm13", "xmm14",
 				       "xmm15");
-			ASSERT_RES(fpregs_equal(&read_only, &initial), _ret);
-			ASSERT_RES(fpregs_equal(&written, &modified), _ret);
+			ASSERT(fpregs_equal(&read_only, &initial));
+			ASSERT(fpregs_equal(&written, &modified));
 			_exit(0);
 		}
 

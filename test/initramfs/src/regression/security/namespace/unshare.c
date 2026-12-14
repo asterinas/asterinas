@@ -36,13 +36,13 @@ FN_TEST(single_thread_flags)
 	ASSERT_SUCC(unshare(CLONE_VM | CLONE_SIGHAND | CLONE_THREAD));
 
 	pthread_t thread_id;
-	ASSERT_SUCC(pthread_create(&thread_id, NULL, sleep_1s_thread, NULL));
+	ASSERT(pthread_create(&thread_id, NULL, sleep_1s_thread, NULL) == 0);
 
 	ASSERT_ERRNO(unshare(CLONE_VM), EINVAL);
 	ASSERT_ERRNO(unshare(CLONE_SIGHAND), EINVAL);
 	ASSERT_ERRNO(unshare(CLONE_THREAD), EINVAL);
 
-	ASSERT_SUCC(pthread_join(thread_id, NULL));
+	ASSERT(pthread_join(thread_id, NULL) == 0);
 
 	ASSERT_SUCC(unshare(CLONE_VM));
 	ASSERT_SUCC(unshare(CLONE_SIGHAND));
@@ -86,9 +86,9 @@ FN_TEST(unshare_files)
 		open(TEST_FILENAME, O_CREAT | O_RDWR | O_TRUNC, 0644));
 	ASSERT_SUCC(fstat(test_fd, &stat1));
 
-	ASSERT_SUCC(pthread_create(&thread_id, NULL, unshare_files_thread,
-				   (void *)(intptr_t)test_fd));
-	ASSERT_SUCC(pthread_join(thread_id, NULL));
+	ASSERT(pthread_create(&thread_id, NULL, unshare_files_thread,
+			      (void *)(intptr_t)test_fd) == 0);
+	ASSERT(pthread_join(thread_id, NULL) == 0);
 
 	ASSERT_RES(fstat(test_fd, &stat2), stat1.st_ino == stat2.st_ino);
 	ASSERT_SUCC(close(test_fd));
@@ -103,7 +103,7 @@ void *unshare_fs_thread(void *arg)
 	ASSERT_SUCC(unshare(CLONE_FS));
 
 	ASSERT_SUCC(chdir(THREAD_CWD));
-	ASSERT_SUCC(getcwd((char *)arg, CWD_BUF_SIZE));
+	ASSERT(getcwd((char *)arg, CWD_BUF_SIZE) != NULL);
 
 	return NULL;
 }
@@ -113,15 +113,15 @@ FN_TEST(unshare_fs)
 	char cwd_buf1[CWD_BUF_SIZE], cwd_buf2[CWD_BUF_SIZE];
 	pthread_t thread_id;
 
-	ASSERT_RES(getcwd(cwd_buf1, CWD_BUF_SIZE),
-		   strcmp(cwd_buf1, THREAD_CWD) != 0);
+	ASSERT(getcwd(cwd_buf1, CWD_BUF_SIZE) != NULL &&
+	       strcmp(cwd_buf1, THREAD_CWD) != 0);
 
-	ASSERT_SUCC(pthread_create(&thread_id, NULL, unshare_fs_thread,
-				   (void *)cwd_buf2));
+	ASSERT(pthread_create(&thread_id, NULL, unshare_fs_thread,
+			      (void *)cwd_buf2) == 0);
 
-	ASSERT_RES(pthread_join(thread_id, NULL),
-		   strcmp(cwd_buf2, THREAD_CWD) == 0);
+	ASSERT(pthread_join(thread_id, NULL) == 0 &&
+	       strcmp(cwd_buf2, THREAD_CWD) == 0);
 
-	ASSERT_RES(getcwd(cwd_buf2, CWD_BUF_SIZE),
-		   strcmp(cwd_buf1, cwd_buf2) == 0);
+	ASSERT(getcwd(cwd_buf2, CWD_BUF_SIZE) != NULL &&
+	       strcmp(cwd_buf1, cwd_buf2) == 0);
 }

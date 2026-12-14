@@ -93,7 +93,8 @@ FN_BEFORE_ALL(setup)
 
 	ASSERT_SUCC(sigaction(SIGUSR1, &sa, NULL));
 
-	g_alt_stack_base = ASSERT_SUCC(malloc(ALT_STACK_SIZE));
+	g_alt_stack_base = malloc(ALT_STACK_SIZE);
+	ASSERT(g_alt_stack_base != NULL);
 }
 
 FN_TEST(default_stack)

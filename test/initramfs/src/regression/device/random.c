@@ -42,8 +42,9 @@ FN_TEST(short_rw)
 
 	fd = ASSERT_SUCC(open("/dev/random", O_RDONLY));
 
-	buf = ASSERT_SUCC(mmap(NULL, PAGE_SIZE * 3, PROT_READ | PROT_WRITE,
-			       MAP_ANONYMOUS | MAP_PRIVATE, -1, 0));
+	buf = mmap(NULL, PAGE_SIZE * 3, PROT_READ | PROT_WRITE,
+		   MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+	ASSERT(buf != MAP_FAILED);
 	ASSERT_SUCC(munmap(buf + PAGE_SIZE * 2, PAGE_SIZE));
 
 	// Invalid address

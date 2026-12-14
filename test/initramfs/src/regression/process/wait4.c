@@ -180,8 +180,8 @@ void child_process()
 {
 	pthread_t t1, t2;
 
-	ASSERT_RES(pthread_create(&t1, NULL, thread_func, NULL), _ret == 0);
-	ASSERT_RES(pthread_create(&t2, NULL, thread_func, NULL), _ret == 0);
+	ASSERT(pthread_create(&t1, NULL, thread_func, NULL) == 0);
+	ASSERT(pthread_create(&t2, NULL, thread_func, NULL) == 0);
 
 	pthread_join(t1, NULL);
 	pthread_join(t2, NULL);

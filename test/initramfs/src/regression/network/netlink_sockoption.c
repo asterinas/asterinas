@@ -156,8 +156,8 @@ FN_TEST_FOREACH_PROTO(strict_check_socket_option, sock_fd)
 					NETLINK_GET_STRICT_CHK, &output,
 					&value_len),
 			     EINVAL);
-		ASSERT_RES(memcmp(&output, &sentinel, sizeof(output)),
-			   _ret == 0 && value_len == len);
+		ASSERT(memcmp(&output, &sentinel, sizeof(output)) == 0 &&
+		       value_len == len);
 		ASSERT_ERRNO(getsockopt(sock_fd, SOL_NETLINK,
 					NETLINK_GET_STRICT_CHK, NULL,
 					&value_len),

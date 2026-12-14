@@ -28,21 +28,22 @@ FN_TEST(seekdir_resumes_after_entry)
 	int fd = ASSERT_SUCC(creat(TEST_FILE, 0644));
 	ASSERT_SUCC(close(fd));
 
-	DIR *dir = ASSERT_SUCC(opendir(TEST_DIR));
+	DIR *dir = opendir(TEST_DIR);
+	ASSERT(dir != NULL);
 	for (size_t i = 0; i < nr_entries; ++i) {
-		ASSERT_RES(readdir(dir),
-			   _ret != NULL &&
-				   strcmp(_ret->d_name, entries[i]) == 0);
+		struct dirent *entry = readdir(dir);
+		ASSERT(entry != NULL && strcmp(entry->d_name, entries[i]) == 0);
 		offsets[i] = ASSERT_RES(telldir(dir), _ret >= 0);
 	}
 
 	for (size_t i = 0; i < nr_entries; ++i) {
 		seekdir(dir, offsets[i]);
-		ASSERT_RES(readdir(dir),
-			   i + 1 == nr_entries ?
-				   _ret == NULL :
-				   _ret != NULL && strcmp(_ret->d_name,
-							  entries[i + 1]) == 0);
+		errno = 0;
+		struct dirent *entry = readdir(dir);
+		ASSERT(i + 1 == nr_entries ?
+			       entry == NULL && errno == 0 :
+			       entry != NULL && strcmp(entry->d_name,
+						       entries[i + 1]) == 0);
 	}
 
 	ASSERT_SUCC(closedir(dir));
@@ -62,8 +63,9 @@ FN_TEST(getdents_with_faulting_buffer)
 	int buf_fd = ASSERT_SUCC(
 		open(UNCACHED_FILE, O_RDWR | O_CREAT | O_DIRECT, 0644));
 	ASSERT_RES(pwrite(buf_fd, page, PAGE_SIZE, 0), _ret == PAGE_SIZE);
-	char *buf = ASSERT_SUCC(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE,
-				     MAP_SHARED, buf_fd, 0));
+	char *buf = mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
+			 buf_fd, 0);
+	ASSERT(buf != MAP_FAILED);
 	ASSERT_SUCC(close(buf_fd));
 
 	ASSERT_SUCC(mkdir(TEST_DIR, 0755));

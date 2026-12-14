@@ -58,12 +58,12 @@ static long count_invalid_reads(void)
 FN_TEST(read_never_reports_unwritten_bytes)
 {
 	pthread_t writer;
-	ASSERT_SUCC(pthread_create(&writer, NULL, truncate_and_rewrite, NULL));
+	ASSERT(pthread_create(&writer, NULL, truncate_and_rewrite, NULL) == 0);
 
 	ASSERT_RES(count_invalid_reads(), _ret == 0);
 
 	stop_requested = 1;
-	ASSERT_SUCC(pthread_join(writer, NULL));
+	ASSERT(pthread_join(writer, NULL) == 0);
 }
 
 FN_AFTER_ALL(cleanup)

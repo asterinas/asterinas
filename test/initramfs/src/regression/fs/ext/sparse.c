@@ -64,7 +64,8 @@ FN_TEST(sparse_direct_hole_zero)
 	const char *path = BASE_DIR "/sparse_direct";
 	char *buf;
 
-	buf = ASSERT_RES(aligned_alloc(PAGE_SIZE, PAGE_SIZE), _ret != NULL);
+	buf = aligned_alloc(PAGE_SIZE, PAGE_SIZE);
+	ASSERT(buf != NULL);
 
 	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
 	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE * 4));
@@ -115,9 +116,9 @@ FN_TEST(buffered_write_preserves_shared_mapping_tail)
 	const char *path = BASE_DIR "/shared_mapping_tail";
 	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
 	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE * 3));
-	char *mapping =
-		ASSERT_SUCC(mmap(NULL, PAGE_SIZE * 3, PROT_READ | PROT_WRITE,
-				 MAP_SHARED, fd, 0));
+	char *mapping = mmap(NULL, PAGE_SIZE * 3, PROT_READ | PROT_WRITE,
+			     MAP_SHARED, fd, 0);
+	ASSERT(mapping != MAP_FAILED);
 	memset(mapping + PAGE_SIZE + 200, 0x5a, 32);
 	char payload[100], readback[32];
 	memset(payload, 0xa5, sizeof(payload));

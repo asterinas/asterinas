@@ -55,7 +55,7 @@ FN_TEST(execveat_cloexec)
 		   _ret == 0);
 	ASSERT_SUCC(close(executable_fd));
 
-	ASSERT_RES(mkdtemp(test_dir), _ret != NULL);
+	ASSERT(mkdtemp(test_dir) != NULL);
 	ASSERT_RES(snprintf(script_path, sizeof(script_path), "%s/script",
 			    test_dir),
 		   _ret > 0 && (size_t)_ret < sizeof(script_path));

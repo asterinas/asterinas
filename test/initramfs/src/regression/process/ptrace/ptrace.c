@@ -44,7 +44,7 @@ static int read_tracer_pid(pid_t pid)
 
 	snprintf(path, sizeof(path), "/proc/%d/status", pid);
 	status_file = fopen(path, "r");
-	ASSERT_RES(0, status_file != NULL);
+	ASSERT(status_file != NULL);
 
 	while (fgets(line, sizeof(line), status_file) != NULL) {
 		if (strncmp(line, "TracerPid:\t", 11) == 0) {
@@ -413,7 +413,7 @@ FN_TEST(ptrace_multiple_tracees)
 				break;
 			}
 		}
-		ASSERT_RES(found, _ret == 1);
+		ASSERT(found == 1);
 		stop_count++;
 	}
 
@@ -434,7 +434,7 @@ FN_TEST(ptrace_multiple_tracees)
 				break;
 			}
 		}
-		ASSERT_RES(found, _ret == 1);
+		ASSERT(found == 1);
 		exit_count++;
 	}
 }
@@ -443,8 +443,9 @@ FN_TEST(ptrace_kill_from_signal_stop)
 {
 	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
 
-	int *flag = ASSERT_SUCC(mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-				     MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	int *flag = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+			 MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	ASSERT(flag != MAP_FAILED);
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
@@ -517,10 +518,9 @@ FN_TEST(ptrace_peek_poke_data)
 	if (pid == 0) {
 		ASSERT_SUCC(close(pipefd[0]));
 
-		unsigned long *word =
-			ASSERT_RES(mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
-				   _ret != MAP_FAILED);
+		unsigned long *word = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+					   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		ASSERT(word != MAP_FAILED);
 		*word = 0x0123456789abcdefUL;
 
 		unsigned long addr = (unsigned long)word;
@@ -556,16 +556,20 @@ FN_TEST(ptrace_peek_poke_data)
 
 	unsigned long proc_word = read_proc_mem_word(proc_mem_fd, addr);
 
-	ASSERT_RES(ptrace(PTRACE_PEEKDATA, pid, (void *)addr, 0),
-		   _ret == proc_word);
-	ASSERT_RES(ptrace(PTRACE_PEEKTEXT, pid, (void *)addr, 0),
-		   _ret == proc_word);
+	errno = 0;
+	unsigned long data = ptrace(PTRACE_PEEKDATA, pid, (void *)addr, 0);
+	int data_errno = errno;
+	ASSERT(data_errno == 0 && data == proc_word);
+	errno = 0;
+	unsigned long text = ptrace(PTRACE_PEEKTEXT, pid, (void *)addr, 0);
+	int text_errno = errno;
+	ASSERT(text_errno == 0 && text == proc_word);
 
 	unsigned long new_value = 0x0fedcba987654321UL;
 	ASSERT_SUCC(ptrace(PTRACE_POKEDATA, pid, (void *)addr, new_value));
-	ASSERT_RES(read_proc_mem_word(proc_mem_fd, addr), _ret == new_value);
+	ASSERT(read_proc_mem_word(proc_mem_fd, addr) == new_value);
 	ASSERT_SUCC(ptrace(PTRACE_POKETEXT, pid, (void *)addr, new_value));
-	ASSERT_RES(read_proc_mem_word(proc_mem_fd, addr), _ret == new_value);
+	ASSERT(read_proc_mem_word(proc_mem_fd, addr) == new_value);
 
 	ASSERT_SUCC(close(proc_mem_fd));
 	ASSERT_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
@@ -611,6 +615,6 @@ FN_TEST(ptrace_traceme_without_cap_sys_ptrace)
 	if (old_scope != YAMA_SCOPE_RELATIONAL) {
 		write_yama_scope(old_scope);
 	}
-	ASSERT_RES(waited, _ret == tracer && WIFEXITED(status) &&
-				   WEXITSTATUS(status) == 0);
+	ASSERT(waited == tracer && WIFEXITED(status) &&
+	       WEXITSTATUS(status) == 0);
 }

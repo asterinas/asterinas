@@ -20,11 +20,10 @@ static void setup_overlay_tree(void)
 
 static void cleanup_overlay_tree(void)
 {
-	ASSERT_RES(unlink(UPPER_DIR "/" TARGET_DIR_NAME "/" LINK_NAME),
-		   _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(UPPER_DIR "/" TARGET_DIR_NAME "/" LINK_NAME) == 0 ||
+	       errno == ENOENT);
 	ASSERT_SUCC(rmdir(UPPER_DIR "/" TARGET_DIR_NAME));
-	ASSERT_RES(unlink(UPPER_DIR "/" SOURCE_NAME),
-		   _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(UPPER_DIR "/" SOURCE_NAME) == 0 || errno == ENOENT);
 	ASSERT_SUCC(unlink(LOWER_DIR "/" SOURCE_NAME));
 
 	remove_overlay_dirs();
@@ -47,8 +46,8 @@ FN_TEST(link_lower_file)
 	ASSERT_SUCC(stat(MERGED_DIR "/" SOURCE_NAME, &st_source));
 	ASSERT_SUCC(
 		stat(MERGED_DIR "/" TARGET_DIR_NAME "/" LINK_NAME, &st_link));
-	ASSERT_RES(st_source.st_dev, _ret == st_link.st_dev);
-	ASSERT_RES(st_source.st_ino, _ret == st_link.st_ino);
+	ASSERT(st_source.st_dev == st_link.st_dev);
+	ASSERT(st_source.st_ino == st_link.st_ino);
 }
 
 FN_AFTER_ALL(cleanup)

@@ -20,7 +20,7 @@
 
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) == 0 || errno == EEXIST);
 }
 
 FN_TEST(getcwd_small_buffer_returns_erange)
