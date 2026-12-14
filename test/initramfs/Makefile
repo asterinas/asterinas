@@ -56,7 +56,12 @@ XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test.img
 XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch.img
 XFSTESTS_FS_TYPE ?= ext2
 XFSTESTS_DISK_SIZE ?= 12G
+EROFS_SCRATCH_IMAGE := $(BUILD_DIR)/erofs_scratch.img
+EROFS_SCRATCH2_IMAGE := $(BUILD_DIR)/erofs_scratch2.img
+EROFS_MATERIALS_IMAGE := $(BUILD_DIR)/erofs_materials.img
+EROFS_HOST_TOOLS := $(BUILD_DIR)/erofs-host-tools
 include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
+include $(CUR_DIR)/src/conformance/erofs/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
 ifeq ($(BENCHMARK), none)
@@ -94,12 +99,16 @@ initramfs-boot-images: $(INITRAMFS_IMAGE) data-disk-images
 endif
 
 .PHONY: data-disk-images
-ifeq ($(TARGET_ARCH), loongarch64)
 data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE)
-else ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
-data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
-else
-data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+
+ifneq ($(TARGET_ARCH), loongarch64)
+data-disk-images: $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+
+ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
+data-disk-images: $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
+else ifeq ($(EROFS_NEEDS_BLOCK_DEVICES), true)
+data-disk-images: $(EROFS_MATERIALS_IMAGE) $(EROFS_SCRATCH_IMAGE) $(EROFS_SCRATCH2_IMAGE)
+endif
 endif
 
 .PHONY: $(INITRAMFS_IMAGE)
@@ -156,6 +165,8 @@ x86_64_pkgs:
 		-A benchmark.schbench \
 		-A benchmark.sqlite-speedtest1 \
 		-A benchmark.sysbench \
+		-A conformance.erofs \
+		-A conformance.erofsHost \
 		-A conformance.gvisor \
 		-A conformance.kselftest \
 		-A conformance.ltp \
@@ -257,6 +268,25 @@ $(XFSTESTS_SCRATCH_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@truncate -s $(XFSTESTS_DISK_SIZE) $@
 	@$(XFSTESTS_MKFS) $@
+
+.PHONY: $(EROFS_MATERIALS_IMAGE) $(EROFS_SCRATCH_IMAGE) $(EROFS_SCRATCH2_IMAGE)
+
+$(EROFS_MATERIALS_IMAGE):
+	@mkdir -p $(BUILD_DIR)
+	@nix-build \
+		--tarball-ttl $(NIXPKGS_CACHE_TTL) \
+		$(NIX_QUIET) \
+		--out-link $(EROFS_HOST_TOOLS) \
+		nix -A conformance.erofsHost
+	@$(EROFS_HOST_TOOLS)/erofs/prepare.sh "$@" "$(CONFORMANCE_TEST_SELECTOR)"
+
+$(EROFS_SCRATCH_IMAGE):
+	@mkdir -p $(BUILD_DIR)
+	@truncate -s $(EROFS_DISK_SIZE) $@
+
+$(EROFS_SCRATCH2_IMAGE):
+	@mkdir -p $(BUILD_DIR)
+	@truncate -s $(EROFS_DISK_SIZE) $@
 
 .PHONY: format
 format:

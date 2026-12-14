@@ -70,6 +70,7 @@ CONFORMANCE_TEST_EXTRA_BLOCKLISTS ?= ""
 # - ltp:       a syscall testcase id, e.g. `rename01`.
 # - pjdfstest: a test case path, e.g. `rename/24.t`.
 # - xfstests:  a test id, e.g. `generic/001`.
+# - erofs:     a test id, e.g. `erofs/002`.
 CONFORMANCE_TEST_SELECTOR ?= ""
 # gVisor-only positive gtest filter, applied inside one selected gVisor test
 # binary, e.g. `EpollTest.CloseFile:EpollTest.Oneshot`.
@@ -156,6 +157,8 @@ CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_FS_TYPE=$(XFSTESTS_FS_TYPE)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_RUNLIST=$(XFSTESTS_RUNLIST)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_TEST_DEV=$(XFSTESTS_TEST_DEV)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="XFSTESTS_SCRATCH_DEV=$(XFSTESTS_SCRATCH_DEV)"
+else ifeq ($(CONFORMANCE_TEST_SUITE), erofs)
+include test/initramfs/src/conformance/erofs/build_config.mk
 endif
 ifeq ($(CONFORMANCE_TEST_SUITE), pjdfstest)
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="PJDFSTEST_FS_TYPE=$(PJDFSTEST_FS_TYPE)"
