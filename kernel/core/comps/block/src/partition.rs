@@ -125,6 +125,15 @@ impl GptHeader {
     fn check_signature(&self) -> bool {
         &self.signature.to_le_bytes() == b"EFI PART"
     }
+
+    // This parser reads a whole number of entries from each sector.
+    fn entries_per_sector(&self) -> Option<usize> {
+        let size = self.size_of_partition_entry as usize;
+        if !size.is_power_of_two() || size > SECTOR_SIZE {
+            return None;
+        }
+        Some(SECTOR_SIZE / size)
+    }
 }
 
 /// A GPT (GUID Partition Table) partition entry.
@@ -224,7 +233,9 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     // TODO: Check the CRC32 of the header and the partition entries, check the backup GPT header.
 
     let entry_size = gpt.size_of_partition_entry as usize;
-    let entries_per_sector = SECTOR_SIZE / entry_size;
+    let Some(entries_per_sector) = gpt.entries_per_sector() else {
+        return partitions;
+    };
     let total_sectors = gpt.nr_partition_entries as usize / entries_per_sector;
     for i in 0..total_sectors {
         let mut buf = [0u8; SECTOR_SIZE];
@@ -243,6 +254,36 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     }
 
     partitions
+}
+
+#[cfg(ktest)]
+mod entry_count_tests {
+    use ostd::prelude::ktest;
+    use ostd_pod::FromZeros;
+
+    use super::*;
+
+    #[ktest]
+    fn gpt_rejects_invalid_entry_sizes() {
+        let mut header = GptHeader::new_zeroed();
+        for size in [0, 192, (SECTOR_SIZE * 2) as u32] {
+            header.size_of_partition_entry = size;
+            assert_eq!(header.entries_per_sector(), None);
+        }
+    }
+
+    #[ktest]
+    fn gpt_accepts_valid_entry_sizes() {
+        let mut header = GptHeader::new_zeroed();
+        for (size, expected) in [
+            (size_of::<GptEntry>() as u32, 4),
+            (256, 2),
+            (SECTOR_SIZE as u32, 1),
+        ] {
+            header.size_of_partition_entry = size;
+            assert_eq!(header.entries_per_sector(), Some(expected));
+        }
+    }
 }
 
 #[derive(Debug)]
