@@ -819,7 +819,7 @@ listxattr03
 # llistxattr02
 llistxattr03
 
-# llseek01
+llseek01
 llseek02
 llseek03
 
