@@ -38,7 +38,7 @@ impl FileSystem for Ext2 {
     }
 
     fn root_inode(&self) -> Arc<dyn Inode> {
-        self.root_inode().unwrap()
+        self.root_inode()
     }
 
     fn sb(&self) -> SuperBlock {
