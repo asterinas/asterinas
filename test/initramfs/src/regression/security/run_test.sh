@@ -4,6 +4,8 @@
 
 set -e
 
+./apparmor/policy_control
+
 ./capability/ambient
 ./capability/capabilities
 ./capability/capset
