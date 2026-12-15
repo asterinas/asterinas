@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#define _GNU_SOURCE
 #include <unistd.h>
 #include <sys/signal.h>
 #include <sys/socket.h>
 #include <sys/poll.h>
+#include <sys/mman.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -323,13 +325,14 @@ FN_TEST(sendmsg_and_recvmsg_bad_buffer)
 	msg.msg_iovlen = 2;
 	TEST_ERRNO(sendmsg(sk_connected, &msg, 0), EFAULT);
 
-	// TEST CASE 2: Receive via a partially bad receive buffer
+	// TEST CASE 2: Receive via a fully or partially bad receive buffer
 
 	iov[0].iov_base = good_buffer;
 	iov[0].iov_len = strlen(good_buffer);
 	msg.msg_iov = iov;
 	msg.msg_iovlen = 1;
 
+	TEST_RES(sendmsg(sk_connected, &msg, 0), _ret == strlen(good_buffer));
 	TEST_RES(sendmsg(sk_connected, &msg, 0), _ret == strlen(good_buffer));
 	TEST_RES(sendmsg(sk_connected, &msg, 0), _ret == strlen(good_buffer));
 	TEST_RES(sendmsg(sk_connected, &msg, 0), _ret == strlen(good_buffer));
@@ -341,6 +344,10 @@ FN_TEST(sendmsg_and_recvmsg_bad_buffer)
 	iov[0].iov_base = recv_buffer;
 	iov[0].iov_len = 1;
 	TEST_RES(recvmsg(sk_bound, &msg, 0), _ret == 1);
+
+	iov[0].iov_base = (char *)1;
+	iov[0].iov_len = 4096;
+	TEST_ERRNO(recvmsg(sk_bound, &msg, 0), EFAULT);
 
 	iov[0].iov_base = recv_buffer;
 	iov[0].iov_len = 1;
@@ -360,6 +367,91 @@ FN_TEST(sendmsg_and_recvmsg_bad_buffer)
 	iov[1].iov_len = 1;
 	msg.msg_iovlen = 2;
 	TEST_RES(recvmsg(sk_bound, &msg, 0), _ret == strlen(good_buffer));
+
+	// A partially or fully bad buffer still dequeues the received packet.
+	// Therefore, no more packets can be received.
+	TEST_ERRNO(recvmsg(sk_bound, &msg, 0), EAGAIN);
+}
+END_TEST()
+
+FN_TEST(sendmsg_and_recvmsg_large_buffer)
+{
+	const size_t buffer_size = 65536;
+	const size_t valid_sizes[] = { 1400, 65535 /* Ethernet */ -
+						     20 /* IP */ -
+						     8 /* UDP */ };
+	const size_t too_long_size = 65535 - 20 - 8 + 1;
+
+	char *send_buffer, *recv_buffer;
+
+	send_buffer = malloc(buffer_size);
+	recv_buffer = malloc(buffer_size);
+
+	memset(send_buffer, 'i', buffer_size);
+	memset(recv_buffer, 'j', buffer_size);
+
+	sk_addr.sin_port = C_PORT;
+
+	for (size_t i = 0; i < sizeof(valid_sizes) / sizeof(valid_sizes[0]);
+	     ++i) {
+		size_t size = valid_sizes[i];
+
+		memset(send_buffer, 'x', size);
+		TEST_RES(sendto(sk_connected, send_buffer, size, 0,
+				(struct sockaddr *)&sk_addr, sizeof(sk_addr)),
+			 _ret == size);
+	}
+
+	sleep(1);
+
+	for (size_t i = 0; i < sizeof(valid_sizes) / sizeof(valid_sizes[0]);
+	     ++i) {
+		size_t size = valid_sizes[i];
+
+		memset(recv_buffer, 'y', size);
+		TEST_RES(recv(sk_bound, recv_buffer, size, 0),
+			 _ret == size &&
+				 memcmp(send_buffer, recv_buffer, size) == 0);
+	}
+
+	TEST_ERRNO(sendto(sk_connected, send_buffer, too_long_size, 0,
+			  (struct sockaddr *)&sk_addr, sizeof(sk_addr)),
+		   EMSGSIZE);
+
+	free(send_buffer);
+	free(recv_buffer);
+}
+END_TEST()
+
+FN_TEST(sendmsg_and_recvmsg_disk_buffer)
+{
+	static char buf[4096] __attribute__((aligned(4096)));
+
+	int fd;
+	char *mapped;
+
+	fd = TEST_SUCC(open("/ext2/payload",
+			    O_DIRECT | O_RDWR | O_TRUNC | O_CREAT, 0644));
+	mapped = TEST_SUCC(
+		mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+
+	buf[0] = 'x';
+	buf[1] = 'y';
+	TEST_RES(write(fd, buf, sizeof(buf)), _ret == sizeof(buf));
+
+	TEST_RES(sendto(sk_connected, mapped, 1, 0, (struct sockaddr *)&sk_addr,
+			sizeof(sk_addr)),
+		 _ret == 1);
+	sleep(1);
+	TEST_RES(recv(sk_bound, mapped + 1, 1, 0), _ret == 1);
+
+	TEST_SUCC(lseek(fd, 0, SEEK_SET));
+	TEST_RES(read(fd, buf, sizeof(buf)),
+		 _ret == sizeof(buf) && buf[0] == 'x' && buf[1] == 'x');
+
+	TEST_SUCC(munmap(mapped, 4096));
+	TEST_SUCC(close(fd));
+	TEST_SUCC(unlink("/ext2/payload"));
 }
 END_TEST()
 
@@ -378,31 +470,6 @@ FN_TEST(self_connect)
 	TEST_RES(read(sk, buf, 5), _ret == 5 && memcmp(buf, "hello", 5) == 0);
 
 	TEST_SUCC(close(sk));
-}
-END_TEST()
-
-FN_TEST(send_and_recv_large_buffer)
-{
-	int receiver = TEST_SUCC(socket(PF_INET, SOCK_DGRAM, 0));
-	int sender = TEST_SUCC(socket(PF_INET, SOCK_DGRAM, 0));
-	char send_buf[1400], receive_buf[sizeof(send_buf)];
-
-	sk_addr.sin_port = htons(8083);
-	TEST_SUCC(bind(receiver, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
-	TEST_SUCC(
-		connect(sender, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
-
-	memset(send_buf, 'x', sizeof(send_buf));
-	TEST_RES(send(sender, send_buf, sizeof(send_buf), 0),
-		 _ret == sizeof(send_buf));
-
-	memset(receive_buf, 'y', sizeof(receive_buf));
-	TEST_RES(recv(receiver, receive_buf, sizeof(receive_buf), 0),
-		 _ret == sizeof(receive_buf));
-	TEST_RES(memcmp(send_buf, receive_buf, sizeof(receive_buf)), _ret == 0);
-
-	TEST_SUCC(close(receiver));
-	TEST_SUCC(close(sender));
 }
 END_TEST()
 
