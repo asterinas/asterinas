@@ -36,6 +36,16 @@ use crate::{
 /// The number of virtio block devices, used to assign minor device numbers.
 static NR_BLOCK_DEVICE: AtomicU32 = AtomicU32::new(0);
 
+fn max_data_segments(features: BlockFeatures, seg_max: u32) -> usize {
+    if !features.contains(BlockFeatures::SEG_MAX) {
+        return 1;
+    }
+
+    // Reserve one descriptor each for the request header and status byte.
+    let queue_capacity = (DeviceInner::QUEUE_SIZE - 2) as usize;
+    (seg_max as usize).clamp(1, queue_capacity)
+}
+
 #[derive(Debug)]
 pub struct BlockDevice {
     device: Arc<DeviceInner>,
@@ -71,7 +81,7 @@ impl BlockDevice {
 
     /// Creates a new VirtIO-Block driver and registers it.
     pub(crate) fn init(device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
-        let device = DeviceInner::init(device_transport)?;
+        let (device, max_segments) = DeviceInner::init(device_transport)?;
 
         let index = NR_BLOCK_DEVICE.fetch_add(1, Ordering::Relaxed);
         let id = DeviceId::new(
@@ -82,11 +92,7 @@ impl BlockDevice {
 
         let block_device = Arc::new(BlockDevice {
             device,
-            // Each bio request includes an additional 1 request and 1 response descriptor,
-            // therefore this upper bound is set to (QUEUE_SIZE - 2).
-            queue: BioRequestSingleQueue::with_max_nr_segments_per_bio(
-                (DeviceInner::QUEUE_SIZE - 2) as usize,
-            ),
+            queue: BioRequestSingleQueue::with_max_nr_segments_per_bio(max_segments),
             id,
             name,
             partition_manager: PartitionManager::new(),
@@ -157,7 +163,9 @@ impl DeviceInner {
     const QUEUE_SIZE: u16 = 64;
 
     /// Creates and inits the device.
-    fn init(mut device_transport: DeviceTransport) -> Result<Arc<Self>, VirtioDeviceError> {
+    fn init(
+        mut device_transport: DeviceTransport,
+    ) -> Result<(Arc<Self>, usize), VirtioDeviceError> {
         let config_manager = VirtioBlockConfig::new_manager(device_transport.as_ref());
 
         let config = config_manager.read_config();
@@ -228,7 +236,7 @@ impl DeviceInner {
             transport.finish_init();
         }
 
-        Ok(device)
+        Ok((device, max_data_segments(features, config.seg_max)))
     }
 
     /// Handles the IRQ issued from the device.
@@ -523,5 +531,25 @@ impl Default for BlockResp {
         Self {
             status: RespStatus::_NotReady as _,
         }
+    }
+}
+
+#[cfg(ktest)]
+mod tests {
+    use ostd::prelude::*;
+
+    use super::{BlockDevice, BlockFeatures, DeviceInner, max_data_segments};
+
+    #[ktest]
+    fn max_data_segments_respects_negotiated_and_queue_limits() {
+        let limit = BlockFeatures::SEG_MAX;
+        let queue_capacity = (DeviceInner::QUEUE_SIZE - 2) as usize;
+        assert_eq!(BlockDevice::negotiate_features(limit.bits()), limit.bits());
+        assert_eq!(BlockDevice::negotiate_features(0), 0);
+        assert_eq!(max_data_segments(BlockFeatures::empty(), 3), 1);
+        assert_eq!(max_data_segments(limit, 0), 1);
+        assert_eq!(max_data_segments(limit, 1), 1);
+        assert_eq!(max_data_segments(limit, 3), 3);
+        assert_eq!(max_data_segments(limit, u32::MAX), queue_capacity);
     }
 }
