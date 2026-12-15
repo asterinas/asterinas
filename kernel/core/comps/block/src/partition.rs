@@ -211,6 +211,13 @@ fn parse_ebr(
     }
 }
 
+fn gpt_entry_sector_offset(partition_entry_lba: u64, sector_index: usize) -> Option<usize> {
+    usize::try_from(partition_entry_lba)
+        .ok()?
+        .checked_add(sector_index)?
+        .checked_mul(SECTOR_SIZE)
+}
+
 fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     let mut partitions = Vec::new();
 
@@ -228,8 +235,12 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     let total_sectors = gpt.nr_partition_entries as usize / entries_per_sector;
     for i in 0..total_sectors {
         let mut buf = [0u8; SECTOR_SIZE];
-        let offset = (gpt.partition_entry_lba as usize + i) * SECTOR_SIZE;
-        device.read_bytes(offset, buf.as_mut_slice()).unwrap();
+        let Some(offset) = gpt_entry_sector_offset(gpt.partition_entry_lba, i) else {
+            return partitions;
+        };
+        if device.read_bytes(offset, buf.as_mut_slice()).is_err() {
+            return partitions;
+        }
 
         for j in 0..entries_per_sector {
             let entry_offset = j * gpt.size_of_partition_entry as usize;
@@ -365,5 +376,27 @@ fn partition_name(disk_name: &str, partno: u32) -> String {
         format!("{}p{}", disk_name, partno)
     } else {
         format!("{}{}", disk_name, partno)
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn gpt_entry_sector_offset_rejects_overflow() {
+        assert_eq!(gpt_entry_sector_offset(u64::MAX, 0), None);
+        assert_eq!(gpt_entry_sector_offset(u64::MAX - 1, 2), None);
+        assert_eq!(
+            gpt_entry_sector_offset((usize::MAX / SECTOR_SIZE) as u64 + 1, 0),
+            None
+        );
+    }
+
+    #[ktest]
+    fn gpt_entry_sector_offset_computes_valid_offset() {
+        assert_eq!(gpt_entry_sector_offset(2, 3), Some(5 * SECTOR_SIZE));
     }
 }
