@@ -104,6 +104,14 @@ FN_TEST(pwritev2_append_overrides)
 	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 8);
 	TEST_RES(pread(fd, contents, 8, 0),
 		 _ret == 8 && !memcmp(contents, "baseXYXY", 8));
+	// The caller's range is checked before an append can redirect the write.
+	TEST_SUCC(lseek(fd, INT64_MAX, SEEK_SET));
+	TEST_ERRNO(syscall(SYS_pwritev2, fd, iov, 1, -1L, 0L, RWF_APPEND),
+		   EINVAL);
+	TEST_ERRNO(syscall(SYS_pwritev2, fd, iov, 1, INT64_MAX, 0L, RWF_APPEND),
+		   EINVAL);
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == INT64_MAX);
+	TEST_RES(lseek(fd, 0, SEEK_END), _ret == 8);
 	TEST_SUCC(close(fd));
 
 	fd = TEST_SUCC(open(file_path, O_RDWR | O_TRUNC | O_APPEND));

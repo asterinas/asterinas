@@ -429,12 +429,8 @@ impl FileLike for InodeHandle {
                 (*pos, Some(pos))
             }
         };
-        // Per-open operations receive the effective flags directly.
-        if status_flags.contains(StatusFlags::O_APPEND) && self.open_file.is_none() {
-            // FIXME: Looking up EOF and writing to it must be atomic with respect
-            // to other processes writing to the same inode.
-            write_offset = self.path().size();
-        }
+        // Validate the requested range before O_APPEND selects EOF. The
+        // filesystem enforces its size limit on the actual append position.
         if write_offset
             .checked_add(reader.remain())
             .is_none_or(|end| end > isize::MAX as usize)
@@ -443,6 +439,13 @@ impl FileLike for InodeHandle {
                 EINVAL,
                 "the write range exceeds the signed file offset limit"
             ));
+        }
+
+        // Per-open operations receive the effective flags directly.
+        if status_flags.contains(StatusFlags::O_APPEND) && self.open_file.is_none() {
+            // FIXME: Looking up EOF and writing to it must be atomic with respect
+            // to other processes writing to the same inode.
+            write_offset = self.path().size();
         }
 
         let len = file_ops.write_at(write_offset, reader, status_flags)?;
