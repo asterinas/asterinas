@@ -13,10 +13,7 @@ use aster_input::{
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
 };
 use ostd::{
-    arch::{
-        irq::{IRQ_CHIP, MappedIrqLine},
-        trap::TrapFrame,
-    },
+    arch::irq::{IRQ_CHIP, MappedIrqLine},
     irq::IrqLine,
     sync::{LocalIrqDisabled, SpinLock},
 };
@@ -30,9 +27,6 @@ use crate::{
 
 /// IRQ line for i8042 mouse.
 static IRQ_LINE: Once<MappedIrqLine> = Once::new();
-
-/// Registered device instance for event submission.
-static REGISTERED_DEVICE: Once<RegisteredInputDevice> = Once::new();
 
 /// ISA interrupt number for i8042 mouse.
 const ISA_INTR_NUM: u8 = 12;
@@ -70,18 +64,25 @@ pub(super) fn init(controller: &I8042Controller) -> Result<(), I8042ControllerEr
                 .map_isa_pin_to(irq_line, ISA_INTR_NUM)
         })
         .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-    irq_line.on_active(handle_mouse_input);
-    IRQ_LINE.call_once(|| irq_line);
 
     // Create and register the i8042 mouse device.
     let mouse_device = Arc::new(I8042Mouse::new());
     let registered_device = aster_input::register_device(mouse_device);
-    REGISTERED_DEVICE.call_once(|| registered_device);
 
     // Configure the mouse's type based on its device ID.
-    let mut state = PACKET_STATE.lock();
-    state.set_mouse_type(mouse_type);
+    PACKET_STATE.lock().set_mouse_type(mouse_type);
 
+    irq_line.on_active(move |_| {
+        let Some(controller) = platform::controller() else {
+            return;
+        };
+        let Some(data) = controller.receive_data() else {
+            ostd::warn!("PS/2 mouse has no input data");
+            return;
+        };
+        handle_mouse_input(&registered_device, data);
+    });
+    IRQ_LINE.call_once(|| irq_line);
     Ok(())
 }
 
@@ -216,19 +217,9 @@ impl InputDevice for I8042Mouse {
     }
 }
 
-fn handle_mouse_input(_trap_frame: &TrapFrame) {
-    let Some(controller) = platform::controller() else {
-        return;
-    };
-    let Some(data) = controller.receive_data() else {
-        ostd::warn!("PS/2 mouse has no input data");
-        return;
-    };
-
+fn handle_mouse_input(registered_device: &RegisteredInputDevice, data: u8) {
     let mut packet_state = PACKET_STATE.lock();
-    if let Some(events) = packet_state.process_byte(data)
-        && let Some(registered_device) = REGISTERED_DEVICE.get()
-    {
+    if let Some(events) = packet_state.process_byte(data) {
         registered_device.submit_events(&events);
     }
 }

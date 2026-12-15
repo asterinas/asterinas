@@ -6,17 +6,14 @@ use alloc::{
     string::{String, ToString},
     sync::Arc,
 };
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use aster_input::{
     event_type_codes::{KeyCode, KeyStatus, SynEvent},
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
 };
 use ostd::{
-    arch::{
-        irq::{IRQ_CHIP, MappedIrqLine},
-        trap::TrapFrame,
-    },
+    arch::irq::{IRQ_CHIP, MappedIrqLine},
     irq::IrqLine,
 };
 use spin::Once;
@@ -30,14 +27,8 @@ use crate::{
 /// IRQ line for i8042 keyboard.
 static IRQ_LINE: Once<MappedIrqLine> = Once::new();
 
-/// Registered device instance for event submission.
-static REGISTERED_DEVICE: Once<RegisteredInputDevice> = Once::new();
-
 /// ISA interrupt number for i8042 keyboard.
 const ISA_INTR_NUM: u8 = 1;
-
-/// Translation mode for keyboard scancodes.
-static TRANSLATION_MODE: AtomicU8 = AtomicU8::new(TranslationMode::Hardware as u8);
 
 pub(super) fn init(
     controller: &I8042Controller,
@@ -45,8 +36,6 @@ pub(super) fn init(
 ) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
     const DEVICE_ID_REGULAR_KEYBOARD: u8 = 0xAB;
-
-    TRANSLATION_MODE.store(translation_mode as u8, Ordering::Relaxed);
 
     let mut init_ctx = InitCtx(controller);
 
@@ -83,34 +72,32 @@ pub(super) fn init(
                 .map_isa_pin_to(irq_line, ISA_INTR_NUM)
         })
         .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-    irq_line.on_active(handle_keyboard_input);
-    IRQ_LINE.call_once(|| irq_line);
 
     // Create and register the i8042 keyboard device.
     let keyboard_device = Arc::new(I8042Keyboard::new());
     let registered_device = aster_input::register_device(keyboard_device);
-    REGISTERED_DEVICE.call_once(|| registered_device);
 
+    irq_line.on_active(move |_| {
+        let Some(controller) = platform::controller() else {
+            return;
+        };
+        let Some(data) = controller.receive_data() else {
+            ostd::warn!("PS/2 keyboard has no input data");
+            return;
+        };
+        handle_keyboard_input(&registered_device, translation_mode, data);
+    });
+    IRQ_LINE.call_once(|| irq_line);
     Ok(())
 }
 
 /// How Scan Code Set 2 scancodes are translated to Set 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub(super) enum TranslationMode {
     /// The i8042 controller translates Set 2 to Set 1 in hardware.
-    Hardware = 0,
+    Hardware,
     /// No hardware translation; the driver translates Set 2 to Set 1 in software.
-    Software = 1,
-}
-
-impl TranslationMode {
-    fn from_u8(val: u8) -> Self {
-        match val {
-            0 => Self::Hardware,
-            _ => Self::Software,
-        }
-    }
+    Software,
 }
 
 struct InitCtx<'a>(&'a I8042Controller);
@@ -208,20 +195,22 @@ impl InputDevice for I8042Keyboard {
     }
 }
 
-fn handle_keyboard_input(_trap_frame: &TrapFrame) {
-    let Some(scancode_event) = ScancodeInfo::read() else {
+fn handle_keyboard_input(
+    registered_device: &RegisteredInputDevice,
+    mode: TranslationMode,
+    data: u8,
+) {
+    let Some(scancode_event) = ScancodeInfo::decode(mode, data) else {
         return;
     };
 
     // Dispatch the input event.
     if let Some(key_code) = scancode_event.to_key_code() {
-        if let Some(registered_device) = REGISTERED_DEVICE.get() {
-            let events = [
-                InputEvent::from_key_and_status(key_code, scancode_event.key_status),
-                InputEvent::from_sync_event(SynEvent::Report),
-            ];
-            registered_device.submit_events(&events);
-        }
+        let events = [
+            InputEvent::from_key_and_status(key_code, scancode_event.key_status),
+            InputEvent::from_sync_event(SynEvent::Report),
+        ];
+        registered_device.submit_events(&events);
     } else {
         ostd::debug!(
             "PS/2 keyboard unmapped scancode {:?} dropped",
@@ -242,14 +231,7 @@ struct ScancodeInfo {
 }
 
 impl ScancodeInfo {
-    /// Reads the keyboard scancode from the i8042 controller.
-    fn read() -> Option<Self> {
-        let Some(data) = platform::controller()?.receive_data() else {
-            ostd::warn!("PS/2 keyboard has no input data");
-            return None;
-        };
-
-        let mode = TranslationMode::from_u8(TRANSLATION_MODE.load(Ordering::Relaxed));
+    fn decode(mode: TranslationMode, data: u8) -> Option<Self> {
         match mode {
             TranslationMode::Hardware => Self::read_set1(data),
             TranslationMode::Software => Self::read_set2(data),
