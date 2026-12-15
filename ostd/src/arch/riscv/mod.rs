@@ -99,6 +99,11 @@ pub fn read_tsc() -> u64 {
     riscv::register::time::read64()
 }
 
+/// Returns the size of cmo management block.
+pub fn cmo_size() -> usize {
+    mm::get_cmo_block_size()
+}
+
 /// Reads a hardware generated 64-bit random value.
 ///
 /// Returns `None` if no random value was generated.

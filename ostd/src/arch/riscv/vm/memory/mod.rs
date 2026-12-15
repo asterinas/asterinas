@@ -11,7 +11,15 @@ use crate::{
 
 mod gstage;
 
+pub(super) use gstage::PAGE_SIZE;
 pub(crate) use gstage::{PageTableEntry, PagingConsts};
+
+/// The shift of `MODE` in HGATP.
+pub const HGATP_MODE_SHIFT: usize = 60;
+pub(super) const HGATP_MODE_LEVEL_48: usize = 0x9;
+/// The Sv48*4 MODE for HGATP.
+pub const HGATP_MODE_48: usize = HGATP_MODE_LEVEL_48 << HGATP_MODE_SHIFT;
+pub(super) const HGATP_PPN: usize = 0xFFFFFFFFFFF;
 
 /// Architecture-specific state of a guest physical memory space.
 pub(crate) struct ArchGuestPhysMemSpace {}

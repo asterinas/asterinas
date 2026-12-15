@@ -347,6 +347,22 @@ impl FpuContext {
         Self { inner }
     }
 
+    /// Creates a new FPU context of a specific type.
+    ///
+    /// # Args: 0(FFPU), 1(DFPU), 2(QFPU)
+    pub fn new_with_type(fp_type: usize) -> Self {
+        let inner = if fp_type == 2 {
+            FpuContextInner::Q(Box::default())
+        } else if fp_type == 1 {
+            FpuContextInner::D(Box::default())
+        } else if fp_type == 0 {
+            FpuContextInner::F(Box::default())
+        } else {
+            FpuContextInner::None
+        };
+        Self { inner }
+    }
+
     /// Saves CPU's current FPU context to this instance.
     pub fn save(&mut self) {
         let _irq_guard = crate::irq::disable_local();
