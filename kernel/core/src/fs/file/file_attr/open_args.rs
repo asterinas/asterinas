@@ -15,14 +15,13 @@ pub(crate) struct OpenArgs {
 }
 
 impl OpenArgs {
-    /// Creates `OpenArgs` from the given flags and mode.
-    pub(crate) fn from_flags_and_mode(flags: u32, inode_mode: InodeMode) -> Result<Self> {
-        let creation_flags = CreationFlags::from_bits_truncate(flags);
-        let status_flags = StatusFlags::from_bits_truncate(flags);
-        let access_mode = AccessMode::from_u32(flags)?;
-
-        // When `O_PATH` is set, all other flags (including `O_TMPFILE`) are
-        // ignored, so the `O_TMPFILE` validations are skipped.
+    pub(crate) fn new(
+        creation_flags: CreationFlags,
+        status_flags: StatusFlags,
+        access_mode: AccessMode,
+        inode_mode: InodeMode,
+    ) -> Result<Self> {
+        // O_PATH ignores O_TMPFILE.
         // Reference: <https://man7.org/linux/man-pages/man2/open.2.html>.
         if creation_flags.contains(CreationFlags::O_TMPFILE)
             && !status_flags.contains(StatusFlags::O_PATH)
@@ -33,19 +32,6 @@ impl OpenArgs {
             if !access_mode.is_writable() {
                 return Err(errno!(EINVAL, "O_TMPFILE requires O_RDWR or O_WRONLY"));
             }
-            if creation_flags.contains(CreationFlags::O_CREAT) {
-                return Err(errno!(
-                    EINVAL,
-                    "O_TMPFILE and O_CREAT are mutually exclusive"
-                ));
-            }
-        } else if creation_flags.contains(CreationFlags::O_CREAT)
-            && creation_flags.contains(CreationFlags::O_DIRECTORY)
-        {
-            return Err(errno!(
-                EINVAL,
-                "O_CREAT and O_DIRECTORY cannot be specified together"
-            ));
         }
 
         Ok(Self {
