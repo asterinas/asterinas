@@ -15,7 +15,7 @@ use aster_input::{
 use ostd::sync::{LocalIrqDisabled, SpinLock};
 
 use crate::{
-    controller::{I8042Controller, I8042ControllerError},
+    controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
     serio::SerioPort,
 };
@@ -24,9 +24,9 @@ use crate::{
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
 
 pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
-    let mut init_ctx = InitCtx(port);
+    let mut commands = CommandCtx::new(port);
 
-    let device_id = init_ctx
+    let device_id = commands
         .reset()?
         .ok_or(I8042ControllerError::DeviceUnknown)?;
     ostd::info!("PS/2 mouse device ID: 0x{:02X}", device_id);
@@ -34,16 +34,16 @@ pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
     // Determine the mouse's type.
     let mut mouse_type =
         MouseType::from_device_id(device_id).ok_or(I8042ControllerError::DeviceUnknown)?;
-    if mouse_type == MouseType::Standard && init_ctx.enable_intellimouse().is_ok() {
+    if mouse_type == MouseType::Standard && commands.enable_intellimouse().is_ok() {
         // Query the device ID again.
-        let new_device_id = init_ctx.get_device_id()?;
+        let new_device_id = commands.get_device_id()?;
         ostd::info!("PS/2 mouse upgraded device ID: 0x{:02X}", new_device_id);
         mouse_type =
             MouseType::from_device_id(new_device_id).ok_or(I8042ControllerError::DeviceUnknown)?;
     }
 
     // Enable data reporting.
-    init_ctx.enable_data_reporting()?;
+    commands.enable_data_reporting()?;
 
     // Create and register the i8042 mouse device.
     let mouse_device = Arc::new(I8042Mouse::new());
@@ -52,15 +52,18 @@ pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
     // Configure the mouse's type based on its device ID.
     PACKET_STATE.lock().set_mouse_type(mouse_type);
 
-    port.set_receiver(Some(Arc::new(move |data| {
-        handle_mouse_input(&registered_device, data)
-    })));
+    commands.set_input_handler(move |data| handle_mouse_input(&registered_device, data));
     Ok(())
 }
 
-struct InitCtx<'a>(&'a SerioPort);
+trait MouseCommands {
+    fn get_device_id(&mut self) -> Result<u8, I8042ControllerError>;
+    fn enable_intellimouse(&mut self) -> Result<(), I8042ControllerError>;
+    fn set_sample_rate(&mut self, rate: u8) -> Result<(), I8042ControllerError>;
+    fn enable_data_reporting(&mut self) -> Result<(), I8042ControllerError>;
+}
 
-impl InitCtx<'_> {
+impl MouseCommands for CommandCtx<'_> {
     fn get_device_id(&mut self) -> Result<u8, I8042ControllerError> {
         let mut buf = [0u8; cmd::GetDeviceId::RES_LEN];
         self.command::<cmd::GetDeviceId>(&[], &mut buf)?;
@@ -76,30 +79,15 @@ impl InitCtx<'_> {
         // Reference: <https://wiki.osdev.org/Mouse_Input#Init/Detection_Command_Sequences>
         self.set_sample_rate(SAMPLE_RATE_200)?;
         self.set_sample_rate(SAMPLE_RATE_100)?;
-        self.set_sample_rate(SAMPLE_RATE_80)?;
-        Ok(())
+        self.set_sample_rate(SAMPLE_RATE_80)
     }
 
     fn set_sample_rate(&mut self, rate: u8) -> Result<(), I8042ControllerError> {
-        let mut buf = [0u8; cmd::SetSampleRate::RES_LEN];
-        self.command::<cmd::SetSampleRate>(&[rate], &mut buf)?;
-        Ok(())
+        self.command::<cmd::SetSampleRate>(&[rate], &mut [])
     }
 
     fn enable_data_reporting(&mut self) -> Result<(), I8042ControllerError> {
-        let mut buf = [0u8; cmd::EnableDataReporting::RES_LEN];
-        self.command::<cmd::EnableDataReporting>(&[], &mut buf)?;
-        Ok(())
-    }
-}
-
-impl CommandCtx for InitCtx<'_> {
-    fn controller(&self) -> &I8042Controller {
-        self.0.controller()
-    }
-
-    fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.write(data)
+        self.command::<cmd::EnableDataReporting>(&[], &mut [])
     }
 }
 

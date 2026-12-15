@@ -15,7 +15,7 @@ use ostd::{
 };
 use spin::Once;
 
-use super::serio::{PortConfig, PortKind, SerioPort, TranslationMode};
+use super::serio::{PortKind, TranslationMode};
 
 /// An I8042 PS/2 Controller.
 ///
@@ -151,37 +151,10 @@ impl I8042Controller {
 
     pub(super) fn enable_ports(
         &self,
-        keyboard: &SerioPort,
-        mouse: Option<&SerioPort>,
         keyboard_irq: MappedIrqLine,
         mouse_irq: Option<MappedIrqLine>,
     ) -> Result<(), I8042ControllerError> {
-        // Port initialization sends commands that also take the configuration lock.
-        let mut config = *self.config.lock();
-
-        // Enable the first PS/2 port (keyboard).
-        self.wait_and_send_command(Command::EnableFirstPort)?;
-        if let PortConfig::Keyboard(mode) = keyboard.config() {
-            if let Err(err) = super::keyboard::init(keyboard, mode) {
-                ostd::warn!("i8042 keyboard initialization failed: {err:?}");
-            } else if let TranslationMode::Hardware = mode {
-                config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
-            }
-        }
-        // Temporarily disable the first PS/2 port to avoid interference.
-        self.wait_and_send_command(Command::DisableFirstPort)?;
-        self.flush_output_buffer();
-
-        // Enable the second PS/2 port (mouse) if it exists.
-        if let Some(port) = mouse {
-            self.wait_and_send_command(Command::EnableSecondPort)?;
-            if let Err(err) = super::mouse::init(port) {
-                ostd::warn!("i8042 mouse initialization failed: {err:?}");
-            }
-            // Temporarily disable the second PS/2 port to avoid interference.
-            self.wait_and_send_command(Command::DisableSecondPort)?;
-            self.flush_output_buffer();
-        }
+        let mut config = self.config.lock();
 
         config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
         config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
@@ -190,11 +163,16 @@ impl I8042Controller {
             config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
         }
 
-        // Re-enable the ports and turn on interrupts for each registered IRQ.
         self.write_configuration(&config)?;
-        *self.config.lock() = config;
         self.irqs.call_once(|| (keyboard_irq, mouse_irq));
         Ok(())
+    }
+
+    pub(super) fn enable_translation(&self) -> Result<(), I8042ControllerError> {
+        let mut config = self.config.lock();
+
+        config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
+        self.write_configuration(&config)
     }
 
     pub(super) fn write(&self, kind: PortKind, data: u8) -> Result<(), I8042ControllerError> {
@@ -220,31 +198,10 @@ impl I8042Controller {
             .ok_or(I8042ControllerError::OutputBusy)
     }
 
-    pub(super) fn wait_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
+    fn wait_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
         spin_wait_until(Timeout::Short, || self.receive_data())
             .map(|(_, data)| data)
             .ok_or(I8042ControllerError::NoInput)
-    }
-
-    /// Waits a long time for the data to be received.
-    ///
-    /// This is usually used when performing a reset that takes a long time to complete.
-    pub(super) fn wait_long_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Long, || self.receive_data())
-            .map(|(_, data)| data)
-            .ok_or(I8042ControllerError::NoInput)
-    }
-
-    /// Waits for the specified data to be received.
-    ///
-    /// This is typically used when waiting for an acknowledgment of a command. Any garbage data
-    /// before the acknowledgment is ignored.
-    pub(super) fn wait_for_specific_data(&self, data: &[u8]) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || {
-            let (_, byte) = self.receive_data()?;
-            data.contains(&byte).then_some(byte)
-        })
-        .ok_or(I8042ControllerError::NoInput)
     }
 
     fn is_present_acpi() -> bool {
@@ -329,7 +286,7 @@ impl ControllerPorts {
 /// Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L344>
 #[repr(u16)]
 #[derive(Clone, Copy, Debug)]
-enum Timeout {
+pub(super) enum Timeout {
     /// Short timeout for normal commands (500 ms).
     Short = 500,
     /// Long timeout for the reset command (4000 ms).
@@ -338,9 +295,9 @@ enum Timeout {
 
 /// Spins and waits until the timeout occurs or `f` returns `Some(_)`.
 //
-// TODO: The timeout is relatively large, up to several seconds. Therefore, spinning here is not
-// appropriate. The code needs to be refactored to use asynchronous interrupts.
-fn spin_wait_until<F, R>(timeout: Timeout, mut f: F) -> Option<R>
+// TODO: Move PS/2 device initialization to the kernel thread stage
+// so that drivers can sleep while waiting for command replies.
+pub(super) fn spin_wait_until<F, R>(timeout: Timeout, mut f: F) -> Option<R>
 where
     F: FnMut() -> Option<R>,
 {
@@ -391,7 +348,6 @@ enum Command {
     TestSecondPort = 0xA9,
     TestController = 0xAA,
     DisableFirstPort = 0xAD,
-    EnableFirstPort = 0xAE,
     WriteToSecondPort = 0xD4,
     CpuReset = 0xFE,
 }

@@ -17,6 +17,7 @@ use spin::Once;
 
 use crate::{
     controller::{I8042Controller, I8042ControllerError, Status},
+    keyboard, mouse,
     serio::{PortConfig, SerioPort},
 };
 
@@ -108,14 +109,23 @@ impl Driver<PlatformBus> for I8042Driver {
             })
             .unzip();
 
-        if let Err(err) =
-            controller.enable_ports(&keyboard, mouse.as_deref(), keyboard_irq, mouse_irq)
-        {
+        if let Err(err) = controller.enable_ports(keyboard_irq, mouse_irq) {
             ostd::warn!("cannot enable i8042 ports: {err:?}");
             return Err(common::Error::ProbeFailed);
         }
 
         CONTROLLER_DEVICE.call_once(|| device.clone());
+
+        if let PortConfig::Keyboard(mode) = keyboard.config()
+            && let Err(err) = keyboard::init(&keyboard, mode)
+        {
+            ostd::warn!("i8042 keyboard initialization failed: {err:?}");
+        }
+        if let Some(port) = &mouse
+            && let Err(err) = mouse::init(port)
+        {
+            ostd::warn!("i8042 mouse initialization failed: {err:?}");
+        }
 
         self.ports.call_once(|| (keyboard, mouse));
         Ok(())

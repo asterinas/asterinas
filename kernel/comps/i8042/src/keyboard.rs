@@ -14,7 +14,7 @@ use aster_input::{
 };
 
 use crate::{
-    controller::{I8042Controller, I8042ControllerError},
+    controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
     serio::{SerioPort, TranslationMode},
 };
@@ -23,12 +23,12 @@ pub(super) fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042C
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
     const DEVICE_ID_REGULAR_KEYBOARD: u8 = 0xAB;
 
-    let mut init_ctx = InitCtx(port);
+    let mut commands = CommandCtx::new(port);
 
     if ATKBD_RESET.load(Ordering::Relaxed) {
         // Linux treats a failed keyboard reset as non-fatal. It just warns and continues.
         // Reference: <https://elixir.bootlin.com/linux/v7.0/source/drivers/input/keyboard/atkbd.c#L820>
-        if let Err(err) = init_ctx.reset() {
+        if let Err(err) = commands.reset() {
             ostd::warn!("PS/2 keyboard reset failed: {:?}", err);
         }
     }
@@ -37,7 +37,7 @@ pub(super) fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042C
     // succeeds, the device is still treated as a valid keyboard. We take a simpler approach:
     // just tolerate the failure and continue.
     // Reference: <https://elixir.bootlin.com/linux/v7.0/source/drivers/input/keyboard/atkbd.c#L838>
-    match init_ctx.get_device_id() {
+    match commands.get_device_id() {
         Ok((device_id, _)) => {
             ostd::info!("PS/2 keyboard device ID: 0x{:02X}", device_id);
             if device_id != DEVICE_ID_REGULAR_KEYBOARD {
@@ -50,33 +50,27 @@ pub(super) fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042C
         }
     }
 
+    if let TranslationMode::Hardware = mode {
+        port.controller().enable_translation()?;
+    }
+
     // Create and register the i8042 keyboard device.
     let keyboard_device = Arc::new(I8042Keyboard::new());
     let registered_device = aster_input::register_device(keyboard_device);
 
-    port.set_receiver(Some(Arc::new(move |data| {
-        handle_keyboard_input(&registered_device, mode, data)
-    })));
+    commands.set_input_handler(move |data| handle_keyboard_input(&registered_device, mode, data));
     Ok(())
 }
 
-struct InitCtx<'a>(&'a SerioPort);
+trait KeyboardCommands {
+    fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError>;
+}
 
-impl InitCtx<'_> {
+impl KeyboardCommands for CommandCtx<'_> {
     fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError> {
         let mut buf = [0u8; cmd::GetDeviceId::RES_LEN];
         self.command::<cmd::GetDeviceId>(&[], &mut buf)?;
         Ok((buf[0], buf[1]))
-    }
-}
-
-impl CommandCtx for InitCtx<'_> {
-    fn controller(&self) -> &I8042Controller {
-        self.0.controller()
-    }
-
-    fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.write(data)
     }
 }
 

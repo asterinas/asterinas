@@ -33,12 +33,6 @@ pub(super) trait SerioReceiver: Send + Sync {
     fn receive(&self, data: u8);
 }
 
-impl<F: Fn(u8) + Send + Sync> SerioReceiver for F {
-    fn receive(&self, data: u8) {
-        self(data);
-    }
-}
-
 pub(super) struct SerioPort {
     config: PortConfig,
     parent: Arc<PlatformBusDevice>,
