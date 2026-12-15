@@ -140,6 +140,11 @@ impl MountPolicy {
         self.is_effective_read_only
     }
 
+    /// Returns the effective synchronization policy of this mount.
+    pub(in overlayfs) fn fsync_mode(&self) -> FsyncMode {
+        self.fsync_mode
+    }
+
     /// Returns whether a staged copy-up object must be synced under this mount's fsync policy.
     pub(in overlayfs) fn requires_copyup_temp_sync(
         &self,
@@ -152,7 +157,7 @@ impl MountPolicy {
             FsyncMode::Auto => {
                 copyup_mode == CopyUpMode::Full && temp_type.is_regular_file() && data_size > 0
             }
-            FsyncMode::Volatile => temp_type.is_regular_file(),
+            FsyncMode::Volatile => false,
         }
     }
 
@@ -239,8 +244,8 @@ impl FsOptionsRecorder {
             Self::push_bare_option(&mut rendered, "userxattr");
         }
         match fsync_mode {
-            FsyncMode::Auto | FsyncMode::Volatile => {}
-            FsyncMode::Strict => {
+            FsyncMode::Auto => {}
+            FsyncMode::Strict | FsyncMode::Volatile => {
                 Self::push_kv_option(&mut rendered, "fsync", Some(fsync_mode.to_str()));
             }
         }

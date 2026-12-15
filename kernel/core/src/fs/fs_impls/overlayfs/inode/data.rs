@@ -16,6 +16,7 @@ use super::OverlayInode;
 use crate::{
     fs::{
         file::{StatusFlags, SyncMode},
+        fs_impls::overlayfs::fs::mount::FsyncMode,
         vfs::{
             inode::{FallocMode, SymbolicLink},
             path::Dentry,
@@ -83,6 +84,9 @@ impl OverlayInode {
 
     pub(super) fn sync_impl(&self, mode: SyncMode) -> Result<()> {
         let _guard = self.lock();
+        if self.fs_arc().policy().fsync_mode() == FsyncMode::Volatile {
+            return self.fs_arc().check_volatile_upper_errors();
+        }
         let Some(upper) = self.upper.get() else {
             return Ok(());
         };

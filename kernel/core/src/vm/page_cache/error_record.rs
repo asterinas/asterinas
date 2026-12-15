@@ -166,10 +166,6 @@ impl ErrorRecord {
     /// Checks for a writeback error recorded since `observer` without consuming it.
     ///
     /// A mismatch returns the recorded error and leaves the record and observer unchanged.
-    #[expect(
-        dead_code,
-        reason = "volatile overlay fsync uses this in the following commit"
-    )]
     pub(crate) fn check_error_since(&self, observer: &ErrorObserver) -> Result<()> {
         let value = self.value.load(Ordering::Relaxed);
         if value == observer.0 {

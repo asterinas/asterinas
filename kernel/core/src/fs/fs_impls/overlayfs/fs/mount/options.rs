@@ -17,8 +17,12 @@
 #![short_vis_path::add(overlayfs)]
 
 use crate::{
-    fs::vfs::{file_system::FsFlags, xattr::XattrNamespace},
+    fs::{
+        fs_impls::overlayfs::layer::LayerStack,
+        vfs::{file_system::FsFlags, xattr::XattrNamespace},
+    },
     prelude::*,
+    vm::page_cache::ErrorObserver,
 };
 
 #[derive(Debug)]
@@ -424,18 +428,54 @@ impl MountOptions {
         if let Some(mode) = self.verity.filter(|mode| *mode != VerityMode::Off) {
             warn!("`verity={}`: degrading to verity=off", mode.to_str());
         }
-        match self.fsync_mode {
-            Some(FsyncMode::Volatile) => {
-                warn!(
-                    "`fsync=volatile`: not implemented; durability follows the underlying filesystem"
-                );
-            }
-            Some(FsyncMode::Auto) | Some(FsyncMode::Strict) | None => {}
-        }
         if self.is_default_permissions {
             warn!("`default_permissions`: inert; the mount already behaves as requested");
         }
         Ok(())
+    }
+
+    /// Settles the effective fsync mode and samples the volatile error token when needed.
+    pub(super) fn settle_fsync(
+        &mut self,
+        is_effective_read_only: bool,
+        layer_stack: &LayerStack,
+    ) -> Result<Option<ErrorObserver>> {
+        let has_upper = layer_stack.upper_layer().is_ok();
+        let requested = self.fsync_mode.unwrap_or_default();
+        let effective =
+            if requested == FsyncMode::Volatile && (is_effective_read_only || !has_upper) {
+                if has_upper {
+                    info!("`fsync=volatile` requires a writable upper; using `fsync=auto`");
+                } else {
+                    info!("`fsync=volatile` requires an upper; using `fsync=auto`");
+                }
+                FsyncMode::Auto
+            } else {
+                requested
+            };
+        self.fsync_mode = Some(effective);
+        if effective != FsyncMode::Volatile {
+            return Ok(None);
+        }
+        let upper = layer_stack.upper_layer()?;
+        let Some(record) = upper.fs().error_record() else {
+            error!("`fsync=volatile` requires an upper filesystem with writeback error reporting");
+            return Err(errno!(
+                EOPNOTSUPP,
+                "the upper filesystem does not expose writeback errors"
+            ));
+        };
+        let token = record.sample();
+        if record.check_error_since(&token).is_err() {
+            error!(
+                "`fsync=volatile` refused: the upper filesystem has an unacknowledged writeback error"
+            );
+            return Err(errno!(
+                EIO,
+                "the upper filesystem has an unacknowledged writeback error"
+            ));
+        }
+        Ok(Some(token))
     }
 
     /// Returns the `uuid` mode the caller requested, applying the default.
