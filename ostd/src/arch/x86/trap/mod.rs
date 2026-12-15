@@ -20,6 +20,8 @@ pub(super) mod gdt;
 pub(super) mod idt;
 pub(super) mod syscall;
 
+pub use gdt::VDSO_GETCPU_CPU_CAPACITY;
+
 use super::cpu::context::GeneralRegs;
 use crate::{
     arch::{
