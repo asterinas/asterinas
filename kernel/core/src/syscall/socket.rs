@@ -55,7 +55,12 @@ pub(super) fn sys_socket(
                     };
                     StreamSocket::new(is_nonblocking, family) as Arc<dyn FileLike>
                 }
-                _ => return Err(errno!(EAFNOSUPPORT, "unsupported protocol")),
+                _ => {
+                    return Err(errno!(
+                        EPROTONOSUPPORT,
+                        "the protocol is not supported by stream sockets"
+                    ));
+                }
             }
         }
         (CSocketAddrFamily::AF_INET, SockType::SOCK_DGRAM) => {
@@ -65,7 +70,12 @@ pub(super) fn sys_socket(
                 Protocol::IPPROTO_IP | Protocol::IPPROTO_UDP => {
                     DatagramSocket::new(is_nonblocking) as Arc<dyn FileLike>
                 }
-                _ => return Err(errno!(EAFNOSUPPORT, "unsupported protocol")),
+                _ => {
+                    return Err(errno!(
+                        EPROTONOSUPPORT,
+                        "the protocol is not supported by datagram sockets"
+                    ));
+                }
             }
         }
         (CSocketAddrFamily::AF_NETLINK, SockType::SOCK_RAW | SockType::SOCK_DGRAM) => {
@@ -94,6 +104,14 @@ pub(super) fn sys_socket(
                     return Err(errno!(EAFNOSUPPORT, "invalid netlink family"));
                 }
             }
+        }
+        // The address family is supported, but this socket type (e.g. `SOCK_RAW`)
+        // is not, so the error concerns the protocol rather than the family.
+        (CSocketAddrFamily::AF_INET | CSocketAddrFamily::AF_INET6, _) => {
+            return Err(errno!(
+                EPROTONOSUPPORT,
+                "the socket type is not supported by the protocol family"
+            ));
         }
         (CSocketAddrFamily::AF_VSOCK, SockType::SOCK_STREAM) => {
             VsockStreamSocket::new(is_nonblocking)? as Arc<dyn FileLike>
