@@ -11,7 +11,10 @@ use aster_device::{
 use aster_platform::{AnyPlatformDevice, PlatformBus, PlatformBusDevice};
 use spin::Once;
 
-use crate::controller::I8042Controller;
+use crate::{
+    controller::I8042Controller,
+    serio::{PortConfig, SerioPort},
+};
 
 pub(super) fn register() -> common::Result<()> {
     aster_platform::register_driver(Box::new(I8042Driver))?;
@@ -69,10 +72,22 @@ impl Driver<PlatformBus> for I8042Driver {
             return Err(common::Error::ProbeFailed);
         }
 
-        if let Err(err) = controller.init(|| {
-            CONTROLLER_DEVICE.call_once(|| device.clone());
-        }) {
-            ostd::warn!("cannot initialize i8042 controller: {err:?}");
+        let (translation_mode, has_second_port) = match controller.init() {
+            Ok(config) => config,
+            Err(err) => {
+                ostd::warn!("cannot initialize i8042 controller: {err:?}");
+                return Err(common::Error::ProbeFailed);
+            }
+        };
+
+        let keyboard = SerioPort::new(PortConfig::Keyboard(translation_mode), device.clone());
+        let mouse = has_second_port.then(|| SerioPort::new(PortConfig::Aux, device.clone()));
+
+        // Publish the controller before either driver installs its IRQ handler.
+        CONTROLLER_DEVICE.call_once(|| device.clone());
+
+        if let Err(err) = controller.enable_ports(&keyboard, mouse.as_ref()) {
+            ostd::warn!("cannot enable i8042 ports: {err:?}");
             return Err(common::Error::ProbeFailed);
         }
 

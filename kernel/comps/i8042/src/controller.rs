@@ -11,10 +11,10 @@ use bitflags::bitflags;
 use ostd::{
     arch::{device::io_port::ReadWriteAccess, kernel::ACPI_INFO},
     io::IoPort,
-    sync::{LocalIrqDisabled, SpinLock},
+    sync::{LocalIrqDisabled, Mutex, SpinLock},
 };
 
-use super::keyboard::TranslationMode;
+use super::serio::{PortConfig, PortKind, SerioPort, TranslationMode};
 
 /// An I8042 PS/2 Controller.
 ///
@@ -22,6 +22,9 @@ use super::keyboard::TranslationMode;
 /// handles polling timeouts, and serializes access to the I/O ports.
 pub(super) struct I8042Controller {
     ports: SpinLock<ControllerPorts, LocalIrqDisabled>,
+    // Serialize writes and keep the configuration byte so we can update it
+    // without reading from the shared output buffer while IRQs are enabled.
+    config: Mutex<Configuration>,
 }
 
 /// The i8042 I/O ports for low-level register reads, writes, and status checks.
@@ -34,6 +37,7 @@ impl I8042Controller {
     pub(super) fn new() -> Result<Self, I8042ControllerError> {
         Ok(Self {
             ports: SpinLock::new(ControllerPorts::new()?),
+            config: Mutex::new(Configuration::empty()),
         })
     }
 
@@ -69,7 +73,8 @@ impl I8042Controller {
         true
     }
 
-    pub(super) fn init(&self, publish_fn: impl FnOnce()) -> Result<(), I8042ControllerError> {
+    /// Returns the original translation mode and whether a second port is present.
+    pub(super) fn init(&self) -> Result<(TranslationMode, bool), I8042ControllerError> {
         const SELF_TEST_OK: u8 = 0x55;
         const PORT_TEST_OK: u8 = 0x00;
 
@@ -83,17 +88,9 @@ impl I8042Controller {
         // Flush the output buffer by reading from the data port and discarding the data.
         self.flush_output_buffer();
 
-        // Get the controller configuration byte.
+        // Disable translation so the keyboard driver receives unmodified command replies.
         let mut config = self.read_configuration()?;
-        let translation_mode = if config.contains(Configuration::FIRST_PORT_TRANSLATION_ENABLED) {
-            TranslationMode::Hardware
-        } else {
-            // Some controllers do not support translation. Therefore, we will not attempt to enable
-            // translation if it is not initially enabled.
-            TranslationMode::Software
-        };
-
-        // Set the controller configuration byte.
+        let translation_mode = config.translation_mode();
         config.remove(
             Configuration::FIRST_PORT_INTERRUPT_ENABLED
                 | Configuration::FIRST_PORT_TRANSLATION_ENABLED
@@ -145,18 +142,29 @@ impl I8042Controller {
             }
         }
 
+        *self.config.lock() = config;
+        Ok((translation_mode, has_second_port))
+    }
+
+    pub(super) fn enable_ports(
+        &self,
+        keyboard: &SerioPort,
+        mouse: Option<&SerioPort>,
+    ) -> Result<(), I8042ControllerError> {
+        // Port initialization sends commands that also take the configuration lock.
+        let mut config = *self.config.lock();
+
         // Enable the first PS/2 port (keyboard).
         self.wait_and_send_command(Command::EnableFirstPort)?;
-
-        // Publish the controller before either driver installs its IRQ handler.
-        publish_fn();
-        if let Err(err) = super::keyboard::init(self, translation_mode) {
-            ostd::warn!("i8042 keyboard initialization failed: {:?}", err);
-        } else {
-            config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
-            config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
-            if translation_mode == TranslationMode::Hardware {
-                config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
+        if let PortConfig::Keyboard(mode) = keyboard.config() {
+            if let Err(err) = super::keyboard::init(keyboard, mode) {
+                ostd::warn!("i8042 keyboard initialization failed: {err:?}");
+            } else {
+                config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
+                config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
+                if let TranslationMode::Hardware = mode {
+                    config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
+                }
             }
         }
         // Temporarily disable the first PS/2 port to avoid interference.
@@ -164,10 +172,10 @@ impl I8042Controller {
         self.flush_output_buffer();
 
         // Enable the second PS/2 port (mouse) if it exists.
-        if has_second_port {
+        if let Some(port) = mouse {
             self.wait_and_send_command(Command::EnableSecondPort)?;
-            if let Err(err) = super::mouse::init(self) {
-                ostd::warn!("i8042 mouse initialization failed: {:?}", err);
+            if let Err(err) = super::mouse::init(port) {
+                ostd::warn!("i8042 mouse initialization failed: {err:?}");
             } else {
                 config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
                 config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
@@ -177,10 +185,22 @@ impl I8042Controller {
             self.flush_output_buffer();
         }
 
+        // Re-enable the initialized ports and their interrupts.
         self.write_configuration(&config)?;
+        *self.config.lock() = config;
         self.flush_output_buffer();
 
         Ok(())
+    }
+
+    pub(super) fn write(&self, kind: PortKind, data: u8) -> Result<(), I8042ControllerError> {
+        // A keyboard write must not split the AUX prefix from its data byte.
+        let _guard = self.config.lock();
+
+        if kind == PortKind::Aux {
+            self.wait_and_send_command(Command::WriteToSecondPort)?;
+        }
+        self.wait_and_send_data(data)
     }
 
     pub(super) fn receive_data(&self) -> Option<u8> {
@@ -191,14 +211,9 @@ impl I8042Controller {
         let _ = self.ports.lock().send_command(Command::CpuReset);
     }
 
-    pub(super) fn wait_and_send_data(&self, data: u8) -> Result<(), I8042ControllerError> {
+    fn wait_and_send_data(&self, data: u8) -> Result<(), I8042ControllerError> {
         spin_wait_until(Timeout::Short, || self.ports.lock().send_data(data).ok())
             .ok_or(I8042ControllerError::OutputBusy)
-    }
-
-    pub(super) fn write_to_second_port(&self, data: u8) -> Result<(), I8042ControllerError> {
-        self.wait_and_send_command(Command::WriteToSecondPort)?;
-        self.wait_and_send_data(data)
     }
 
     pub(super) fn wait_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
@@ -372,9 +387,12 @@ enum Command {
 }
 
 bitflags! {
-    /// The configuration of the PS/2 controller.
+    /// A copy of the PS/2 controller's configuration byte.
+    ///
+    /// Changes take effect only when the byte is written to the controller.
     ///
     /// Reference: <https://wiki.osdev.org/I8042_PS/2_Controller#PS/2_Controller_Configuration_Byte>.
+    #[derive(Clone, Copy)]
     struct Configuration: u8 {
         /// First PS/2 port interrupt (1 = enabled, 0 = disabled)
         const FIRST_PORT_INTERRUPT_ENABLED   = 1 << 0;
@@ -388,6 +406,19 @@ bitflags! {
         const SECOND_PORT_CLOCK_DISABLED     = 1 << 5;
         /// First PS/2 port translation (1 = enabled, 0 = disabled)
         const FIRST_PORT_TRANSLATION_ENABLED = 1 << 6;
+
+        // Preserve all bits read from the controller when updating either port.
+        const _                              = !0;
+    }
+}
+
+impl Configuration {
+    fn translation_mode(&self) -> TranslationMode {
+        if self.contains(Self::FIRST_PORT_TRANSLATION_ENABLED) {
+            TranslationMode::Hardware
+        } else {
+            TranslationMode::Software
+        }
     }
 }
 

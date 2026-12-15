@@ -23,6 +23,7 @@ use crate::{
     controller::{I8042Controller, I8042ControllerError},
     platform,
     ps2::{Command, CommandCtx},
+    serio::SerioPort,
 };
 
 /// IRQ line for i8042 mouse.
@@ -34,8 +35,8 @@ const ISA_INTR_NUM: u8 = 12;
 /// Mouse packet state machine.
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
 
-pub(super) fn init(controller: &I8042Controller) -> Result<(), I8042ControllerError> {
-    let mut init_ctx = InitCtx(controller);
+pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
+    let mut init_ctx = InitCtx(port);
 
     let device_id = init_ctx
         .reset()?
@@ -86,7 +87,7 @@ pub(super) fn init(controller: &I8042Controller) -> Result<(), I8042ControllerEr
     Ok(())
 }
 
-struct InitCtx<'a>(&'a I8042Controller);
+struct InitCtx<'a>(&'a SerioPort);
 
 impl InitCtx<'_> {
     fn get_device_id(&mut self) -> Result<u8, I8042ControllerError> {
@@ -123,11 +124,11 @@ impl InitCtx<'_> {
 
 impl CommandCtx for InitCtx<'_> {
     fn controller(&self) -> &I8042Controller {
-        self.0
+        self.0.controller()
     }
 
     fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.write_to_second_port(data)
+        self.0.write(data)
     }
 }
 

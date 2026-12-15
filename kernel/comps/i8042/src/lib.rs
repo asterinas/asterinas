@@ -23,6 +23,7 @@ mod keyboard;
 mod mouse;
 mod platform;
 mod ps2;
+mod serio;
 
 #[init_component]
 fn init() -> Result<(), ComponentInitError> {

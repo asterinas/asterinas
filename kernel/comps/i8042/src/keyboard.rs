@@ -22,6 +22,7 @@ use crate::{
     controller::{I8042Controller, I8042ControllerError},
     platform,
     ps2::{Command, CommandCtx},
+    serio::{SerioPort, TranslationMode},
 };
 
 /// IRQ line for i8042 keyboard.
@@ -30,14 +31,11 @@ static IRQ_LINE: Once<MappedIrqLine> = Once::new();
 /// ISA interrupt number for i8042 keyboard.
 const ISA_INTR_NUM: u8 = 1;
 
-pub(super) fn init(
-    controller: &I8042Controller,
-    translation_mode: TranslationMode,
-) -> Result<(), I8042ControllerError> {
+pub(super) fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
     const DEVICE_ID_REGULAR_KEYBOARD: u8 = 0xAB;
 
-    let mut init_ctx = InitCtx(controller);
+    let mut init_ctx = InitCtx(port);
 
     if ATKBD_RESET.load(Ordering::Relaxed) {
         // Linux treats a failed keyboard reset as non-fatal. It just warns and continues.
@@ -85,22 +83,13 @@ pub(super) fn init(
             ostd::warn!("PS/2 keyboard has no input data");
             return;
         };
-        handle_keyboard_input(&registered_device, translation_mode, data);
+        handle_keyboard_input(&registered_device, mode, data);
     });
     IRQ_LINE.call_once(|| irq_line);
     Ok(())
 }
 
-/// How Scan Code Set 2 scancodes are translated to Set 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TranslationMode {
-    /// The i8042 controller translates Set 2 to Set 1 in hardware.
-    Hardware,
-    /// No hardware translation; the driver translates Set 2 to Set 1 in software.
-    Software,
-}
-
-struct InitCtx<'a>(&'a I8042Controller);
+struct InitCtx<'a>(&'a SerioPort);
 
 impl InitCtx<'_> {
     fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError> {
@@ -112,11 +101,11 @@ impl InitCtx<'_> {
 
 impl CommandCtx for InitCtx<'_> {
     fn controller(&self) -> &I8042Controller {
-        self.0
+        self.0.controller()
     }
 
     fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.wait_and_send_data(data)
+        self.0.write(data)
     }
 }
 
