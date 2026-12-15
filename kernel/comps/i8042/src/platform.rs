@@ -9,15 +9,19 @@ use aster_device::{
     common::{self, Attr},
 };
 use aster_platform::{AnyPlatformDevice, PlatformBus, PlatformBusDevice};
+use ostd::{
+    arch::irq::{IRQ_CHIP, MappedIrqLine},
+    irq::IrqLine,
+};
 use spin::Once;
 
 use crate::{
-    controller::I8042Controller,
+    controller::{I8042Controller, I8042ControllerError, Status},
     serio::{PortConfig, SerioPort},
 };
 
 pub(super) fn register() -> common::Result<()> {
-    aster_platform::register_driver(Box::new(I8042Driver))?;
+    aster_platform::register_driver(Box::new(I8042Driver { ports: Once::new() }))?;
 
     if !I8042Controller::is_present() {
         return Ok(());
@@ -51,7 +55,9 @@ impl AnyPlatformDevice for I8042Controller {
     }
 }
 
-struct I8042Driver;
+struct I8042Driver {
+    ports: Once<(Arc<SerioPort>, Option<Arc<SerioPort>>)>,
+}
 
 impl Driver<PlatformBus> for I8042Driver {
     fn name(&self) -> &str {
@@ -67,11 +73,6 @@ impl Driver<PlatformBus> for I8042Driver {
             .downcast_ref::<I8042Controller>()
             .ok_or(common::Error::NoDriver)?;
 
-        // A failed probe may already have installed the keyboard or mouse IRQ.
-        if CONTROLLER_DEVICE.get().is_some() {
-            return Err(common::Error::ProbeFailed);
-        }
-
         let (translation_mode, has_second_port) = match controller.init() {
             Ok(config) => config,
             Err(err) => {
@@ -80,17 +81,43 @@ impl Driver<PlatformBus> for I8042Driver {
             }
         };
 
-        let keyboard = SerioPort::new(PortConfig::Keyboard(translation_mode), device.clone());
-        let mouse = has_second_port.then(|| SerioPort::new(PortConfig::Aux, device.clone()));
+        let keyboard = Arc::new(SerioPort::new(
+            PortConfig::Keyboard(translation_mode),
+            device.clone(),
+        ));
+        let mouse =
+            has_second_port.then(|| Arc::new(SerioPort::new(PortConfig::Aux, device.clone())));
 
-        // Publish the controller before either driver installs its IRQ handler.
-        CONTROLLER_DEVICE.call_once(|| device.clone());
+        // Both IRQs drain the same output buffer. Install the handler before enabling the ports.
+        let handle_irq = irq_handler(device, &keyboard, mouse.as_ref());
+        let keyboard_irq = match request_irq(KEYBOARD_IRQ, handle_irq.clone()) {
+            Ok(irq) => irq,
+            Err(err) => {
+                ostd::warn!("cannot request i8042 keyboard IRQ: {err:?}");
+                return Err(common::Error::ProbeFailed);
+            }
+        };
 
-        if let Err(err) = controller.enable_ports(&keyboard, mouse.as_ref()) {
+        let (mouse, mouse_irq) = mouse
+            .and_then(|port| match request_irq(MOUSE_IRQ, handle_irq) {
+                Ok(irq) => Some((port, irq)),
+                Err(err) => {
+                    ostd::warn!("cannot request i8042 mouse IRQ: {err:?}");
+                    None
+                }
+            })
+            .unzip();
+
+        if let Err(err) =
+            controller.enable_ports(&keyboard, mouse.as_deref(), keyboard_irq, mouse_irq)
+        {
             ostd::warn!("cannot enable i8042 ports: {err:?}");
             return Err(common::Error::ProbeFailed);
         }
 
+        CONTROLLER_DEVICE.call_once(|| device.clone());
+
+        self.ports.call_once(|| (keyboard, mouse));
         Ok(())
     }
 
@@ -105,5 +132,52 @@ impl Driver<PlatformBus> for I8042Driver {
 
     fn suppress_bind_attrs(&self) -> bool {
         true
+    }
+}
+
+const KEYBOARD_IRQ: u8 = 1;
+const MOUSE_IRQ: u8 = 12;
+
+fn request_irq(
+    irq: u8,
+    handle_irq: impl Fn() + Send + Sync + 'static,
+) -> Result<MappedIrqLine, I8042ControllerError> {
+    let mut line = IrqLine::alloc().map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
+    line.on_active(move |_| handle_irq());
+
+    IRQ_CHIP
+        .get()
+        .unwrap()
+        .map_isa_pin_to(line, irq)
+        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)
+}
+
+fn irq_handler(
+    device: &Arc<PlatformBusDevice>,
+    keyboard: &Arc<SerioPort>,
+    mouse: Option<&Arc<SerioPort>>,
+) -> impl Fn() + Clone + 'static {
+    let device = Arc::downgrade(device);
+    let keyboard = Arc::downgrade(keyboard);
+    let mouse = mouse.map(Arc::downgrade);
+
+    move || {
+        let Some(device) = device.upgrade() else {
+            return;
+        };
+        let controller = device.downcast_ref::<I8042Controller>().unwrap();
+        let Some((status, data)) = controller.receive_data() else {
+            return;
+        };
+
+        // Both IRQs share the output buffer. Use its status to route the byte.
+        let port = if status.contains(Status::AUX_DATA) {
+            mouse.as_ref().and_then(|port| port.upgrade())
+        } else {
+            keyboard.upgrade()
+        };
+        if let Some(port) = port {
+            port.receive(data);
+        }
     }
 }

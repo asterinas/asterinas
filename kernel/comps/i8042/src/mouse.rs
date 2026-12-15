@@ -12,25 +12,13 @@ use aster_input::{
     event_type_codes::{KeyCode, KeyStatus, RelCode, SynEvent},
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
 };
-use ostd::{
-    arch::irq::{IRQ_CHIP, MappedIrqLine},
-    irq::IrqLine,
-    sync::{LocalIrqDisabled, SpinLock},
-};
-use spin::Once;
+use ostd::sync::{LocalIrqDisabled, SpinLock};
 
 use crate::{
     controller::{I8042Controller, I8042ControllerError},
-    platform,
     ps2::{Command, CommandCtx},
     serio::SerioPort,
 };
-
-/// IRQ line for i8042 mouse.
-static IRQ_LINE: Once<MappedIrqLine> = Once::new();
-
-/// ISA interrupt number for i8042 mouse.
-const ISA_INTR_NUM: u8 = 12;
 
 /// Mouse packet state machine.
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
@@ -57,15 +45,6 @@ pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
     // Enable data reporting.
     init_ctx.enable_data_reporting()?;
 
-    let mut irq_line = IrqLine::alloc()
-        .and_then(|irq_line| {
-            IRQ_CHIP
-                .get()
-                .unwrap()
-                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
-        })
-        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-
     // Create and register the i8042 mouse device.
     let mouse_device = Arc::new(I8042Mouse::new());
     let registered_device = aster_input::register_device(mouse_device);
@@ -73,17 +52,9 @@ pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
     // Configure the mouse's type based on its device ID.
     PACKET_STATE.lock().set_mouse_type(mouse_type);
 
-    irq_line.on_active(move |_| {
-        let Some(controller) = platform::controller() else {
-            return;
-        };
-        let Some(data) = controller.receive_data() else {
-            ostd::warn!("PS/2 mouse has no input data");
-            return;
-        };
-        handle_mouse_input(&registered_device, data);
-    });
-    IRQ_LINE.call_once(|| irq_line);
+    port.set_receiver(Some(Arc::new(move |data| {
+        handle_mouse_input(&registered_device, data)
+    })));
     Ok(())
 }
 

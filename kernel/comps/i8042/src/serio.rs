@@ -5,6 +5,7 @@
 use alloc::sync::Arc;
 
 use aster_platform::PlatformBusDevice;
+use ostd::sync::{LocalIrqDisabled, SpinLock};
 
 use crate::controller::{I8042Controller, I8042ControllerError};
 
@@ -27,14 +28,30 @@ pub(super) enum TranslationMode {
     Software,
 }
 
+/// Receives bytes from a serio port in interrupt context.
+pub(super) trait SerioReceiver: Send + Sync {
+    fn receive(&self, data: u8);
+}
+
+impl<F: Fn(u8) + Send + Sync> SerioReceiver for F {
+    fn receive(&self, data: u8) {
+        self(data);
+    }
+}
+
 pub(super) struct SerioPort {
     config: PortConfig,
     parent: Arc<PlatformBusDevice>,
+    receiver: SpinLock<Option<Arc<dyn SerioReceiver>>, LocalIrqDisabled>,
 }
 
 impl SerioPort {
     pub(super) fn new(config: PortConfig, parent: Arc<PlatformBusDevice>) -> Self {
-        Self { config, parent }
+        Self {
+            config,
+            parent,
+            receiver: SpinLock::new(None),
+        }
     }
 
     pub(super) fn kind(&self) -> PortKind {
@@ -50,6 +67,17 @@ impl SerioPort {
 
     pub(super) fn write(&self, data: u8) -> Result<(), I8042ControllerError> {
         self.controller().write(self.kind(), data)
+    }
+
+    pub(super) fn set_receiver(&self, receiver: Option<Arc<dyn SerioReceiver>>) {
+        *self.receiver.lock() = receiver;
+    }
+
+    pub(super) fn receive(&self, data: u8) {
+        let receiver = self.receiver.lock().clone();
+        if let Some(receiver) = receiver {
+            receiver.receive(data);
+        }
     }
 
     pub(super) fn controller(&self) -> &I8042Controller {

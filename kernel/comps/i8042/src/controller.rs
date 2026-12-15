@@ -9,10 +9,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use bitflags::bitflags;
 use ostd::{
-    arch::{device::io_port::ReadWriteAccess, kernel::ACPI_INFO},
+    arch::{device::io_port::ReadWriteAccess, irq::MappedIrqLine, kernel::ACPI_INFO},
     io::IoPort,
     sync::{LocalIrqDisabled, Mutex, SpinLock},
 };
+use spin::Once;
 
 use super::serio::{PortConfig, PortKind, SerioPort, TranslationMode};
 
@@ -25,6 +26,7 @@ pub(super) struct I8042Controller {
     // Serialize writes and keep the configuration byte so we can update it
     // without reading from the shared output buffer while IRQs are enabled.
     config: Mutex<Configuration>,
+    irqs: Once<(MappedIrqLine, Option<MappedIrqLine>)>,
 }
 
 /// The i8042 I/O ports for low-level register reads, writes, and status checks.
@@ -38,6 +40,7 @@ impl I8042Controller {
         Ok(Self {
             ports: SpinLock::new(ControllerPorts::new()?),
             config: Mutex::new(Configuration::empty()),
+            irqs: Once::new(),
         })
     }
 
@@ -150,6 +153,8 @@ impl I8042Controller {
         &self,
         keyboard: &SerioPort,
         mouse: Option<&SerioPort>,
+        keyboard_irq: MappedIrqLine,
+        mouse_irq: Option<MappedIrqLine>,
     ) -> Result<(), I8042ControllerError> {
         // Port initialization sends commands that also take the configuration lock.
         let mut config = *self.config.lock();
@@ -159,12 +164,8 @@ impl I8042Controller {
         if let PortConfig::Keyboard(mode) = keyboard.config() {
             if let Err(err) = super::keyboard::init(keyboard, mode) {
                 ostd::warn!("i8042 keyboard initialization failed: {err:?}");
-            } else {
-                config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
-                config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
-                if let TranslationMode::Hardware = mode {
-                    config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
-                }
+            } else if let TranslationMode::Hardware = mode {
+                config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
             }
         }
         // Temporarily disable the first PS/2 port to avoid interference.
@@ -176,20 +177,23 @@ impl I8042Controller {
             self.wait_and_send_command(Command::EnableSecondPort)?;
             if let Err(err) = super::mouse::init(port) {
                 ostd::warn!("i8042 mouse initialization failed: {err:?}");
-            } else {
-                config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
-                config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
             }
             // Temporarily disable the second PS/2 port to avoid interference.
             self.wait_and_send_command(Command::DisableSecondPort)?;
             self.flush_output_buffer();
         }
 
-        // Re-enable the initialized ports and their interrupts.
+        config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
+        config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
+        if mouse_irq.is_some() {
+            config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
+            config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
+        }
+
+        // Re-enable the ports and turn on interrupts for each registered IRQ.
         self.write_configuration(&config)?;
         *self.config.lock() = config;
-        self.flush_output_buffer();
-
+        self.irqs.call_once(|| (keyboard_irq, mouse_irq));
         Ok(())
     }
 
@@ -203,7 +207,7 @@ impl I8042Controller {
         self.wait_and_send_data(data)
     }
 
-    pub(super) fn receive_data(&self) -> Option<u8> {
+    pub(super) fn receive_data(&self) -> Option<(Status, u8)> {
         self.ports.lock().receive_data()
     }
 
@@ -217,14 +221,18 @@ impl I8042Controller {
     }
 
     pub(super) fn wait_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
+        spin_wait_until(Timeout::Short, || self.receive_data())
+            .map(|(_, data)| data)
+            .ok_or(I8042ControllerError::NoInput)
     }
 
     /// Waits a long time for the data to be received.
     ///
     /// This is usually used when performing a reset that takes a long time to complete.
     pub(super) fn wait_long_and_recv_data(&self) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Long, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
+        spin_wait_until(Timeout::Long, || self.receive_data())
+            .map(|(_, data)| data)
+            .ok_or(I8042ControllerError::NoInput)
     }
 
     /// Waits for the specified data to be received.
@@ -233,7 +241,8 @@ impl I8042Controller {
     /// before the acknowledgment is ignored.
     pub(super) fn wait_for_specific_data(&self, data: &[u8]) -> Result<u8, I8042ControllerError> {
         spin_wait_until(Timeout::Short, || {
-            self.receive_data().filter(|val| data.contains(val))
+            let (_, byte) = self.receive_data()?;
+            data.contains(&byte).then_some(byte)
         })
         .ok_or(I8042ControllerError::NoInput)
     }
@@ -303,10 +312,11 @@ impl ControllerPorts {
         Ok(())
     }
 
-    fn receive_data(&mut self) -> Option<u8> {
-        self.read_status()
+    fn receive_data(&self) -> Option<(Status, u8)> {
+        let status = self.read_status();
+        status
             .contains(Status::OUTPUT_BUFFER_IS_FULL)
-            .then(|| self.data_port.read())
+            .then(|| (status, self.data_port.read()))
     }
 
     fn read_status(&self) -> Status {
@@ -426,7 +436,7 @@ bitflags! {
     /// The status of the i8042 PS/2 controller.
     ///
     /// Reference: <https://wiki.osdev.org/I8042_PS/2_Controller#Status_Register>.
-    struct Status: u8 {
+    pub(super) struct Status: u8 {
         /// Output buffer status (0 = empty, 1 = full)
         /// Must be set before attempting to read data from port 0x60.
         const OUTPUT_BUFFER_IS_FULL = 1 << 0;
@@ -440,6 +450,8 @@ bitflags! {
         /// Command or data (0 = data, 1 = command)
         /// Data written to input buffer is data for PS/2 device or command for controller.
         const IS_COMMAND            = 1 << 3;
+        /// The output byte came from the second PS/2 port.
+        const AUX_DATA              = 1 << 5;
         /// Time-out error (0 = no error, 1 = time-out error)
         const TIME_OUT_ERROR        = 1 << 6;
         /// Parity error (0 = no error, 1 = parity error)
