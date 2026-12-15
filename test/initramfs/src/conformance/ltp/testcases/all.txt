@@ -52,7 +52,7 @@ bind04
 brk01
 brk02
 
-# capget01
+capget01
 capget02
 
 # capset01
