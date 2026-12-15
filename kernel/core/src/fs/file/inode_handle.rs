@@ -6,7 +6,8 @@ use core::fmt::Display;
 
 use super::{
     AccessMode, CreationFlags, FileCommon, FileLike, InodeType, MappableObject,
-    SettableStatusFlags, StatusFlags, SyncMode, file_table::FdFlags, flock::FlockItem,
+    SettableStatusFlags, StatusFlags, SyncMode, WriteAppendMode, file_table::FdFlags,
+    flock::FlockItem,
 };
 use crate::{
     events::IoEvents,
@@ -386,23 +387,55 @@ impl FileLike for InodeHandle {
     }
 
     fn write(&self, reader: &mut VmReader) -> Result<usize> {
-        if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_writable() {
+        self.write_with_flags(None, reader, WriteAppendMode::UseFileStatus)
+    }
+
+    fn write_with_flags(
+        &self,
+        offset: Option<usize>,
+        reader: &mut VmReader,
+        append_mode: WriteAppendMode,
+    ) -> Result<usize> {
+        let (file_ops, is_offset_aware) = if offset.is_some() {
+            (self.file_ops_for_positional_io()?, true)
+        } else {
+            self.file_ops_and_is_offset_aware()
+        };
+        let mut status_flags = self.status_flags();
+        if status_flags.contains(StatusFlags::O_PATH) || !self.access_mode().is_writable() {
             return Err(errno!(EBADF, "the file is not opened writable"));
         }
         if reader.remain() > 0 {
             clear_file_priv(self.path().dentry())?;
         }
 
-        let (file_ops, is_offset_aware) = self.file_ops_and_is_offset_aware();
-        let status_flags = self.status_flags();
+        // Override only the copy passed to this operation. Other descriptors
+        // sharing the same open file description must see the original flags.
+        match append_mode {
+            WriteAppendMode::UseFileStatus => {}
+            WriteAppendMode::Append => status_flags.insert(StatusFlags::O_APPEND),
+            WriteAppendMode::NoAppend => status_flags.remove(StatusFlags::O_APPEND),
+        }
 
         if !is_offset_aware {
             return file_ops.write_at(0, reader, status_flags);
         }
 
-        let mut offset = self.offset.lock();
-
-        if offset
+        // Only sequential writes (including `pwritev2` at -1) use the shared cursor.
+        let (mut write_offset, file_offset) = match offset {
+            Some(pos) => (pos, None),
+            None => {
+                let pos = self.offset.lock();
+                (*pos, Some(pos))
+            }
+        };
+        // Per-open operations receive the effective flags directly.
+        if status_flags.contains(StatusFlags::O_APPEND) && self.open_file.is_none() {
+            // FIXME: Looking up EOF and writing to it must be atomic with respect
+            // to other processes writing to the same inode.
+            write_offset = self.path().size();
+        }
+        if write_offset
             .checked_add(reader.remain())
             .is_none_or(|end| end > isize::MAX as usize)
         {
@@ -412,17 +445,11 @@ impl FileLike for InodeHandle {
             ));
         }
 
-        let mut write_offset = *offset;
-        // FIXME: How can we deal with the `O_APPEND` flag if `open_file` is set?
-        if status_flags.contains(StatusFlags::O_APPEND) && self.open_file.is_none() {
-            // FIXME: `O_APPEND` should ensure that new content is appended even if another process
-            // is writing to the file concurrently.
-            write_offset = self.path().size();
-        }
-
         let len = file_ops.write_at(write_offset, reader, status_flags)?;
-        if len > 0 {
-            *offset = write_offset + len;
+        if let Some(mut pos) = file_offset
+            && len > 0
+        {
+            *pos = write_offset + len;
         }
 
         Ok(len)
@@ -439,26 +466,8 @@ impl FileLike for InodeHandle {
         self.read_at_impl(file_ops, offset, writer, status_flags)
     }
 
-    fn write_at(&self, mut offset: usize, reader: &mut VmReader) -> Result<usize> {
-        let file_ops = self.file_ops_for_positional_io()?;
-        if self.status_flags().contains(StatusFlags::O_PATH) || !self.access_mode().is_writable() {
-            return Err(errno!(EBADF, "the file is not opened writable"));
-        }
-        if reader.remain() > 0 {
-            clear_file_priv(self.path().dentry())?;
-        }
-
-        let status_flags = self.status_flags();
-
-        // FIXME: How can we deal with the `O_APPEND` flag if `open_file` is set?
-        if status_flags.contains(StatusFlags::O_APPEND) && self.open_file.is_none() {
-            // If the file has the `O_APPEND` flag, the offset is ignored.
-            // FIXME: `O_APPEND` should ensure that new content is appended even if another process
-            // is writing to the file concurrently.
-            offset = self.path().size();
-        }
-
-        file_ops.write_at(offset, reader, status_flags)
+    fn write_at(&self, offset: usize, reader: &mut VmReader) -> Result<usize> {
+        self.write_with_flags(Some(offset), reader, WriteAppendMode::UseFileStatus)
     }
 
     fn ioctl(&self, raw_ioctl: RawIoctl) -> Result<i32> {
