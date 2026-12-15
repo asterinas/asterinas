@@ -36,7 +36,6 @@ static inline __attribute__((unused)) bool
 find_last_cmdline_param(const char *prefix, char value[CMDLINE_BUFFER_SIZE])
 {
 	char cmdline[CMDLINE_BUFFER_SIZE];
-	char *saveptr = NULL;
 	bool found = false;
 	size_t prefix_len = strlen(prefix);
 	int fd = CHECK(open("/proc/cmdline", O_RDONLY));
@@ -45,8 +44,26 @@ find_last_cmdline_param(const char *prefix, char value[CMDLINE_BUFFER_SIZE])
 	cmdline[len] = '\0';
 	CHECK(close(fd));
 
-	for (char *token = strtok_r(cmdline, " \n", &saveptr); token;
-	     token = strtok_r(NULL, " \n", &saveptr)) {
+	// Like the kernel, keep quoted whitespace and stop before init arguments.
+	for (char *cursor = cmdline; *cursor;) {
+		char *token = cursor;
+		bool quoted = false;
+
+		while (*cursor &&
+		       (quoted || !isspace((unsigned char)*cursor))) {
+			if (*cursor == '"') {
+				quoted = !quoted;
+			}
+			cursor++;
+		}
+		if (*cursor) {
+			*cursor++ = '\0';
+		}
+
+		if (strcmp(token, "--") == 0) {
+			break;
+		}
+
 		if (strncmp(token, prefix, prefix_len) != 0) {
 			continue;
 		}
