@@ -1,13 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! The i8042 ports used by the keyboard and mouse drivers.
+//! The serio bus matches each i8042 port with its PS/2 driver.
 
 use alloc::sync::Arc;
 
+use aster_device::{
+    bus::{Bus, BusDevice},
+    common::{self, Attr},
+    uevent::UeventVars,
+};
 use aster_platform::PlatformBusDevice;
 use ostd::sync::{LocalIrqDisabled, SpinLock};
 
 use crate::controller::{I8042Controller, I8042ControllerError};
+
+pub(super) struct SerioBus;
+
+impl Bus for SerioBus {
+    const NAME: &'static str = "serio";
+
+    type Device = SerioPort;
+    type MatchData = PortKind;
+
+    fn matches(&self, port: &SerioPort, kind: &PortKind) -> bool {
+        port.kind() == *kind
+    }
+
+    fn dev_attrs(&self) -> &'static [Attr<SerioBusDevice>] {
+        &[]
+    }
+
+    fn append_uevent_vars(&self, _: &SerioBusDevice, _: &mut UeventVars) -> common::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) type SerioBusDevice = BusDevice<SerioBus>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PortKind {

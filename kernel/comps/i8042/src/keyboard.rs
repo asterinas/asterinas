@@ -8,6 +8,10 @@ use alloc::{
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use aster_device::{
+    bus::Driver,
+    common::{self, Attr},
+};
 use aster_input::{
     event_type_codes::{KeyCode, KeyStatus, SynEvent},
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
@@ -16,10 +20,48 @@ use aster_input::{
 use crate::{
     controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
-    serio::{SerioPort, TranslationMode},
+    serio::{PortConfig, PortKind, SerioBus, SerioBusDevice, SerioPort, TranslationMode},
 };
 
-pub(super) fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042ControllerError> {
+pub(super) struct AtkbdDriver;
+
+impl Driver<SerioBus> for AtkbdDriver {
+    fn name(&self) -> &str {
+        "atkbd"
+    }
+
+    fn match_data(&self) -> &PortKind {
+        &PortKind::Kbd
+    }
+
+    fn on_probe(&self, port: &Arc<SerioBusDevice>) -> common::Result<()> {
+        let PortConfig::Keyboard(mode) = port.config() else {
+            return Err(common::Error::NoDriver);
+        };
+
+        if let Err(err) = init(port, mode) {
+            ostd::warn!("i8042 keyboard initialization failed: {err:?}");
+            return Err(common::Error::ProbeFailed);
+        }
+
+        Ok(())
+    }
+
+    fn on_release(&self, _: &Arc<SerioBusDevice>) {
+        // FIXME: Support PS/2 keyboard removal.
+        panic!("atkbd driver removal is not supported");
+    }
+
+    fn dev_attrs(&self) -> &'static [Attr<SerioBusDevice>] {
+        &[]
+    }
+
+    fn suppress_bind_attrs(&self) -> bool {
+        true
+    }
+}
+
+fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
     const DEVICE_ID_REGULAR_KEYBOARD: u8 = 0xAB;
 

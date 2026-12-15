@@ -5,7 +5,7 @@
 use alloc::{boxed::Box, sync::Arc};
 
 use aster_device::{
-    bus::Driver,
+    bus::{self, BusHandle, Driver},
     common::{self, Attr},
 };
 use aster_platform::{AnyPlatformDevice, PlatformBus, PlatformBusDevice};
@@ -17,12 +17,17 @@ use spin::Once;
 
 use crate::{
     controller::{I8042Controller, I8042ControllerError, Status},
-    keyboard, mouse,
-    serio::{PortConfig, SerioPort},
+    keyboard::AtkbdDriver,
+    mouse::PsmouseDriver,
+    serio::{PortConfig, PortKind, SerioBus, SerioBusDevice, SerioPort},
 };
 
 pub(super) fn register() -> common::Result<()> {
-    aster_platform::register_driver(Box::new(I8042Driver { ports: Once::new() }))?;
+    let serio_bus = bus::register(SerioBus)?;
+    serio_bus.register_driver(Box::new(AtkbdDriver))?;
+    serio_bus.register_driver(Box::new(PsmouseDriver))?;
+
+    aster_platform::register_driver(Box::new(I8042Driver { serio_bus }))?;
 
     if !I8042Controller::is_present() {
         return Ok(());
@@ -57,7 +62,7 @@ impl AnyPlatformDevice for I8042Controller {
 }
 
 struct I8042Driver {
-    ports: Once<(Arc<SerioPort>, Option<Arc<SerioPort>>)>,
+    serio_bus: Arc<BusHandle<SerioBus>>,
 }
 
 impl Driver<PlatformBus> for I8042Driver {
@@ -82,12 +87,8 @@ impl Driver<PlatformBus> for I8042Driver {
             }
         };
 
-        let keyboard = Arc::new(SerioPort::new(
-            PortConfig::Keyboard(translation_mode),
-            device.clone(),
-        ));
-        let mouse =
-            has_second_port.then(|| Arc::new(SerioPort::new(PortConfig::Aux, device.clone())));
+        let keyboard = self.build_port(device, PortConfig::Keyboard(translation_mode));
+        let mouse = has_second_port.then(|| self.build_port(device, PortConfig::Aux));
 
         // Both IRQs drain the same output buffer. Install the handler before enabling the ports.
         let handle_irq = irq_handler(device, &keyboard, mouse.as_ref());
@@ -116,18 +117,13 @@ impl Driver<PlatformBus> for I8042Driver {
 
         CONTROLLER_DEVICE.call_once(|| device.clone());
 
-        if let PortConfig::Keyboard(mode) = keyboard.config()
-            && let Err(err) = keyboard::init(&keyboard, mode)
-        {
-            ostd::warn!("i8042 keyboard initialization failed: {err:?}");
-        }
-        if let Some(port) = &mouse
-            && let Err(err) = mouse::init(port)
-        {
-            ostd::warn!("i8042 mouse initialization failed: {err:?}");
+        // Registering a port can immediately probe its driver and issue PS/2 commands.
+        for port in [Some(keyboard), mouse].into_iter().flatten() {
+            if let Err(err) = aster_device::add_device(&port) {
+                ostd::warn!("cannot register i8042 {:?} port: {err:?}", port.kind());
+            }
         }
 
-        self.ports.call_once(|| (keyboard, mouse));
         Ok(())
     }
 
@@ -142,6 +138,23 @@ impl Driver<PlatformBus> for I8042Driver {
 
     fn suppress_bind_attrs(&self) -> bool {
         true
+    }
+}
+
+impl I8042Driver {
+    fn build_port(
+        &self,
+        parent: &Arc<PlatformBusDevice>,
+        config: PortConfig,
+    ) -> Arc<SerioBusDevice> {
+        let port = SerioPort::new(config, parent.clone());
+        let name = match port.kind() {
+            PortKind::Kbd => "serio0",
+            PortKind::Aux => "serio1",
+        };
+        SerioBusDevice::builder(&self.serio_bus, name, port)
+            .parent(parent.clone())
+            .build()
     }
 }
 
@@ -164,8 +177,8 @@ fn request_irq(
 
 fn irq_handler(
     device: &Arc<PlatformBusDevice>,
-    keyboard: &Arc<SerioPort>,
-    mouse: Option<&Arc<SerioPort>>,
+    keyboard: &Arc<SerioBusDevice>,
+    mouse: Option<&Arc<SerioBusDevice>>,
 ) -> impl Fn() + Clone + 'static {
     let device = Arc::downgrade(device);
     let keyboard = Arc::downgrade(keyboard);

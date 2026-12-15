@@ -8,6 +8,10 @@ use alloc::{
     vec::Vec,
 };
 
+use aster_device::{
+    bus::Driver,
+    common::{self, Attr},
+};
 use aster_input::{
     event_type_codes::{KeyCode, KeyStatus, RelCode, SynEvent},
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
@@ -17,13 +21,47 @@ use ostd::sync::{LocalIrqDisabled, SpinLock};
 use crate::{
     controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
-    serio::SerioPort,
+    serio::{PortKind, SerioBus, SerioBusDevice, SerioPort},
 };
 
 /// Mouse packet state machine.
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
 
-pub(super) fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
+pub(super) struct PsmouseDriver;
+
+impl Driver<SerioBus> for PsmouseDriver {
+    fn name(&self) -> &str {
+        "psmouse"
+    }
+
+    fn match_data(&self) -> &PortKind {
+        &PortKind::Aux
+    }
+
+    fn on_probe(&self, port: &Arc<SerioBusDevice>) -> common::Result<()> {
+        if let Err(err) = init(port) {
+            ostd::warn!("i8042 mouse initialization failed: {err:?}");
+            return Err(common::Error::ProbeFailed);
+        }
+
+        Ok(())
+    }
+
+    fn on_release(&self, _: &Arc<SerioBusDevice>) {
+        // FIXME: Support PS/2 mouse removal.
+        panic!("psmouse driver removal is not supported");
+    }
+
+    fn dev_attrs(&self) -> &'static [Attr<SerioBusDevice>] {
+        &[]
+    }
+
+    fn suppress_bind_attrs(&self) -> bool {
+        true
+    }
+}
+
+fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
     let mut commands = CommandCtx::new(port);
 
     let device_id = commands
