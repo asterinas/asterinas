@@ -796,6 +796,59 @@ mod test {
     };
 
     #[ktest]
+    fn mkdir_respects_parent_link_limit() {
+        let (f, root) = default_fixture();
+        let perm = FilePerm::from_bits_truncate(0o755);
+
+        // Each subdirectory adds a `..` link to its parent.
+        root.inner.write().set_link_count(MAX_LINK_COUNT - 1);
+        root.create("last", InodeType::Dir, perm).unwrap();
+        assert_eq!(root.link_count(), MAX_LINK_COUNT);
+
+        let free_inodes = f.ext2.super_block().free_inodes_count();
+        assert_errno!(root.create("extra", InodeType::Dir, perm), Errno::EMLINK);
+        assert_errno!(root.lookup("extra"), Errno::ENOENT);
+        assert_eq!(f.ext2.super_block().free_inodes_count(), free_inodes);
+        assert_eq!(root.link_count(), MAX_LINK_COUNT);
+
+        // A regular file does not add a link to its parent.
+        create_file(&root, "file");
+        assert_eq!(root.link_count(), MAX_LINK_COUNT);
+        f.ext2.sync_all().unwrap();
+    }
+
+    #[ktest]
+    fn rename_respects_destination_link_limit() {
+        let (f, root) = default_fixture();
+        let perm = FilePerm::from_bits_truncate(0o755);
+        let src = root.create("src", InodeType::Dir, perm).unwrap();
+        let dst = root.create("dst", InodeType::Dir, perm).unwrap();
+        let existing = dst.create("existing", InodeType::Dir, perm).unwrap();
+        dst.inner.write().set_link_count(MAX_LINK_COUNT);
+
+        let root_links = root.link_count();
+        assert_errno!(root.rename("src", &src, &dst, "new", None), Errno::EMLINK);
+        assert_eq!(root.lookup("src").unwrap().ino(), src.ino());
+        assert_eq!(src.lookup("..").unwrap().ino(), root.ino());
+        assert_errno!(dst.lookup("new"), Errno::ENOENT);
+        assert_eq!(root.link_count(), root_links);
+        assert_eq!(dst.link_count(), MAX_LINK_COUNT);
+
+        // Neither a rename within dst nor replacing an empty directory adds a link.
+        dst.rename("existing", &existing, &dst, "new", None)
+            .unwrap();
+        assert_eq!(dst.lookup("new").unwrap().ino(), existing.ino());
+        assert_eq!(dst.link_count(), MAX_LINK_COUNT);
+
+        root.rename("src", &src, &dst, "new", Some(&existing))
+            .unwrap();
+        assert_eq!(dst.lookup("new").unwrap().ino(), src.ino());
+        assert_eq!(dst.link_count(), MAX_LINK_COUNT);
+        drop(existing);
+        f.ext2.sync_all().unwrap();
+    }
+
+    #[ktest]
     fn unlink_last_link_deallocates_on_drop() {
         let (f, root) = default_fixture();
 
