@@ -51,7 +51,7 @@ pub mod timer;
 pub mod user;
 pub mod util;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
 pub mod vm;
 
 #[cfg(feature = "coverage")]
