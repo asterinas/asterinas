@@ -33,6 +33,12 @@ fn init() -> Result<(), ComponentInitError> {
     Ok(())
 }
 
+#[init_component(process)]
+fn init_in_first_process() -> Result<(), ComponentInitError> {
+    controller::probe_devices();
+    Ok(())
+}
+
 /// Attempts to reset the CPU via the i8042 PS/2 controller.
 fn try_cpu_reset(_code: ExitCode) {
     // If possible, keep this method panic-free because it may be called by the panic handler.

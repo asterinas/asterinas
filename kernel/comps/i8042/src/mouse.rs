@@ -24,7 +24,7 @@ use spin::Once;
 
 use crate::{
     controller::{I8042_CONTROLLER, I8042Controller, I8042ControllerError},
-    ps2::{Command, CommandCtx},
+    ps2::{Command, CommandCtx, Ps2Port},
 };
 
 /// IRQ line for i8042 mouse.
@@ -36,11 +36,28 @@ static REGISTERED_DEVICE: Once<RegisteredInputDevice> = Once::new();
 /// ISA interrupt number for i8042 mouse.
 const ISA_INTR_NUM: u8 = 12;
 
+/// PS/2 port that receives the mouse's command replies.
+static PS2_PORT: Ps2Port = Ps2Port::new();
+
 /// Mouse packet state machine.
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
 
-pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042ControllerError> {
-    let mut init_ctx = InitCtx(controller);
+pub(super) fn init(
+    controller: &'static SpinLock<I8042Controller, LocalIrqDisabled>,
+) -> Result<(), I8042ControllerError> {
+    // The interrupt handler receives the replies to the commands below.
+    let mut irq_line = IrqLine::alloc()
+        .and_then(|irq_line| {
+            IRQ_CHIP
+                .get()
+                .unwrap()
+                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
+        })
+        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
+    irq_line.on_active(handle_mouse_input);
+
+    let mut init_ctx = InitCtx::new(controller);
+    controller.lock().enable_second_port()?;
 
     let device_id = init_ctx
         .reset()?
@@ -58,18 +75,12 @@ pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042Controll
             MouseType::from_device_id(new_device_id).ok_or(I8042ControllerError::DeviceUnknown)?;
     }
 
+    // Configure the mouse's type based on its device ID.
+    PACKET_STATE.lock().set_mouse_type(mouse_type);
+
     // Enable data reporting.
     init_ctx.enable_data_reporting()?;
-
-    let mut irq_line = IrqLine::alloc()
-        .and_then(|irq_line| {
-            IRQ_CHIP
-                .get()
-                .unwrap()
-                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
-        })
-        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-    irq_line.on_active(handle_mouse_input);
+    drop(init_ctx);
     IRQ_LINE.call_once(|| irq_line);
 
     // Create and register the i8042 mouse device.
@@ -77,16 +88,17 @@ pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042Controll
     let registered_device = aster_input::register_device(mouse_device);
     REGISTERED_DEVICE.call_once(|| registered_device);
 
-    // Configure the mouse's type based on its device ID.
-    let mut state = PACKET_STATE.lock();
-    state.set_mouse_type(mouse_type);
-
     Ok(())
 }
 
-struct InitCtx<'a>(&'a mut I8042Controller);
+struct InitCtx(&'static SpinLock<I8042Controller, LocalIrqDisabled>);
 
-impl InitCtx<'_> {
+impl InitCtx {
+    fn new(controller: &'static SpinLock<I8042Controller, LocalIrqDisabled>) -> Self {
+        PS2_PORT.begin_commands();
+        Self(controller)
+    }
+
     fn get_device_id(&mut self) -> Result<u8, I8042ControllerError> {
         let mut buf = [0u8; cmd::GetDeviceId::RES_LEN];
         self.command::<cmd::GetDeviceId>(&[], &mut buf)?;
@@ -119,13 +131,19 @@ impl InitCtx<'_> {
     }
 }
 
-impl CommandCtx for InitCtx<'_> {
-    fn controller(&mut self) -> &mut I8042Controller {
-        self.0
+impl Drop for InitCtx {
+    fn drop(&mut self) {
+        PS2_PORT.end_commands();
+    }
+}
+
+impl CommandCtx for InitCtx {
+    fn port(&self) -> &Ps2Port {
+        &PS2_PORT
     }
 
     fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.write_to_second_port(data)
+        self.0.lock().write_to_second_port(data)
     }
 }
 
@@ -223,6 +241,9 @@ fn handle_mouse_input(_trap_frame: &TrapFrame) {
         ostd::warn!("PS/2 mouse has no input data");
         return;
     };
+    if PS2_PORT.handle_reply(data) {
+        return;
+    }
 
     let mut packet_state = PACKET_STATE.lock();
     if let Some(events) = packet_state.process_byte(data)
