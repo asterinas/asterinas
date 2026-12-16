@@ -8,6 +8,8 @@ mod model;
 mod pty;
 pub mod registry;
 pub(crate) mod tty;
+#[cfg(target_arch = "riscv64")]
+mod kvm;
 
 use device_id::DeviceId;
 pub(crate) use mem::{getrandom, geturandom};
@@ -61,6 +63,8 @@ pub(crate) fn init_in_first_kthread() {
     // TODO: Transfer ownership of the boot framebuffer to DRM and skip registering the
     // legacy framebuffer device once DRM has initialized successfully.
     fb::init_in_first_kthread();
+    #[cfg(target_arch = "riscv64")]
+    kvm::init_in_first_process();
 }
 
 /// Initializes device state after mounting rootfs.

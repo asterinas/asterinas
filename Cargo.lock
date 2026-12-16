@@ -186,6 +186,7 @@ dependencies = [
  "rand",
  "ring-buffer",
  "riscv",
+ "sbi-rt",
  "short-vis-path",
  "smallvec",
  "sparse-id-alloc",

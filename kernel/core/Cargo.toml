@@ -71,6 +71,7 @@ x86_64.workspace = true
 
 [target.riscv64imac-unknown-none-elf.dependencies]
 riscv.workspace = true
+sbi-rt.workspace = true
 
 [target.loongarch64-unknown-none-softfloat.dependencies]
 loongArch64.workspace = true

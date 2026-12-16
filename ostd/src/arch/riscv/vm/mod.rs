@@ -16,7 +16,6 @@ pub use context::{
 pub use csr::HstatusFlags;
 pub use exit::GuestExitInfo;
 pub use irq::{
-    CAUSE_IRQ_FLAG, IRQ_LOCAL_MASK, InterruptCauses, VSIP_TO_HVIP_SHIFT, VSIP_VALID_MASK,
     read_irq_hvip, read_irq_vsie, write_irq_hvip, write_irq_vsie,
 };
 pub use memory::{HGATP_MODE_48, HGATP_MODE_SHIFT};
