@@ -36,6 +36,12 @@ impl SigNum {
         self.sig_num
     }
 
+    pub(in crate::process) const STOP_SIGNALS: [Self; 4] = [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU];
+
+    pub(in crate::process) fn is_job_control(self) -> bool {
+        self == SIGCONT || Self::STOP_SIGNALS.contains(&self)
+    }
+
     pub(crate) fn is_std(&self) -> bool {
         self.sig_num <= MAX_STD_SIG_NUM
     }
