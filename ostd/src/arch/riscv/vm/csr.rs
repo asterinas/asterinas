@@ -111,17 +111,29 @@ unsafe_define_hypervisor_csrs! {
 }
 
 bitflags::bitflags! {
-    pub(super) struct HstatusFlags: usize {
+    /// All bits in the Hstatus register have been defined to satisfy the WPRI bit requirement.
+    pub struct HstatusFlags: usize {
+        /// VS-mode endianness.
         const VSBE   = 0x1  <<  5;
+        /// Guest virtual address.
         const GVA    = 0x1  <<  6;
+        /// Supervisor previous virtualization mode.
         const SPV    = 0x1  <<  7;
+        /// Supervisor previous virtual privilege.
         const SPVP   = 0x1  <<  8;
+        /// Hypervisor user mode.
         const HU     = 0x1  <<  9;
+        /// Virtual guest external interrupt number.
         const VGEIN  = 0x3f <<  12;
+        /// Virtual trap virtual memory.
         const VTVM   = 0x1  <<  20;
+        /// Virtual timeout wait.
         const VTW    = 0x1  <<  21;
+        /// Virtual trap SRET.
         const VTSR   = 0x1  <<  22;
+        /// VS-mode XLEN.
         const VSXL   = 0x3  <<  32;
+        /// Hypervisor user pointer mask mode.
         const HUPMM  = 0x3  <<  48;
 
         // This type accepts all bit patterns,
