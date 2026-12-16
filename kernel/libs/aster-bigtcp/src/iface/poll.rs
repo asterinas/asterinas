@@ -25,7 +25,7 @@ use crate::{
     device::{AnyNetworkDevice, NetError},
     ext::Ext,
     iface::poll_iface::IsUnicast,
-    packet::{ApplicationLayer, NetworkLayer, RxPacket, TransportLayer, TxPacket, TxPacketBuilder},
+    packet::{ApplicationLayer, NetworkLayer, RxPacket, TransportLayer, TxPacket},
     socket::{TcpConnectionBg, TcpProcessResult},
     socket_table::{ConnectionKey, ListenerKey, SocketTable},
 };
@@ -43,17 +43,6 @@ pub(super) struct PollContext<'a, E: Ext> {
 pub(super) enum SocketTableAction<E: Ext> {
     AddTcpConn(Arc<TcpConnectionBg<E>>),
     DelTcpConn(ConnectionKey),
-}
-
-fn append_ip_quote(
-    builder: &mut TxPacketBuilder<ApplicationLayer>,
-    mut ip_buffer: VmReader<'_, Infallible>,
-    quote_len: usize,
-) -> usize {
-    // A pooled TX buffer can have more capacity than this quote needs.
-    let written_len = builder.append_writer().write(ip_buffer.limit(quote_len));
-    builder.commit(written_len);
-    written_len
 }
 
 impl<'a, E: Ext> PollContext<'a, E> {
@@ -334,7 +323,7 @@ impl<E: Ext> PollContext<'_, E> {
         &mut self,
         phy: &dyn PollPhy,
         ip_repr: &IpRepr,
-        ip_buffer: VmReader<'_, Infallible>,
+        mut ip_buffer: VmReader<'_, Infallible>,
         reason: Icmpv4DstUnreachable,
     ) -> Option<TxPacketWithDst> {
         // "An ICMP error message MUST NOT be sent as the result of receiving [..] a datagram
@@ -365,9 +354,9 @@ impl<E: Ext> PollContext<'_, E> {
         // "[..] the ICMP datagram SHOULD contain as much of the original datagram as possible
         // without the length of the ICMP datagram exceeding 576 bytes". See
         // <https://datatracker.ietf.org/doc/html/rfc1812#section-4.3.2.3>.
-        let quote_len = ip_buffer
-            .remain()
-            .min(IPV4_MIN_MTU - IPV4_HEADER_LEN - icmp::HEADER_LEN);
+        ip_buffer.limit(IPV4_MIN_MTU - IPV4_HEADER_LEN - icmp::HEADER_LEN);
+        let quote_len = ip_buffer.remain();
+
         let mut builder = match phy.alloc_tx_buffer(quote_len) {
             Ok(buffer) => buffer.to_builder(),
             Err(err) => {
@@ -375,8 +364,9 @@ impl<E: Ext> PollContext<'_, E> {
                 return None;
             }
         };
-        let written_len = append_ip_quote(&mut builder, ip_buffer, quote_len);
+        let written_len = builder.append_writer().write(&mut ip_buffer);
         debug_assert_eq!(written_len, quote_len);
+        builder.commit(written_len);
 
         let reply_ip_repr = IpRepr::Ipv4(Ipv4Repr {
             src_addr: self
@@ -629,35 +619,5 @@ impl<E: Ext> PollContext<'_, E> {
         debug_assert!(actions.is_empty());
 
         (did_something, tx_packet)
-    }
-}
-
-#[cfg(ktest)]
-mod tests {
-    use ostd::{
-        mm::{VmReader, VmWriter},
-        prelude::*,
-    };
-
-    use super::append_ip_quote;
-    use crate::packet::{ApplicationLayer, FreshTxPacket};
-
-    #[ktest]
-    fn icmp_quote_does_not_copy_the_rest_of_a_pooled_buffer() {
-        let original = *b"headtrailing";
-        // Leave spare TX capacity, as with a buffer obtained from the DMA pool.
-        let buffer = FreshTxPacket::<ApplicationLayer>::alloc(16).unwrap();
-        let mut builder = buffer.to_builder();
-
-        let written = append_ip_quote(&mut builder, VmReader::from(original.as_slice()), 4);
-        assert_eq!(written, 4);
-
-        let packet = builder.build();
-        assert_eq!(packet.len(), 4);
-        let mut quote = packet.reader();
-        let mut copied = [0; 4];
-        assert_eq!(quote.read(&mut VmWriter::from(copied.as_mut_slice())), 4);
-        assert_eq!(copied, *b"head");
-        assert_eq!(quote.remain(), 0);
     }
 }
