@@ -38,6 +38,9 @@ ioctl(
 // Control Direct Rendering Manager (DRM) devices
 ioctl(fd, op = <drm_ops>, ..);
 
+// Synchronize CPU access to dma-buf buffers
+ioctl(fd, op = DMA_BUF_IOCTL_SYNC, ..);
+
 // Control Event devices (evdev)
 ioctl(
     fd,
