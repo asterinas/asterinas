@@ -8,8 +8,11 @@ use super::{
 use crate::{
     prelude::*,
     process::{
-        ReapedChildrenStats, Uid, pid_table,
-        posix_thread::{AsPosixThread, PosixThread, ptrace::PtraceWaitStatus},
+        ReapedChildrenStats, Uid, exit, pid_table,
+        posix_thread::{
+            AsPosixThread, PosixThread,
+            ptrace::{PtraceWaitStatus, Tracee},
+        },
         signal::sig_num::SigNum,
         status::StopWaitStatus,
     },
@@ -194,12 +197,9 @@ fn try_wait_tracees(
 
     let mut fallback_result = WaitResult::NoMatch;
 
-    for thread in tracees.values() {
+    for Tracee { thread, process } in tracees.values() {
         let tracee = thread.as_posix_thread().unwrap();
-        let Some(process) = tracee.weak_process().upgrade() else {
-            continue;
-        };
-        if !wait_filter(tracee.tid(), &process, child_filter) {
+        if !wait_filter(tracee.tid(), process, child_filter) {
             continue;
         }
 
@@ -232,7 +232,7 @@ fn try_wait_tracees(
 
             let thread = thread.clone();
             if !wait_options.contains(WaitOptions::WNOWAIT) {
-                cleanup_exited_tracee(&process, &thread, tracees, ctx);
+                cleanup_exited_tracee(&thread, tracees, ctx);
             }
             return WaitResult::Found(WaitStatus::TraceeExit(thread));
         }
@@ -247,34 +247,37 @@ fn try_wait_tracees(
 }
 
 fn cleanup_exited_tracee(
-    process: &Arc<Process>,
     thread: &Arc<Thread>,
-    mut tracees: MutexGuard<BTreeMap<Tid, Arc<Thread>>>,
+    mut tracees: MutexGuard<BTreeMap<Tid, Tracee>>,
     ctx: &Context,
 ) {
     let tracee = thread.as_posix_thread().unwrap();
-    tracees.remove(&tracee.tid());
-    tracee.detach_tracer();
+    let process = tracees.remove(&tracee.tid()).unwrap().process;
     drop(tracees);
 
-    if !process.status().is_zombie() {
+    if !process.status().is_zombie() || !Arc::ptr_eq(&process.main_thread(), thread) {
+        tracee.detach_tracer();
         return;
     }
-    if !Arc::ptr_eq(&process.main_thread(), thread) {
-        return;
-    }
+
     let tracee_parent = process.parent().lock().process().clone();
     let is_our_child = core::ptr::eq(Weak::as_ptr(&tracee_parent), Arc::as_ptr(&ctx.process));
     if !is_our_child {
-        if let Some(parent) = tracee_parent.upgrade() {
-            parent.children_wait_queue().wake_all();
-        }
+        // External tracer: now that we have consumed the leader's exit status,
+        // detach and notify the real parent so it can reap the zombie process.
+        tracee.detach_tracer();
+        exit::send_child_death_signal(&process);
         return;
     }
 
+    // Tracer is in the real parent process: report the exit once and reap the
+    // zombie child here. Lock `children` before detaching so another waiting
+    // thread in the parent cannot reap the child in between.
+    let mut children = ctx.process.children().lock();
+    tracee.detach_tracer();
     reap_zombie_child(
         process.pid(),
-        ctx.process.children().lock().as_mut().unwrap(),
+        children.as_mut().unwrap(),
         ctx.process.reaped_children_stats(),
     );
 }
@@ -301,11 +304,14 @@ fn try_wait_children(
         // We have found at least one child matching `child_filter`.
         fallback_result = WaitResult::MatchedButUnready;
 
+        // Check for exit first. Once the child is a zombie a new tracer cannot
+        // attach between the ownership check and reaping it.
+        let is_zombie = child.status().is_zombie();
         if child.main_thread().as_posix_thread().unwrap().is_traced() {
             continue;
         }
 
-        if child.status().is_zombie() {
+        if is_zombie {
             let child = child.clone();
             if !wait_options.contains(WaitOptions::WNOWAIT) {
                 reap_zombie_child(
