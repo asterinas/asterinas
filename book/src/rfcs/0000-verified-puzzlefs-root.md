@@ -1,6 +1,7 @@
 # RFC-0000: Verified read-only block roots for Asterinas
 
 * Status: Draft
+* Pull request: https://github.com/asterinas/asterinas/pull/4509
 * Date submitted: 2026-12-16
 
 ## Summary
@@ -48,7 +49,8 @@ changes to syscall filtering, networking and the VirtIO block queue.
 - An initramfs is a simpler option for small appliances that can load all root
   files at boot. A generic verified block layer would be useful for several
   filesystem types and would give maintainers a different abstraction to
-  review.
+  review. A separate [SquashFS proposal][squashfs] discusses an interoperable
+  read-only format for Asterinas roots.
 - The reference prototype uses a boot-wide pin. A mount-specific trust
   parameter may be a better fit if multiple verified volumes are needed.
 - The OCI container format used by the [upstream PuzzleFS project][oci]
@@ -69,14 +71,16 @@ On upstream base `529e2f8c57e1`, the standalone filesystem patch applies
 without the downstream seccomp or VirtIO changes. Thirteen format tests and
 three packer tests passed on x86-64 Linux. The format tests include
 differential checks of 16,581,375 three-inode graph cases and 28,224 layout
-cases against the validator. The downstream record also includes six
-bounded Kani checks. A guest boot with the rebased code and verification of
-unbounded filesystem graphs remain outside these results.
+cases against the validator. Kani 0.68.0 verified all six bounded harnesses on the
+rebased source, covering the superblock, extent and slice bounds, and
+the fixed three-inode model. A guest boot with the rebased code remains
+unverified.
 
 The [reference branch][reference] is available for source review. The
 [downstream flake][flake] and [Firecracker test runner][runner] describe
 how the appliance exercises the image.
 
+[squashfs]: https://github.com/asterinas/asterinas/issues/3647
 [oci]: https://github.com/project-machine/puzzlefs#inspecting-a-puzzlefs-image
 [patch]: https://github.com/bayfitt/private-reader/blob/a1f5be6c64c89965a3d33322bcf2920e682055da/reader-control-hardening/asterinas-puzzlefs.patch
 [verification]: https://github.com/bayfitt/private-reader/blob/a1f5be6c64c89965a3d33322bcf2920e682055da/docs/verification.md
