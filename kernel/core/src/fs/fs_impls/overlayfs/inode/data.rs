@@ -16,6 +16,7 @@ use super::OverlayInode;
 use crate::{
     fs::{
         file::{StatusFlags, SyncMode},
+        fs_impls::overlayfs::fs::mount::FsyncMode,
         vfs::{
             inode::{FallocMode, SymbolicLink},
             path::Dentry,
@@ -82,7 +83,21 @@ impl OverlayInode {
     }
 
     pub(super) fn sync_impl(&self, mode: SyncMode) -> Result<()> {
-        self.real_object().real_inode().sync(mode)
+        let _guard = self.lock();
+        if self.fs_arc().policy().fsync_mode() == FsyncMode::Volatile {
+            return self.fs_arc().check_volatile_upper_errors();
+        }
+        let Some(upper) = self.upper.get() else {
+            return Ok(());
+        };
+        if upper.real_inode().type_().is_directory() {
+            return upper.real_inode().sync(mode);
+        }
+        // A metadata-only upper entry keeps its data in a lower, which is never synced here.
+        if mode == SyncMode::Data && !self.has_upper_data() {
+            return Ok(());
+        }
+        upper.real_inode().sync(mode)
     }
 
     pub(super) fn read_link_impl(&self) -> Result<SymbolicLink> {

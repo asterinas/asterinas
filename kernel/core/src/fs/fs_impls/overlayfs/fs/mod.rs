@@ -17,7 +17,7 @@ pub(in crate::fs::fs_impls) fn init() {
     crate::fs::vfs::registry::register(&fs_type::OverlayFsType).unwrap();
 }
 
-use self::mount::{inuse::UpperWorkdirInuse, policy::MountPolicy};
+use self::mount::{FsyncMode, inuse::UpperWorkdirInuse, policy::MountPolicy};
 use crate::{
     fs::{
         fs_impls::overlayfs::{
@@ -32,7 +32,7 @@ use crate::{
         },
     },
     prelude::*,
-    vm::page_cache::ErrorRecord,
+    vm::page_cache::{ErrorObserver, ErrorRecord},
 };
 
 /// Holds one mount's overlay state: what construction settled and what every VFS entry reads.
@@ -41,6 +41,8 @@ pub(super) struct OverlayFs {
     policy: MountPolicy,
     identity: IdentityPolicy,
     upper_workdir_inuse: Option<UpperWorkdirInuse>,
+    /// The immutable upper error token sampled at mount time for volatile mounts.
+    volatile_error_token: Option<ErrorObserver>,
     whiteout_cache: WhiteoutCache,
     inodes: InodeCache,
     /// Serializes the moves that cross parents or compose or rewrite redirect records.
@@ -87,6 +89,31 @@ impl OverlayFs {
     pub(in overlayfs) fn lock_renames(&self) -> MutexGuard<'_, ()> {
         self.rename_lock.lock()
     }
+
+    /// Checks the upper filesystem's writeback record against the mount's volatile token.
+    ///
+    /// It succeeds immediately for non-volatile mounts. A volatile mount fails closed with `EIO`
+    /// when its token or the upper record is absent, and otherwise returns the read-only
+    /// comparison result without mutating the record or the token.
+    pub(in overlayfs) fn check_volatile_upper_errors(&self) -> Result<()> {
+        if self.policy.fsync_mode() != FsyncMode::Volatile {
+            return Ok(());
+        }
+        let Some(token) = self.volatile_error_token.as_ref() else {
+            return Err(errno!(
+                EIO,
+                "the volatile overlay mount has no upper error token"
+            ));
+        };
+        let upper = self.layer_stack.upper_layer()?;
+        let Some(record) = upper.fs().error_record() else {
+            return Err(errno!(
+                EIO,
+                "the volatile overlay upper filesystem has no writeback error record"
+            ));
+        };
+        record.check_error_since(token)
+    }
 }
 
 impl FileSystem for OverlayFs {
@@ -94,8 +121,16 @@ impl FileSystem for OverlayFs {
         OVERLAY_FS_NAME
     }
 
-    /// Syncs the upper layer; a mount without an upper has nothing to sync.
+    /// Syncs the upper layer, or checks the volatile mount's upper error token.
+    ///
+    /// A volatile mount never syncs the upper and reports any recorded upper error as `EIO`. A
+    /// mount without an upper has nothing to sync.
     fn sync(&self) -> Result<()> {
+        if self.policy.fsync_mode() == FsyncMode::Volatile {
+            self.check_volatile_upper_errors()
+                .map_err(|_| errno!(EIO, "volatile overlay filesystem synchronization failed"))?;
+            return Ok(());
+        }
         match self.layer_stack.upper_layer().ok() {
             Some(upper) => upper.fs().sync(),
             None => Ok(()),

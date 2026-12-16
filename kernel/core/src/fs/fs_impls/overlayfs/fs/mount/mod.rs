@@ -29,6 +29,8 @@ pub(in overlayfs) mod policy;
 
 // Re-exported so mutation paths can classify the mount's whiteout capability.
 pub(in overlayfs) use self::capabilities::WhiteoutCapability;
+// Re-exported so the inode and filesystem layers can read the settled fsync mode.
+pub(in overlayfs) use self::options::FsyncMode;
 // Re-exported so the identity policy can read the `xino` mode the mount parsed.
 pub(in overlayfs) use self::options::XinoMode;
 use self::{
@@ -49,7 +51,7 @@ use crate::{
 
 impl OverlayFs {
     pub(in overlayfs) fn new(fs_creation_ctx: &FsCreationCtx) -> Result<Arc<Self>> {
-        let options = MountOptions::parse(fs_creation_ctx.args(), fs_creation_ctx.flags())?;
+        let mut options = MountOptions::parse(fs_creation_ctx.args(), fs_creation_ctx.flags())?;
         let ctx = fs_creation_ctx
             .ctx()
             .ok_or_else(|| errno!(EINVAL, "the overlay mount has no task context"))?;
@@ -57,6 +59,12 @@ impl OverlayFs {
         let is_effective_read_only = roots.is_effective_read_only(&options);
         let upper_workdir = roots.claim_upper_workdir(&options)?;
         let layer_stack = roots.into_layer_stack()?;
+
+        if let Some(inuse_pair) = upper_workdir.as_ref() {
+            inuse_pair.check_workdir_compat()?;
+        }
+
+        let volatile_error_token = options.settle_fsync(is_effective_read_only, &layer_stack)?;
 
         let xattr_namespace = options.xattr_namespace;
         let redirect_dir_mode = options.effective_redirect_dir_mode();
@@ -106,6 +114,10 @@ impl OverlayFs {
                     }
                 }
 
+                if volatile_error_token.is_some() {
+                    inuse_pair.create_volatile_marker()?;
+                }
+
                 let whiteout_cache_for_mount = WhiteoutCache::with_shared_whiteout(
                     capabilities.whiteout_capability(),
                     &inuse_pair,
@@ -153,6 +165,7 @@ impl OverlayFs {
             policy,
             identity,
             upper_workdir_inuse,
+            volatile_error_token,
             whiteout_cache,
             inodes,
             rename_lock: Mutex::new(()),

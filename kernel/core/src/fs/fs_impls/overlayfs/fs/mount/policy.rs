@@ -12,10 +12,14 @@
 use super::{
     capabilities::{UpperFilesystemCapabilities, WhiteoutCapability},
     inuse::Uuid,
-    options::{MountOptions, RedirectDirMode, UuidMode, XinoMode},
+    options::{FsyncMode, MountOptions, RedirectDirMode, UuidMode, XinoMode},
 };
 use crate::{
-    fs::{fs_impls::overlayfs::inode::IdentityMode, vfs::xattr::XattrNamespace},
+    fs::{
+        file::InodeType,
+        fs_impls::overlayfs::inode::{CopyUpMode, IdentityMode},
+        vfs::xattr::XattrNamespace,
+    },
     prelude::*,
 };
 
@@ -33,6 +37,8 @@ pub(in overlayfs) struct MountPolicy {
     redirect_dir_mode: RedirectDirMode,
     /// Whether this mount follows and creates metadata-only copy-up records.
     metacopy: bool,
+    /// The effective synchronization policy this mount publishes and enforces.
+    fsync_mode: FsyncMode,
     /// The filesystem options this filesystem records and reports for `/proc`.
     fs_options: FsOptionsRecorder,
 }
@@ -66,6 +72,7 @@ impl MountPolicy {
         metacopy: bool,
     ) -> Self {
         let uuid_request = options.requested_uuid_mode();
+        let fsync_mode = options.fsync_mode.unwrap_or_default();
         let MountOptions {
             is_default_permissions,
             lower_dirs,
@@ -83,6 +90,7 @@ impl MountPolicy {
             xattr_namespace,
             redirect_dir_mode,
             metacopy,
+            fsync_mode,
             fs_options: FsOptionsRecorder {
                 lower_dirs,
                 is_lowerdir_plus_seen,
@@ -101,6 +109,7 @@ impl MountPolicy {
             identity_mode,
             self.settled_uuid_mode(),
             self.xattr_namespace,
+            self.fsync_mode,
         )
     }
 
@@ -129,6 +138,27 @@ impl MountPolicy {
 
     pub(in overlayfs) fn is_effective_read_only(&self) -> bool {
         self.is_effective_read_only
+    }
+
+    /// Returns the effective synchronization policy of this mount.
+    pub(in overlayfs) fn fsync_mode(&self) -> FsyncMode {
+        self.fsync_mode
+    }
+
+    /// Returns whether a staged copy-up object must be synced under this mount's fsync policy.
+    pub(in overlayfs) fn requires_copyup_temp_sync(
+        &self,
+        copyup_mode: CopyUpMode,
+        temp_type: InodeType,
+        data_size: u64,
+    ) -> bool {
+        match self.fsync_mode {
+            FsyncMode::Strict => temp_type.is_regular_file() || temp_type.is_directory(),
+            FsyncMode::Auto => {
+                copyup_mode == CopyUpMode::Full && temp_type.is_regular_file() && data_size > 0
+            }
+            FsyncMode::Volatile => false,
+        }
     }
 
     pub(in overlayfs) fn xattr_namespace(&self) -> XattrNamespace {
@@ -192,6 +222,7 @@ impl FsOptionsRecorder {
         identity_mode: IdentityMode,
         uuid_mode: UuidMode,
         xattr_namespace: XattrNamespace,
+        fsync_mode: FsyncMode,
     ) -> String {
         let mut rendered = String::new();
         if self.is_lowerdir_plus_seen {
@@ -211,6 +242,12 @@ impl FsOptionsRecorder {
         Self::push_kv_option(&mut rendered, "xino", self.xino_option_value(identity_mode));
         if xattr_namespace == XattrNamespace::User {
             Self::push_bare_option(&mut rendered, "userxattr");
+        }
+        match fsync_mode {
+            FsyncMode::Auto => {}
+            FsyncMode::Strict | FsyncMode::Volatile => {
+                Self::push_kv_option(&mut rendered, "fsync", Some(fsync_mode.to_str()));
+            }
         }
         rendered
     }

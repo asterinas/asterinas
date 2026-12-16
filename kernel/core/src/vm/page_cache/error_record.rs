@@ -162,6 +162,20 @@ impl ErrorRecord {
             .expect("error records contain only recorded Errno values");
         Err(error.into())
     }
+
+    /// Checks for a writeback error recorded since `observer` without consuming it.
+    ///
+    /// A mismatch returns the recorded error and leaves the record and observer unchanged.
+    pub(crate) fn check_error_since(&self, observer: &ErrorObserver) -> Result<()> {
+        let value = self.value.load(Ordering::Relaxed);
+        if value == observer.0 {
+            return Ok(());
+        }
+
+        let error = Errno::try_from((value & ERROR_MASK) as i32)
+            .expect("error records contain only recorded Errno values");
+        Err(error.into())
+    }
 }
 
 #[cfg(ktest)]
