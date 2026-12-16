@@ -108,7 +108,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
 
 /// Probes the devices behind the PS/2 ports.
 ///
-/// This sleeps until the devices reply, so it cannot run in the bootstrap stage.
+/// Devices may take seconds to reply. So this runs in a work item rather than on the boot path.
 pub(super) fn probe_devices() {
     let Some(controller) = I8042_CONTROLLER.get() else {
         return;

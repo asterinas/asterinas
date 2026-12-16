@@ -7,7 +7,13 @@
 
 extern crate alloc;
 
-use aster_core::{power::Priority, register_restart_handler};
+use alloc::boxed::Box;
+
+use aster_core::{
+    power::Priority,
+    register_restart_handler,
+    thread::work_queue::{self, WorkItem, WorkPriority},
+};
 use component::{ComponentInitError, init_component};
 use ostd::power::ExitCode;
 
@@ -35,7 +41,10 @@ fn init() -> Result<(), ComponentInitError> {
 
 #[init_component(process)]
 fn init_in_first_process() -> Result<(), ComponentInitError> {
-    controller::probe_devices();
+    // Devices may take seconds to reply, so they are probed off the boot path. The global work
+    // queues are not ready before this stage.
+    let work_item = WorkItem::new(Box::new(controller::probe_devices));
+    work_queue::submit_work_item(work_item, WorkPriority::Normal);
     Ok(())
 }
 
