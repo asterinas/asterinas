@@ -7,7 +7,7 @@ use crate::prelude::*;
 #[expect(non_camel_case_types)]
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum AccessMode {
+pub enum AccessMode {
     /// Read only
     O_RDONLY = 0,
     /// Write only
