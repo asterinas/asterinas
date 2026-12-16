@@ -47,6 +47,46 @@ END_TEST()
 //
 // TODO: Add some tests for xattr listing after this bug has been fixed.
 
+FN_TEST(xattr_set_bad_flags_einval)
+{
+	const char *path = BASE_DIR "/badflags";
+	const char *name = "user.badflags";
+	char buf[64] = { 0 };
+	int bad_signed = (int)0x80000000U;
+
+	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
+	TEST_SUCC(close(fd));
+
+	/* Unknown high flag bits must be rejected instead of silently truncated. */
+	TEST_ERRNO(syscall(SYS_setxattr, path, name, "abc", (size_t)3, 0x100),
+		   EINVAL);
+	TEST_ERRNO(getxattr(path, name, buf, sizeof(buf)), ENODATA);
+
+	/* An existing attribute must not be replaced by a rejected call. */
+	TEST_SUCC(setxattr(path, name, "old", 3, 0));
+	TEST_ERRNO(syscall(SYS_setxattr, path, name, "new", (size_t)3, 0x100),
+		   EINVAL);
+	memset(buf, 0, sizeof(buf));
+	TEST_RES(getxattr(path, name, buf, sizeof(buf)), _ret == 3);
+	TEST_RES(strcmp(buf, "old"), _ret == 0);
+
+	/* Sign-extended high bits are invalid as well. */
+	TEST_ERRNO(syscall(SYS_setxattr, path, name, "new", (size_t)3,
+			   bad_signed),
+		   EINVAL);
+	memset(buf, 0, sizeof(buf));
+	TEST_RES(getxattr(path, name, buf, sizeof(buf)), _ret == 3);
+	TEST_RES(strcmp(buf, "old"), _ret == 0);
+
+	/* Valid flag semantics must be preserved. */
+	TEST_ERRNO(setxattr(path, name, "new", 3, XATTR_CREATE), EEXIST);
+	TEST_SUCC(removexattr(path, name));
+	TEST_ERRNO(setxattr(path, name, "new", 3, XATTR_REPLACE), ENODATA);
+
+	TEST_SUCC(unlink(path));
+}
+END_TEST()
+
 FN_TEST(xattr_remove_enodata)
 {
 	const char *path = BASE_DIR "/removefile";
