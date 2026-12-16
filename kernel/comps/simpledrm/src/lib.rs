@@ -18,7 +18,7 @@ macro_rules! __log_prefix {
 }
 
 use alloc::{sync::Arc, vec};
-use core::fmt::Debug;
+use core::{fmt::Debug, num::NonZeroU32};
 
 use aster_core::prelude::*;
 use aster_drm::{
@@ -40,7 +40,7 @@ use aster_drm::{
         },
         pixel_format::DrmPixelFormat,
     },
-    utils::{DrmRect, DrmSize},
+    utils::{DrmRect, DrmSize, DrmSourceRect},
 };
 use aster_framebuffer::{
     framebuffer::{self, FrameBuffer},
@@ -50,6 +50,7 @@ use component::{ComponentInitError, init_component};
 
 const SIMPLEDRM_NAME: &str = "simpledrm";
 const SIMPLEDRM_DESC: &str = "DRM driver for simple-framebuffer platform devices";
+const SIMPLEDRM_VREFRESH_HZ: u32 = 60;
 
 #[init_component(process)]
 fn init() -> Result<(), ComponentInitError> {
@@ -109,6 +110,8 @@ impl SimpleDrmDevice {
         builder.attach_encoder_to_crtc(encoder, crtc)?;
         builder.attach_connector_to_encoder(connector, encoder)?;
 
+        builder.set_crtc_vblank_timer(crtc, NonZeroU32::new(SIMPLEDRM_VREFRESH_HZ).unwrap())?;
+
         let width = u32::try_from(boot_framebuffer.width())?;
         let height = u32::try_from(boot_framebuffer.height())?;
 
@@ -124,7 +127,24 @@ impl SimpleDrmDevice {
         })
     }
 
-    fn flush_framebuffer(&self, framebuffer: &DrmFramebuffer, source_rect: DrmRect) -> Result<()> {
+    fn flush_framebuffer(
+        &self,
+        framebuffer: &DrmFramebuffer,
+        source_rect: DrmSourceRect,
+    ) -> Result<()> {
+        let (Some(x), Some(y), Some(width), Some(height)) = (
+            source_rect.x().try_to_pixels(),
+            source_rect.y().try_to_pixels(),
+            source_rect.width().try_to_pixels(),
+            source_rect.height().try_to_pixels(),
+        ) else {
+            return Err(errno!(
+                EINVAL,
+                "simpledrm requires a pixel-aligned source rectangle"
+            ));
+        };
+        let source_rect = DrmRect::new(x, y, width, height);
+
         if framebuffer.pixel_format() != self.pixel_format {
             return Err(errno!(
                 EINVAL,
@@ -224,7 +244,6 @@ impl DrmKmsOps for SimpleDrmDevice {
     }
 
     fn probe_connector(&self, _connector: &DrmConnector) -> Result<DrmConnectorProbeState> {
-        const SIMPLEDRM_VREFRESH_HZ: u32 = 60;
         const SIMPLEDRM_ASSUMED_DPI: u32 = 96;
 
         let width = u32::try_from(self.boot_framebuffer.width())?;
@@ -247,7 +266,7 @@ impl DrmKmsOps for SimpleDrmDevice {
         &self,
         _crtc_index: KmsObjectIndex,
         framebuffer: Option<&DrmFramebuffer>,
-        source_rect: DrmRect,
+        source_rect: DrmSourceRect,
     ) -> Result<()> {
         // simpledrm has a single CRTC backed by the boot framebuffer, so the CRTC index is unused.
         // With no framebuffer, there is nothing to copy to the firmware framebuffer.
@@ -262,7 +281,7 @@ impl DrmKmsOps for SimpleDrmDevice {
     fn refresh_dirty_fb(
         &self,
         framebuffer: &DrmFramebuffer,
-        source_rects: &[DrmRect],
+        source_rects: &[DrmSourceRect],
     ) -> Result<()> {
         for source_rect in source_rects {
             self.flush_framebuffer(framebuffer, *source_rect)?;

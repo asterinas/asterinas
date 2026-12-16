@@ -2,19 +2,20 @@
 
 #![expect(non_camel_case_types)]
 
-pub(crate) use core::{Clock, timer};
+pub(crate) use core::Clock;
+pub use core::timer;
 
 use ::core::time::Duration;
 pub(crate) use timer::{Timer, TimerManager};
 
 use crate::prelude::*;
 
-pub(crate) mod clocks;
+pub mod clocks;
 mod core;
 pub(crate) mod cpu_time_stats;
 mod softirq;
 pub(crate) mod timerfd;
-pub(crate) mod wait;
+pub mod wait;
 
 pub(crate) type clockid_t = i32;
 pub(crate) type time_t = i64;
