@@ -44,7 +44,14 @@ FN_TEST(single_thread_flags)
 
 	ASSERT(pthread_join(thread_id, NULL) == 0);
 
-	ASSERT_SUCC(unshare(CLONE_VM));
+	// pthread_join() can return before the kernel finishes thread teardown.
+	// Until then, unshare(CLONE_VM) may still fail with EINVAL.
+	int result = unshare(CLONE_VM);
+	for (int i = 0; i < 100 && result < 0 && errno == EINVAL; i++) {
+		usleep(1000);
+		result = unshare(CLONE_VM);
+	}
+	ASSERT(result == 0);
 	ASSERT_SUCC(unshare(CLONE_SIGHAND));
 	ASSERT_SUCC(unshare(CLONE_THREAD));
 }
