@@ -22,7 +22,9 @@
 #define VT1_PATH "/dev/tty61"
 #define VT2_PATH "/dev/tty62"
 
-#define SLEEP_TIME_US 1000 * 1000
+#define SLEEP_TIME_US (1000 * 1000)
+#define VT_POLL_INTERVAL_US (10 * 1000)
+#define VT_POLL_RETRIES (SLEEP_TIME_US / VT_POLL_INTERVAL_US)
 #define VT_WAITACTIVE_TIMEOUT_SEC 5
 
 static int vt1_fd;
@@ -227,6 +229,12 @@ FN_TEST(vt_openqry_reflects_opened_vt)
 	// Close the VT and verify it becomes available again
 	ASSERT_SUCC(close(next_vt_fd));
 	ASSERT_SUCC(ioctl(vt1_fd, VT_OPENQRY, &next_vt_after_close));
+	// Linux can defer releasing the VT port until after close() returns.
+	for (int i = 0; i < VT_POLL_RETRIES && next_vt_after_close != next_vt;
+	     i++) {
+		usleep(VT_POLL_INTERVAL_US);
+		ASSERT_SUCC(ioctl(vt1_fd, VT_OPENQRY, &next_vt_after_close));
+	}
 	ASSERT(next_vt_after_close == next_vt);
 }
 
