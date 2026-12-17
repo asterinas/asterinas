@@ -106,6 +106,24 @@ impl PtyDriver {
     pub(super) fn packet_ctrl(&self) -> &PacketCtrl {
         &self.packet_ctrl
     }
+
+    /// Discards the pending output that has not been read by the master.
+    pub(super) fn clear_output(&self) {
+        self.output.lock().clear();
+        self.pollee.invalidate();
+    }
+
+    /// Reports a queue flush to the master in packet mode.
+    fn report_flush(&self, status: PacketStatus) {
+        let has_set = self
+            .packet_ctrl
+            .set_status(|packet_status| *packet_status |= status);
+
+        if has_set {
+            self.pollee
+                .notify(IoEvents::PRI | IoEvents::IN | IoEvents::RDNORM);
+        }
+    }
 }
 
 impl TtyDriver for PtyDriver {
@@ -165,8 +183,19 @@ impl TtyDriver for PtyDriver {
         output.capacity() - output.len() >= 2
     }
 
+    fn flush_output(&self) {
+        // The slave's pending output lives in the driver's output buffer, which is the
+        // master's input queue. Linux's `TCOFLUSH` only discards data still in flight, so
+        // here we only report the flush in packet mode.
+        self.report_flush(PacketStatus::FLUSHWRITE);
+    }
+
     fn notify_input(&self) {
         self.pollee.notify(IoEvents::OUT);
+    }
+
+    fn on_input_flush(&self) {
+        self.report_flush(PacketStatus::FLUSHREAD);
     }
 
     fn on_termios_change(&self, old_termios: &CTermios, new_termios: &CTermios) {
