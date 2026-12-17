@@ -59,6 +59,10 @@ mod ioctl_defs {
 
     pub(super) type SetNotCloseOnExec = ioc!(FIONCLEX, 0x5450, NoData);
     pub(super) type SetCloseOnExec    = ioc!(FIOCLEX,  0x5451, NoData);
+
+    // Reference: <https://elixir.bootlin.com/linux/v6.18/source/include/uapi/linux/fs.h>
+    pub(super) type CloneFile      = ioc!(FICLONE,      0x94, 9,  InData<i32>);
+    pub(super) type CloneFileRange = ioc!(FICLONERANGE, 0x94, 13, InData<[u8]>);
 }
 
 fn handle_fd_ioctl(
@@ -107,6 +111,14 @@ fn handle_file_ioctl(file: &dyn FileLike, raw_ioctl: RawIoctl) -> Option<Result<
                 Ok(())
             };
             Some(handler())
+        }
+        CloneFile | CloneFileRange => {
+            // The file systems here have no reflink support, so cloning a range
+            // between two files is never possible.
+            Some(Err(errno!(
+                EOPNOTSUPP,
+                "the file system does not support reflinks"
+            )))
         }
         cmd @ SetAsync => {
             let handler = || {
