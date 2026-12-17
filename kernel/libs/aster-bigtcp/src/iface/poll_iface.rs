@@ -47,6 +47,27 @@ impl<E: Ext> PollableIface<E> {
         })
     }
 
+    /// Replaces the IPv4 CIDR of this interface.
+    ///
+    /// Note: Asterinas currently models a single IPv4 CIDR per interface (see the
+    /// FIXME on the address accessors in iface.rs), so any existing IPv4 CIDR is
+    /// removed first. IPv6 CIDRs are left untouched.
+    pub(super) fn set_ipv4_cidr(&mut self, cidr: smoltcp::wire::Ipv4Cidr) -> bool {
+        let mut pushed = true;
+        self.interface.update_ip_addrs(|ip_addrs| {
+            let mut index = 0;
+            while index < ip_addrs.len() {
+                if matches!(ip_addrs[index], smoltcp::wire::IpCidr::Ipv4(_)) {
+                    ip_addrs.remove(index);
+                } else {
+                    index += 1;
+                }
+            }
+            pushed = ip_addrs.push(smoltcp::wire::IpCidr::Ipv4(cidr)).is_ok();
+        });
+        pushed
+    }
+
     pub(super) fn ipv6_cidr(&self) -> Option<smoltcp::wire::Ipv6Cidr> {
         self.interface.ip_addrs().iter().find_map(|cidr| {
             if let smoltcp::wire::IpCidr::Ipv6(ipv6_cidr) = cidr {

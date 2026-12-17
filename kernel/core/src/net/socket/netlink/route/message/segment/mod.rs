@@ -100,6 +100,12 @@ impl ProtocolSegment for RtnlSegment {
             Ok(CSegmentType::GETADDR) => {
                 AddrSegment::read_from(&header, reader, strict_check)?.map(RtnlSegment::GetAddr)
             }
+            Ok(CSegmentType::NEWLINK) => {
+                LinkSegment::read_from(&header, reader, strict_check)?.map(RtnlSegment::NewLink)
+            }
+            Ok(CSegmentType::NEWADDR) => {
+                AddrSegment::read_from(&header, reader, strict_check)?.map(RtnlSegment::NewAddr)
+            }
             _ => {
                 let payload_len = header.calc_payload_len_with_padding(reader)?;
                 reader.skip_some(payload_len);

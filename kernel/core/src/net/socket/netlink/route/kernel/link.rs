@@ -9,7 +9,7 @@ use crate::{
     net::{
         iface::{DEFAULT_TX_QUEUE_LEN, Iface, iter_all_ifaces},
         socket::netlink::{
-            message::{CMsgSegHdr, CSegmentType, GetRequestFlags, SegHdrCommonFlags},
+            message::{CMsgSegHdr, CSegmentType, ErrorSegment, GetRequestFlags, SegHdrCommonFlags},
             route::message::{CIfinfoMsg, LinkAttr, LinkAttrClass, LinkSegment, RtnlSegment},
         },
     },
@@ -55,6 +55,40 @@ pub(super) fn do_get_link(
     );
 
     Ok(response_segments)
+}
+
+/// Handles a `RTM_NEWLINK` request.
+///
+/// Supported subset: requests that do not change the link state (or that ask for
+/// the state the interface is already in) succeed with an ACK. Actually changing
+/// the IFF_UP flag is not supported yet because interface flags in aster-bigtcp
+/// are immutable; that fails with `EOPNOTSUPP` instead of silently pretending to
+/// work, and is recorded as a TODO rather than hidden.
+pub(super) fn do_new_link(request_segment: &LinkSegment) -> Result<Vec<RtnlSegment>> {
+    let body = request_segment.body();
+    let header = request_segment.header();
+
+    let iface = iter_all_ifaces()
+        .find(|iface| iface.index() == body.index)
+        .ok_or_else(|| errno!(ENODEV, "the interface does not exist"))?;
+
+    const IFF_UP: u32 = 0x1;
+    if body.change & IFF_UP != 0 {
+        let want_up = body.flags & IFF_UP != 0;
+        let is_up = iface
+            .flags()
+            .contains(aster_bigtcp::iface::InterfaceFlags::UP);
+        if want_up != is_up {
+            return Err(errno!(
+                EOPNOTSUPP,
+                "changing the link state is not supported yet"
+            ));
+        }
+    }
+
+    Ok(vec![RtnlSegment::Error(ErrorSegment::new_from_request(
+        header, None,
+    ))])
 }
 
 enum FilterBy<'a> {
