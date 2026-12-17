@@ -617,6 +617,15 @@ impl FutexKey {
                 addr,
             },
             FutexVisibility::Shared => {
+                // A shared futex is identified by the physical page that backs
+                // the futex word, so that page has to be accessible. Linux fails
+                // to pin it otherwise and reports `EFAULT`, even for an operation
+                // such as `FUTEX_WAKE` that does not read the word.
+                user_space
+                    .vmar()
+                    .handle_page_fault(&PageFaultInfo::new(addr, VmPerms::READ))
+                    .map_err(|_| errno!(EFAULT, "the futex word cannot be accessed"))?;
+
                 let backing = user_space
                     .vmar()
                     .query(addr..addr + 1)
