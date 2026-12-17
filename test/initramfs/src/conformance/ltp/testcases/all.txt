@@ -1368,7 +1368,7 @@ sched_setparam03
 # sched_getscheduler02
 
 # sched_setscheduler01
-# sched_setscheduler02
+sched_setscheduler02
 # sched_setscheduler03
 sched_setscheduler04
 

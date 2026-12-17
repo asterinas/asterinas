@@ -4,7 +4,8 @@ use super::{SyscallReturn, sched_getattr::read_linux_sched_attr_from_user};
 use crate::{
     prelude::*,
     process::{
-        UserNamespace, credentials::capabilities::CapSet, pid_table, posix_thread::AsPosixThread,
+        ResourceType, UserNamespace, credentials::capabilities::CapSet, pid_table,
+        posix_thread::AsPosixThread,
     },
     sched::{SchedAttr, SchedPolicy},
     security::lsm::hooks as lsm_hooks,
@@ -27,12 +28,47 @@ pub(super) fn sys_sched_setattr(
 
     let attr = read_linux_sched_attr_from_user(addr, ctx)?;
     let policy = SchedPolicy::try_from(attr)?;
+    check_sched_policy_permission(policy, ctx)?;
     update_sched_attr_with(tid, ctx, |attr| {
         attr.set_policy(policy);
         Ok(())
     })?;
 
     Ok(SyscallReturn::Return(0))
+}
+
+/// Checks whether the caller may use `policy`.
+///
+/// A real-time policy requires `CAP_SYS_NICE`, unless the caller's
+/// `RLIMIT_RTPRIO` covers the requested priority.
+pub(super) fn check_sched_policy_permission(policy: SchedPolicy, ctx: &Context) -> Result<()> {
+    let SchedPolicy::RealTime { rt_prio, .. } = policy else {
+        return Ok(());
+    };
+
+    if lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+        UserNamespace::get_init_singleton().as_ref(),
+        ctx.posix_thread,
+        CapSet::SYS_NICE,
+    ))
+    .is_ok()
+    {
+        return Ok(());
+    }
+
+    let rtprio_limit = ctx
+        .process
+        .resource_limits()
+        .get_rlimit(ResourceType::RLIMIT_RTPRIO)
+        .get_cur();
+    if u64::from(rt_prio.get()) <= rtprio_limit {
+        return Ok(());
+    }
+
+    Err(errno!(
+        EPERM,
+        "a real-time policy requires CAP_SYS_NICE or a sufficient RLIMIT_RTPRIO"
+    ))
 }
 
 pub(super) fn update_sched_attr_with<T>(
