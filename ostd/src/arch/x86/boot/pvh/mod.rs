@@ -261,6 +261,12 @@ impl ToEarlyBootInfo for HvmStartInfoV0 {
             }
         }
 
+        // Without ACPI, the platform may describe itself with the MP tables instead.
+        if self.rsdp_paddr == 0 && acpi_root_table_address.is_none() {
+            // SAFETY: As for the BIOS RSDP scan above, the PVH entry path is BIOS-compatible.
+            unsafe { crate::arch::kernel::mp_table::locate(&regions) };
+        }
+
         super::finish_memory_regions(regions, framebuffer_arg, initramfs, kernel_cmdline)
     }
 }

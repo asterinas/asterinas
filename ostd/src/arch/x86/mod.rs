@@ -91,6 +91,7 @@ pub(crate) unsafe fn late_init_on_bsp() {
     // after the kernel page table is activated.
     let io_mem_builder = unsafe { io::construct_io_mem_allocator_builder() };
 
+    kernel::mp_table::init();
     kernel::apic::init(&io_mem_builder).expect("APIC doesn't exist");
     irq::chip::init(&io_mem_builder);
     irq::ipi::init();

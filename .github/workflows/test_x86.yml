@@ -113,6 +113,8 @@ jobs:
         include:
           - { variant: 'handover64-debug', release: false, boot_protocol: 'linux-efi-handover64' }
           - { variant: 'multiboot2-smp4',  boot_protocol: 'multiboot2', smp: 4 }
+          # Without ACPI, the platform is described by the MP tables of SeaBIOS.
+          - { variant: 'pvh-smp4-noacpi',  boot_protocol: 'pvh', smp: 4, acpi: 'off' }
     steps:
       - name: Free disk space
         # Remove unused packages from the host to save disk space.
@@ -124,6 +126,7 @@ jobs:
           auto_test: 'regression'
           release: ${{ !contains(matrix.release, 'false') }}
           smp: ${{ matrix.smp }}
+          acpi: ${{ matrix.acpi }}
           boot_protocol: ${{ matrix.boot_protocol || 'linux-efi-handover64' }}
           restore_osdk_from_cache: true
           restore_kernel_from_cache: true

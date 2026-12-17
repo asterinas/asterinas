@@ -8,6 +8,7 @@
 pub(super) mod acpi;
 pub(super) mod apic;
 pub(super) mod kvm_clock;
+pub(super) mod mp_table;
 pub(super) mod tsc;
 
 pub use acpi::{ACPI_INFO, AcpiInfo};
