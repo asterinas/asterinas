@@ -14,10 +14,13 @@ struct mmsg_hdr = {
     msg_len
 };
 
+// Supported message send flags
+send_flags = MSG_DONTWAIT;
+
 // Send message on a socket
 sendto(
     sockfd, buf, len,
-    flags = 0,
+    flags = <send_flags>,
     dest_addr = <sockaddr>,
     addrlen
 );
@@ -26,7 +29,7 @@ sendto(
 sendmsg(
     sockfd,
     msg = <msg_hdr>,
-    flags = 0
+    flags = <send_flags>
 );
 
 
@@ -35,5 +38,5 @@ sendmmsg(
     sockfd,
     mmsgs = [ <mmsg_hdr> ],
     mmsg_count,
-    flags = 0
+    flags = <send_flags>
 );
