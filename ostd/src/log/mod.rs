@@ -107,6 +107,8 @@
 //! An OSTD-based kernel can register a custom [`Log`] implementation via [`inject_logger`].
 //! Before a backend is registered, messages are printed through the early-boot console.
 
+pub mod dynamic_debug;
+
 mod bridge;
 mod level;
 mod logger;
@@ -116,7 +118,8 @@ use self::bridge::LogCrateBridge;
 pub use self::{
     level::{Level, LevelFilter},
     logger::{
-        __write_log_record, Log, Record, STATIC_MAX_LEVEL, inject_logger, max_level, set_max_level,
+        __write_log_record, Log, Record, STATIC_MAX_LEVEL, commit_max_level, inject_logger,
+        max_level, set_max_level, try_set_max_level,
     },
 };
 use crate::boot::EarlyCmdline;

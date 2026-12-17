@@ -33,10 +33,12 @@ pub(in crate::arch) fn init() {
 
 /// Sends a general inter-processor interrupt (IPI) to the specified CPU.
 pub(crate) fn send_ipi(hw_cpu_id: HwCpuId, guard: &dyn PinCurrentCpu) -> Result<()> {
+    send_ipi_on_vector(hw_cpu_id, IPI_IRQ.get().unwrap().num(), guard);
+    Ok(())
+}
+
+pub(crate) fn send_ipi_on_vector(hw_cpu_id: HwCpuId, irq_num: u8, guard: &dyn PinCurrentCpu) {
     use crate::arch::kernel::apic::{self, Icr};
-
-    let irq_num = IPI_IRQ.get().unwrap().num();
-
     let icr = Icr::new(
         apic::ApicId::from(hw_cpu_id.0),
         apic::DestinationShorthand::NoShorthand,
@@ -52,6 +54,4 @@ pub(crate) fn send_ipi(hw_cpu_id: HwCpuId, guard: &dyn PinCurrentCpu) -> Result<
     // SAFETY: The ICR is valid to generate the request IPI. Generating the
     // request IPI is safe.
     unsafe { apic.send_ipi(icr) };
-
-    Ok(())
 }
