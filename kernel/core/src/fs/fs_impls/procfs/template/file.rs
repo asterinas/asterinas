@@ -129,6 +129,10 @@ impl<F: ProcFileOps + 'static> Inode for ProcFile<F> {
         access_mode: AccessMode,
         status_flags: StatusFlags,
     ) -> Option<Result<Box<dyn PerOpenFileOps>>> {
+        if let Err(e) = self.inner.check_permission(access_mode) {
+            return Some(Err(e));
+        }
+
         self.inner.open(access_mode, status_flags)
     }
 }
@@ -151,6 +155,14 @@ pub(in procfs) trait ProcFileOps: Sync + Send {
         _status_flags: StatusFlags,
     ) -> Option<Result<Box<dyn PerOpenFileOps>>> {
         None
+    }
+
+    /// Checks whether the file may be opened with the given access mode.
+    ///
+    /// The VFS has already performed the generic permission check. This hook allows
+    /// file-specific checks.
+    fn check_permission(&self, _access_mode: AccessMode) -> Result<()> {
+        Ok(())
     }
 }
 
