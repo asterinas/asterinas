@@ -31,7 +31,7 @@ pub(super) fn make_mount_point_path(
     } else if let Some(parent) = parent {
         if let Some(mount_point_dentry) = mount.mountpoint() {
             path_resolver
-                .make_abs_path(&Path::new(parent.clone(), mount_point_dentry))
+                .make_mount_point_path(&Path::new(parent.clone(), mount_point_dentry))
                 .into_string()
         } else {
             "".to_string()

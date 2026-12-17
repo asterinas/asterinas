@@ -1,10 +1,8 @@
 Proc.GetdentsEnoent
 Proc.PidReuse
 Proc.PidTidIOAccounting
-Proc.RegressionTestB236035339
 Proc.Statfs
 ProcCpuinfo.RequiredFieldsArePresent
-ProcCpuinfo.DeniesWriteNonRoot
 ProcFilesystems.PresenceOfShmMaxMniAll
 ProcPid.AccessDeny
 ProcPidCwd.Subprocess
@@ -18,12 +16,8 @@ ProcPidFile.SubprocessExited
 ProcPidStatusTest.HasBasicFields
 ProcPidStatTest.VmStats
 ProcPidSymlink.SubprocessRunning
-ProcPidSymlink.SubprocessZombied
-ProcPidSymlink.SubprocessExited
 ProcSelfAuxv.EntryPresence
-ProcSelfAuxv.EntryValues
 ProcSelfCwd.Absolute
-ProcSelfFd.OpenFd
 # TODO: Support `O_LARGEFILE` flag.
 ProcSelfFdInfo.Flags
 # TODO: Mappings created with only `PROT_WRITE` should be shown as `-w-`.
@@ -42,9 +36,7 @@ ProcTask.ChildTaskDir
 ProcTask.CommCanSetPeerThreadName
 ProcTask.CommCanSetSelfThreadName
 ProcTask.CommCannotSetAnotherProcessThreadName
-ProcTask.CommContainsThreadNameAndTrailingNewline
 ProcTask.CommLenLimited
-ProcTask.TaskDirCannotBeDeleted
 ProcTask.VerifyTaskChildren
 ProcTask.VerifyTaskDir
 ProcTask.VerifyTaskDirNlinks
@@ -53,7 +45,5 @@ ProcTaskNs.NsDirExistsAndHasCorrectMetadata
 ProcDevices.ExpectedLines
 ProcSysKernel.RandomizeVaSpace
 
-SelfAndNumericPid/ProcPidStatTest.HasBasicFields/0
-SelfAndNumericPid/ProcPidStatTest.HasBasicFields/1
 SelfAndNumericPid/ProcPidStatmTest.HasBasicFields/0
 SelfAndNumericPid/ProcPidStatmTest.HasBasicFields/1
