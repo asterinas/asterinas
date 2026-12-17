@@ -62,3 +62,54 @@ fn truncate_after_commit() {
         .unwrap();
     assert_eq!(read_buffer, vec![0; PAGE_SIZE]);
 }
+
+#[ktest]
+fn grow_without_zeroing_keeps_backend_bytes() {
+    let backend = MockPageCacheBackend::new(2);
+    let backend_bytes = vec![0x5a; PAGE_SIZE];
+    backend.set_persisted_page_bytes(0, &backend_bytes);
+
+    // Cache the page that holds the old EOF.
+    let page_cache = base::new_locked_backend_page_cache(&backend, 1);
+    let old_file_size = PAGE_SIZE / 2;
+    let mut read_buffer = vec![0; old_file_size];
+    page_cache.read().read_bytes(0, &mut read_buffer).unwrap();
+
+    page_cache
+        .write()
+        .resize_without_zeroing(PAGE_SIZE + old_file_size)
+        .unwrap();
+    assert_eq!(page_cache.read().size(), 2 * PAGE_SIZE);
+
+    page_cache.read().flush_range(0..2 * PAGE_SIZE).unwrap();
+    assert_eq!(backend.write_count(0), 0);
+    assert_eq!(backend.persisted_page_bytes(0), backend_bytes);
+}
+
+#[ktest]
+fn shrink_without_zeroing_writes_nothing() {
+    let backend = MockPageCacheBackend::new(2);
+    let backend_bytes = vec![0x5a; PAGE_SIZE];
+    backend.set_persisted_page_bytes(0, &backend_bytes);
+
+    let page_cache = base::new_locked_backend_page_cache(&backend, 2);
+    let mut read_buffer = vec![0; 2 * PAGE_SIZE];
+    page_cache.read().read_bytes(0, &mut read_buffer).unwrap();
+
+    page_cache
+        .write()
+        .resize_without_zeroing(PAGE_SIZE / 2)
+        .unwrap();
+    assert_eq!(page_cache.read().size(), PAGE_SIZE);
+    let vmo = page_cache.read().as_vmo().clone();
+    assert_eq!(
+        vmo.commit_on(1, VmoMapMode::SharedRead)
+            .unwrap_err()
+            .error(),
+        Errno::EINVAL
+    );
+
+    page_cache.read().flush_range(0..PAGE_SIZE).unwrap();
+    assert_eq!(backend.write_count(0), 0);
+    assert_eq!(backend.persisted_page_bytes(0), backend_bytes);
+}

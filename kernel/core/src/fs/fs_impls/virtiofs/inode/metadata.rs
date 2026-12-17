@@ -39,6 +39,10 @@ impl VirtioFsInode {
         let metadata = metadata_from_attr(attr_reply.attr(), fs.sb().container_dev_id);
         let attr_valid_until = valid_until(attr_reply.attr_valid(), attr_reply.attr_valid_nsec());
         let session_flags = fs.session().negotiated_flags();
+        let is_local_truncate = matches!(
+            stale_action,
+            StaleAttrAction::MergeSetattr(valid) if valid.contains(SetattrValid::FATTR_SIZE)
+        );
 
         let mut inner = self.inner.write();
         let old_size = self.size();
@@ -63,17 +67,27 @@ impl VirtioFsInode {
 
         let new_size = inner.metadata.size;
         self.set_size(new_size);
+        let is_size_changed = new_size != old_size;
         let is_mtime_changed = old_mtime != inner.metadata.last_modify_at;
 
         let Some(page_cache) = &mut inner.page_cache else {
             return Ok(());
         };
 
-        if new_size != old_size {
-            page_cache.resize(new_size, old_size)?;
+        if is_size_changed {
+            if is_local_truncate {
+                // Zero-fill so that a dirty page cannot write stale bytes past the old EOF.
+                page_cache.resize(new_size, old_size)?;
+            } else {
+                // Zero-filling would dirty a page whose writeback overwrites the server's data.
+                page_cache.resize_without_zeroing(new_size)?;
+            }
         }
 
-        if session_flags.contains(FuseInitFlags::AUTO_INVAL_DATA) && is_mtime_changed {
+        // As in Linux, a size change makes all cached data suspect.
+        if is_size_changed
+            || (session_flags.contains(FuseInitFlags::AUTO_INVAL_DATA) && is_mtime_changed)
+        {
             inner.invalidate_page_cache()?;
         }
 
