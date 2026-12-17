@@ -165,6 +165,13 @@ impl DrmFile {
         self.gem_handles.lock().insert(gem_object, self.client_id)
     }
 
+    /// Reuses this file's handle for the `gem_object` on repeated PRIME imports.
+    pub(super) fn get_or_add_gem_handle(&self, gem_object: &Arc<DrmGemObject>) -> Result<u32> {
+        self.gem_handles
+            .lock()
+            .get_or_insert(gem_object, self.client_id)
+    }
+
     pub(super) fn lookup_gem_object(&self, handle: u32) -> Result<Arc<DrmGemObject>> {
         self.gem_handles
             .lock()
@@ -424,6 +431,18 @@ impl DrmGemHandleTable {
         let previous = self.objects.insert(handle, object);
         debug_assert!(previous.is_none(), "an allocated GEM handle must be unused");
         Ok(handle)
+    }
+
+    fn get_or_insert(&mut self, object: &Arc<DrmGemObject>, client_id: u64) -> Result<u32> {
+        if let Some((&handle, _)) = self
+            .objects
+            .iter()
+            .find(|(_, current)| Arc::ptr_eq(current, object))
+        {
+            return Ok(handle);
+        }
+
+        self.insert(object.clone(), client_id)
     }
 
     fn remove(&mut self, handle: u32, client_id: u64) -> Option<Arc<DrmGemObject>> {
