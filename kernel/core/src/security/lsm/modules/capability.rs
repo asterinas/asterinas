@@ -2,7 +2,7 @@
 
 use super::super::{
     LsmFlags, LsmModule,
-    hooks::{AlienAccessContext, CapableContext, LsmAlienAccessHook, LsmCapabilityHook},
+    hooks::{self, AlienAccessContext, CapableContext, LsmAlienAccessHook, LsmCapabilityHook},
 };
 use crate::{
     prelude::*,
@@ -64,8 +64,9 @@ impl LsmAlienAccessHook for CapabilityLsm {
             && caller_gid == target_cred.rgid();
         if caller_is_same || {
             let target_process = context.target().process();
-            let target_user_ns = target_process.user_ns().lock();
-            self.on_capable(&CapableContext::new(
+            // Drop the `user_ns` lock before invoking the LSM stack.
+            let target_user_ns = target_process.user_ns().lock().clone();
+            hooks::on_capable(CapableContext::new(
                 target_user_ns.as_ref(),
                 context.accessor(),
                 CapSet::SYS_PTRACE,

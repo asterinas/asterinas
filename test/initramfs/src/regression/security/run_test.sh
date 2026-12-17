@@ -10,7 +10,15 @@ set -e
 ./capability/execve
 ./capability/kill
 ./capability/reboot
+./capability/setfsgid
+./capability/setfsuid
+./capability/setgid
 ./capability/setgroups
+./capability/setregid
+./capability/setresgid
+./capability/setresuid
+./capability/setreuid
+./capability/setuid
 ./capability/trusted_xattr
 
 ./lsm/module_selection
