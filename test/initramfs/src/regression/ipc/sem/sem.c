@@ -249,6 +249,40 @@ FN_TEST(semget_accept_arbitrary_keys)
 }
 END_TEST()
 
+/*
+ * Issue semget() through the raw syscall so that arbitrary ABI values for
+ * nsems (negative, INT_MIN) reach the kernel entry unchanged, exactly as a
+ * hand-written user-space caller could do.
+ */
+static int raw_semget(int key, int nsems, int semflg)
+{
+	errno = 0;
+	return syscall(SYS_semget, key, nsems, semflg);
+}
+
+FN_TEST(semget_reject_negative_nsems_without_side_effect)
+{
+	const int key = 0x1234abc;
+	int semid;
+
+	/* Negative nsems must be rejected with EINVAL before any conversion. */
+	TEST_ERRNO(raw_semget(key, -1, IPC_CREAT | 0600), EINVAL);
+	TEST_ERRNO(raw_semget(key, -2, IPC_CREAT | 0600), EINVAL);
+	TEST_ERRNO(raw_semget(key, -2147483647 - 1, IPC_CREAT | 0600), EINVAL);
+	TEST_ERRNO(raw_semget(IPC_PRIVATE, -1, IPC_CREAT | 0600), EINVAL);
+	TEST_ERRNO(raw_semget(key, -1, 0), EINVAL);
+
+	/* The rejected calls must not leave an observable semaphore set behind. */
+	TEST_ERRNO(raw_semget(key, 0, 0), ENOENT);
+
+	/* A legitimate request with the same key still works. */
+	semid = TEST_SUCC(raw_semget(key, 1, IPC_CREAT | 0600));
+	TEST_ERRNO(raw_semget(key, -1, IPC_CREAT | IPC_EXCL | 0600), EINVAL);
+	TEST_SUCC(remove_sem_set(semid));
+	TEST_ERRNO(raw_semget(key, 0, 0), ENOENT);
+}
+END_TEST()
+
 FN_TEST(semctl_reject_bad_semid)
 {
 	union semun arg = { 0 };
