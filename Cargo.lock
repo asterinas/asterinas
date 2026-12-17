@@ -290,6 +290,7 @@ dependencies = [
  "component",
  "ostd",
  "owo-colors",
+ "spin",
 ]
 
 [[package]]

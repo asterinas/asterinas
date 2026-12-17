@@ -102,6 +102,17 @@ pub enum UpdateError {
 
 static READY: AtomicBool = AtomicBool::new(false);
 static CONTROL: SpinLock<()> = SpinLock::new(());
+// Inventory is complete before initialization. Keep pointer ordering private to
+// the control path so membership checks never scan the directory per update.
+static DIRECTORY: spin::Once<Vec<&'static Descriptor>> = spin::Once::new();
+
+pub(crate) fn is_registered(address: usize) -> bool {
+    DIRECTORY.get().is_some_and(|directory| {
+        directory
+            .binary_search_by_key(&address, |site| core::ptr::from_ref(*site) as usize)
+            .is_ok()
+    })
+}
 
 /// Returns whether the registered directory has entered dynamic control.
 pub fn is_ready() -> bool {
@@ -131,17 +142,19 @@ pub fn check_update_context() -> Result<(), UpdateError> {
 fn apply_inner(updates: &[Update]) -> Result<(), UpdateError> {
     check_update_context()?;
     let _control = CONTROL.lock();
-    for (index, update) in updates.iter().enumerate() {
-        if !descriptors().any(|site| core::ptr::eq(site, update.descriptor))
-            || updates[..index]
-                .iter()
-                .any(|old| core::ptr::eq(old.descriptor, update.descriptor))
-        {
-            return Err(UpdateError::InvalidDescriptor);
-        }
+    let mut ordered: Vec<_> = updates.iter().collect();
+    ordered.sort_unstable_by_key(|update| core::ptr::from_ref(update.descriptor) as usize);
+    if ordered
+        .windows(2)
+        .any(|pair| core::ptr::eq(pair[0].descriptor, pair[1].descriptor))
+        || ordered
+            .iter()
+            .any(|update| !is_registered(core::ptr::from_ref(update.descriptor) as usize))
+    {
+        return Err(UpdateError::InvalidDescriptor);
     }
     #[cfg(all(feature = "dynamic_debug", target_arch = "x86_64"))]
-    let _rendezvous = crate::arch::static_branch::apply(updates)?;
+    let _rendezvous = crate::arch::static_branch::apply(&ordered)?;
     for update in updates {
         update
             .descriptor
@@ -165,6 +178,12 @@ pub fn software_enabled(descriptor: &Descriptor) -> bool {
 pub(crate) fn init() {
     #[cfg(feature = "dynamic_debug")]
     {
+        DIRECTORY.call_once(|| {
+            let mut directory: Vec<_> = descriptors().collect();
+            directory.sort_unstable_by_key(|site| core::ptr::from_ref(*site) as usize);
+            directory.dedup_by(|a, b| core::ptr::eq(*a, *b));
+            directory
+        });
         #[cfg(target_arch = "x86_64")]
         crate::arch::static_branch::init();
         let enabled = crate::log::max_level().is_enabled(Level::Debug);
@@ -322,6 +341,24 @@ mod test {
             .collect();
         let enable: Vec<_> = sites.iter().map(|site| Update::new(site, true)).collect();
         let disable: Vec<_> = sites.iter().map(|site| Update::new(site, false)).collect();
+        let initial = sites[0].enabled();
+        assert_eq!(
+            apply(&[
+                Update::new(sites[0], !initial),
+                Update::new(sites[0], initial)
+            ]),
+            Err(UpdateError::InvalidDescriptor)
+        );
+        assert_eq!(sites[0].enabled(), initial);
+        static UNREGISTERED: Descriptor = Descriptor::new("test", "test", 1, || "test");
+        assert_eq!(
+            apply(&[
+                Update::new(sites[0], !initial),
+                Update::new(&UNREGISTERED, true)
+            ]),
+            Err(UpdateError::InvalidDescriptor)
+        );
+        assert_eq!(sites[0].enabled(), initial);
         apply(&disable).unwrap();
         let before = ARGUMENT_EVALUATIONS.load(Ordering::Relaxed);
         evaluate_arguments();

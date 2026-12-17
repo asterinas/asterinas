@@ -2,7 +2,7 @@
 
 //! x86 debug branch updates using a dedicated IPI rendezvous.
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use core::{
     arch::x86_64::__cpuid,
     hint::spin_loop,
@@ -42,6 +42,8 @@ struct CpuState {
 struct Runtime {
     irq: IrqLine,
     cpus: Box<[CpuState]>,
+    // Immutable records are validated once, before the first text transaction.
+    sites: BTreeMap<usize, Vec<&'static Site>>,
 }
 
 static RUNTIME: Once<Runtime> = Once::new();
@@ -59,7 +61,8 @@ pub(crate) fn init() {
         .collect();
     let mut irq = IrqLine::alloc().expect("no IRQ vector for dynamic debug");
     irq.on_active(|_| park());
-    RUNTIME.call_once(|| Runtime { irq, cpus });
+    let sites = index_sites().expect("invalid dynamic debug branch directory");
+    RUNTIME.call_once(|| Runtime { irq, cpus, sites });
 }
 
 fn sites() -> &'static [Site] {
@@ -102,15 +105,18 @@ fn read_slot(address: usize) -> [u8; 5] {
     bytes
 }
 
-fn prepare(updates: &[Update]) -> Result<Vec<Patch>, UpdateError> {
-    let mut patches: Vec<Patch> = Vec::new();
+fn index_sites() -> Result<BTreeMap<usize, Vec<&'static Site>>, UpdateError> {
     unsafe extern "C" {
         static __dynamic_debug_text_start: u8;
         static __dynamic_debug_text_end: u8;
     }
     let text_start = core::ptr::addr_of!(__dynamic_debug_text_start) as usize;
     let text_end = core::ptr::addr_of!(__dynamic_debug_text_end) as usize;
-    for site in sites() {
+    let mut ordered: Vec<_> = sites().iter().collect();
+    ordered.sort_unstable_by_key(|site| site.instruction);
+    let mut indexed: BTreeMap<usize, Vec<&'static Site>> = BTreeMap::new();
+    let mut previous: Option<&Site> = None;
+    for site in ordered {
         if site.instruction < text_start
             || site
                 .instruction
@@ -121,49 +127,65 @@ fn prepare(updates: &[Update]) -> Result<Vec<Patch>, UpdateError> {
         {
             return Err(UpdateError::InvalidSlot);
         }
-        if !dynamic_debug::descriptors()
-            .any(|descriptor| core::ptr::from_ref(descriptor) as usize == site.descriptor)
-        {
+        if !dynamic_debug::is_registered(site.descriptor) {
             return Err(UpdateError::InvalidDescriptor);
         }
-        let Some(update) = updates.iter().find(|update| {
-            core::ptr::from_ref(dynamic_debug::desired(update).0) as usize == site.descriptor
-        }) else {
-            continue;
-        };
-        let (descriptor, enabled) = dynamic_debug::desired(update);
-        let old = if !dynamic_debug::is_ready() {
-            encode_jump(site.instruction, site.early)?
-        } else if descriptor.enabled() {
-            encode_jump(site.instruction, site.enabled)?
-        } else {
-            NOP5
-        };
-        let new = if enabled {
-            encode_jump(site.instruction, site.enabled)?
-        } else {
-            NOP5
-        };
-        if read_slot(site.instruction) != old {
-            return Err(UpdateError::InvalidSlot);
-        }
-        if old == new {
-            continue;
-        }
-        if let Some(previous) = patches
-            .iter()
-            .find(|patch| patch.address == site.instruction)
-        {
-            if previous.old != old || previous.new != new {
+        encode_jump(site.instruction, site.enabled)?;
+        encode_jump(site.instruction, site.early)?;
+        if let Some(old) = previous {
+            if old.instruction == site.instruction
+                && old.enabled == site.enabled
+                && old.early == site.early
+                && old.descriptor == site.descriptor
+            {
+                continue;
+            }
+            if old.instruction + 5 > site.instruction {
                 return Err(UpdateError::InvalidSlot);
             }
-            continue;
         }
-        patches.push(Patch {
-            address: site.instruction,
-            old,
-            new,
-        });
+        indexed.entry(site.descriptor).or_default().push(site);
+        previous = Some(site);
+    }
+    Ok(indexed)
+}
+
+fn prepare(updates: &[&Update]) -> Result<Vec<Patch>, UpdateError> {
+    let runtime = RUNTIME.get().ok_or(UpdateError::Unavailable)?;
+    let mut patches = Vec::new();
+    for update in updates {
+        let (descriptor, enabled) = dynamic_debug::desired(update);
+        let Some(instances) = runtime
+            .sites
+            .get(&(core::ptr::from_ref(descriptor) as usize))
+        else {
+            // Metadata may survive a compile-time-eliminated call site.
+            continue;
+        };
+        for site in instances {
+            let old = if !dynamic_debug::is_ready() {
+                encode_jump(site.instruction, site.early)?
+            } else if descriptor.enabled() {
+                encode_jump(site.instruction, site.enabled)?
+            } else {
+                NOP5
+            };
+            let new = if enabled {
+                encode_jump(site.instruction, site.enabled)?
+            } else {
+                NOP5
+            };
+            if read_slot(site.instruction) != old {
+                return Err(UpdateError::InvalidSlot);
+            }
+            if old != new {
+                patches.push(Patch {
+                    address: site.instruction,
+                    old,
+                    new,
+                });
+            }
+        }
     }
     Ok(patches)
 }
@@ -274,7 +296,7 @@ impl Drop for Rendezvous {
     }
 }
 
-pub(crate) fn apply(updates: &[Update]) -> Result<Rendezvous, UpdateError> {
+pub(crate) fn apply(updates: &[&Update]) -> Result<Rendezvous, UpdateError> {
     let patches = prepare(updates)?;
     let pin = crate::task::disable_preempt();
     let coordinator = pin.current_cpu().as_usize();
