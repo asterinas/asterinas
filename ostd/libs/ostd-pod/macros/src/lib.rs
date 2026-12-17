@@ -19,6 +19,32 @@ pub fn derive(attrs: TokenStream, input: TokenStream) -> TokenStream {
 /// field-by-field initialization and access. The `#[pod_union]` macro solves this by
 /// transforming a union into a safe wrapper struct.
 ///
+/// # Panics
+///
+/// Field accessors and `new_*` constructors panic if the field is misaligned.
+///
+/// For example, a packed union can start at an address that is misaligned for `u64`.
+///
+/// ```should_panic
+/// use ostd_pod::FromZeros;
+/// use ostd_pod_macros::pod_union;
+///
+/// #[pod_union]
+/// #[repr(C, packed)]
+/// #[derive(Clone, Copy)]
+/// union Data {
+///     word: u64,
+///     bytes: [u8; 8],
+/// }
+///
+/// #[repr(C, align(8))]
+/// struct Wrapper(u8, Data);
+///
+/// let wrapper = Wrapper(0, Data::new_zeroed());
+/// // The one-byte prefix misaligns the `u64` field.
+/// wrapper.1.word();
+/// ```
+///
 /// # Implementation details
 ///
 /// When you write:
