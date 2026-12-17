@@ -162,9 +162,7 @@ impl DrmFile {
     }
 
     pub(super) fn add_gem_object(&self, gem_object: Arc<DrmGemObject>) -> Result<u32> {
-        let handle = self.gem_handles.lock().insert(Arc::clone(&gem_object))?;
-        gem_object.allow_mmap(self.client_id);
-        Ok(handle)
+        self.gem_handles.lock().insert(gem_object, self.client_id)
     }
 
     pub(super) fn lookup_gem_object(&self, handle: u32) -> Result<Arc<DrmGemObject>> {
@@ -182,13 +180,11 @@ impl DrmFile {
     }
 
     pub(super) fn remove_gem_object(&self, handle: u32) -> Result<()> {
-        let mut gem_handles = self.gem_handles.lock();
-        let Some(gem_object) = gem_handles.remove(handle) else {
-            return Err(errno!(EINVAL, "the GEM handle is invalid"));
-        };
-        drop(gem_handles);
+        self.gem_handles
+            .lock()
+            .remove(handle, self.client_id)
+            .ok_or_else(|| errno!(EINVAL, "the GEM handle is invalid"))?;
 
-        gem_object.revoke_mmap(self.client_id);
         Ok(())
     }
 
@@ -419,18 +415,20 @@ impl DrmGemHandleTable {
         }
     }
 
-    fn insert(&mut self, object: Arc<DrmGemObject>) -> Result<u32> {
+    fn insert(&mut self, object: Arc<DrmGemObject>, client_id: u64) -> Result<u32> {
         let Some(handle) = self.allocator.alloc() else {
             return Err(errno!(ENOMEM, "no GEM handles are available"));
         };
 
+        object.allow_mmap(client_id);
         let previous = self.objects.insert(handle, object);
         debug_assert!(previous.is_none(), "an allocated GEM handle must be unused");
         Ok(handle)
     }
 
-    fn remove(&mut self, handle: u32) -> Option<Arc<DrmGemObject>> {
+    fn remove(&mut self, handle: u32, client_id: u64) -> Option<Arc<DrmGemObject>> {
         let object = self.objects.remove(&handle)?;
+        object.revoke_mmap(client_id);
         self.allocator.free(handle);
         Some(object)
     }
