@@ -4,12 +4,36 @@
 
 set -eu
 
+# This mode can also run on kernels without the seccomp system call.
+if [ "${1:-}" = "--baseline-only" ]; then
+    exec /benchmark/bin/seccomp-bench "$@"
+fi
+
 results=$(mktemp)
 trap 'rm -f "$results"' EXIT
-/benchmark/bin/seccomp-bench > "$results"
+/benchmark/bin/seccomp-bench "$@" > "$results"
 cat "$results"
-awk -F, '$1 == 1 && $2 == 64 && $3 == 1 { total += $5; count++ }
+
+# Keep the existing CI series and compare it with the same five children
+# before installing their filters.
+awk -F, '
+    $1 == 1 && $2 == 64 && $3 == 1 {
+        if (NF != 7 || $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+[.][0-9]+$/ ||
+            $6 !~ /^[0-9]+[.][0-9]+$/ || $5 <= 0 || $6 <= 0 ||
+            $7 !~ /^[1-5]$/ || seen[$7]++) {
+            invalid = 1
+            exit
+        }
+        install += $4
+        filtered += $5
+        baseline += $6
+        count++
+    }
     END {
-        if (count != 5) exit 1;
-        printf "Seccomp syscall ns: %.3f\n", total / count;
+        if (invalid || count != 5) exit 1
+        printf "Seccomp baseline ns: %.3f\n", baseline / count
+        printf "Seccomp syscall ns: %.3f\n", filtered / count
+        printf "Seccomp overhead ns: %.3f\n", (filtered - baseline) / count
+        printf "Seccomp overhead pct: %.3f\n", 100 * (filtered - baseline) / baseline
+        printf "Seccomp install ns: %.3f\n", install / count
     }' "$results"

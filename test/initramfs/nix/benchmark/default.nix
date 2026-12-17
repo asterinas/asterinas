@@ -70,7 +70,13 @@ rec {
     '');
     redis = packWith redis (p: "cp -r ${p}/bin/redis-server $out/bin/");
     schbench = packWith schbench (p: "cp -r ${p}/bin/schbench $out/bin/");
-    seccomp = packWith seccomp (p: "cp -r ${p}/bin/seccomp-bench $out/bin/");
+    seccomp = packWith seccomp (
+      p:
+      if benchmarkName == "seccomp/syscall_latency" then
+        "cp ${p}/bin/seccomp-bench $out/bin/"
+      else
+        "cp ${p}/bin/* $out/bin/"
+    );
     sqlite = packWith sqlite-speedtest1 (p: "cp -r ${p}/bin/sqlite-speedtest1 $out/bin/");
   }
   // lib.optionalAttrs (sysbench != null) {
@@ -98,6 +104,13 @@ rec {
       # test. In this case, we will include all of the benchmarks because we do
       # not know which one the user asked for.
       lib.concatMapAttrsStringSep "\n" installBenchmark benchmarkGroups
+    else if benchmarkName == "seccomp/workloads" then
+      # Run the existing workload scripts with one inherited seccomp policy.
+      lib.concatMapStringsSep "\n" (name: installBenchmark name benchmarkGroups.${name}) [
+        "seccomp"
+        "lmbench"
+        "sqlite"
+      ]
     else if benchmarkGroups ? ${group} then
       installBenchmark group benchmarkGroups.${group}
     else

@@ -7,10 +7,11 @@
 stdenv.mkDerivation {
   pname = "seccomp-bench";
   version = "0.1.0";
-  src = ./../../src/benchmark/seccomp/syscall_latency/bench.c;
+  src = ./../../src/benchmark/seccomp;
   buildInputs = [ glibc.static ];
   buildCommand = ''
     mkdir -p $out/bin
-    $CC -O2 -Wall -Werror -static $src -o $out/bin/seccomp-bench
+    $CC -O2 -Wall -Werror -static $src/syscall_latency/bench.c -o $out/bin/seccomp-bench
+    $CC -O2 -Wall -Werror -static $src/workloads/launcher.c -o $out/bin/seccomp-workloads
   '';
 }
