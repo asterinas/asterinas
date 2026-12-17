@@ -18,6 +18,7 @@ aster-uart.workspace = true
 aster-i8042.workspace = true
 
 [features]
+dynamic_debug = ["ostd/dynamic_debug"]
 default = ["cvm_guest"]
 coverage = ["aster-core/coverage"]
 cvm_guest = ["aster-core/cvm_guest"]
