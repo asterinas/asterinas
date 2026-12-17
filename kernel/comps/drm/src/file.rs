@@ -31,11 +31,12 @@ use ostd::{
 use sparse_id_alloc::SparseIdAlloc;
 
 use crate::{
+    class::DrmClassDevice,
     device::{DrmDevice, DrmMaster},
     gem::object::DrmGemObject,
     has_current_sys_admin,
     kms::objects::{KmsObjectId, framebuffer::DrmFramebuffer, property::blob::DrmPropertyBlob},
-    minor::{DrmMinor, DrmMinorType},
+    minor::DrmMinorType,
 };
 
 static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
@@ -50,7 +51,7 @@ pub(super) struct DrmFile {
     client_caps: AtomicDrmClientCaps,
     /// Authentication state present only for primary-node files.
     auth: Option<DrmPrimaryAuth>,
-    minor: Arc<DrmMinor>,
+    minor: Arc<DrmClassDevice>,
 
     gem_handles: Mutex<DrmGemHandleTable>,
     /// Framebuffers created through this open file.
@@ -72,7 +73,7 @@ impl DrmFile {
         self.client_caps.load(Ordering::Relaxed).contains(cap)
     }
 
-    pub(super) fn new(minor: Arc<DrmMinor>) -> Self {
+    pub(super) fn new(minor: Arc<DrmClassDevice>) -> Self {
         let client_id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
         let auth = minor.open_client(client_id).map(|master| {
             let is_master = master.owner_client_id() == client_id;

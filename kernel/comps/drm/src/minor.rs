@@ -1,22 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{
-    boxed::Box,
-    format,
-    sync::{Arc, Weak},
-};
+use alloc::{boxed::Box, format, sync::Arc};
 
 use aster_core::{
-    device::{Device, DeviceType},
+    device::{Device, DeviceType, registry::char},
     fs::{
         devtmpfs::DevtmpfsNodeMeta,
         file::{MappedObject, PerOpenFileOps},
     },
     prelude::*,
 };
+use aster_device::common::{AnyDevice, DevNum};
 use device_id::{DeviceId, MajorId, MinorId};
 
 use crate::{
+    class::{self, DrmClassDevice},
     device::{DrmDevice, DrmMaster, RegisteredDrmDevice},
     file::DrmFile,
     gem::object::DrmGemObject,
@@ -42,19 +40,46 @@ const RENDER_MINOR_BASE: u32 = 128;
 pub(super) struct DrmMinor {
     type_: DrmMinorType,
     registered_device: Arc<RegisteredDrmDevice>,
-    weak_self: Weak<Self>,
 }
 
 impl DrmMinor {
-    pub(super) fn new(
+    pub(super) fn register(
+        parent: Arc<dyn AnyDevice>,
         registered_device: Arc<RegisteredDrmDevice>,
         type_: DrmMinorType,
-    ) -> Arc<Self> {
-        Arc::new_cyclic(move |weak_ref| Self {
+    ) -> Result<Arc<DrmClassDevice>> {
+        let index = registered_device.index();
+        let (name, minor_id) = match type_ {
+            DrmMinorType::Primary => (format!("card{index}"), PRIMARY_MINOR_BASE + index),
+            DrmMinorType::Render => {
+                let minor_id = RENDER_MINOR_BASE + index;
+                (format!("renderD{minor_id}"), minor_id)
+            }
+        };
+        let id = DeviceId::new(MajorId::new(DRM_MAJOR_ID), MinorId::new(minor_id));
+
+        let minor = Self {
             type_,
             registered_device,
-            weak_self: weak_ref.clone(),
-        })
+        };
+        let device = DrmClassDevice::builder(class::DRM_CLASS.get().unwrap(), name, minor)
+            .parent(parent)
+            .devnum(DevNum::char(id))
+            .build();
+
+        char::register(Arc::new(DrmCharDevice(device.clone())))?;
+
+        if let Err(err) = aster_device::add_device(&device) {
+            char::unregister(id).unwrap();
+            return Err(err.into());
+        }
+
+        Ok(device)
+    }
+
+    pub(super) fn unregister(device: &Arc<DrmClassDevice>) {
+        aster_device::remove_device(device).unwrap();
+        char::unregister(device.devnum().unwrap().id()).unwrap();
     }
 
     pub(super) fn type_(&self) -> DrmMinorType {
@@ -123,14 +148,12 @@ impl DrmMinor {
     }
 }
 
-impl Device for DrmMinor {
+#[derive(Debug)]
+struct DrmCharDevice(Arc<DrmClassDevice>);
+
+impl Device for DrmCharDevice {
     fn id(&self) -> DeviceId {
-        let index = self.registered_device.index();
-        let minor_id = match self.type_ {
-            DrmMinorType::Primary => PRIMARY_MINOR_BASE + index,
-            DrmMinorType::Render => RENDER_MINOR_BASE + index,
-        };
-        DeviceId::new(MajorId::new(DRM_MAJOR_ID), MinorId::new(minor_id))
+        self.0.devnum().unwrap().id()
     }
 
     fn type_(&self) -> DeviceType {
@@ -138,20 +161,11 @@ impl Device for DrmMinor {
     }
 
     fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
-        let index = self.registered_device.index();
-        match self.type_ {
-            DrmMinorType::Primary => {
-                Some(DevtmpfsNodeMeta::new(format!("dri/card{}", index)).unwrap())
-            }
-            DrmMinorType::Render => Some(
-                DevtmpfsNodeMeta::new(format!("dri/renderD{}", index + RENDER_MINOR_BASE)).unwrap(),
-            ),
-        }
+        None
     }
 
     fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
-        let drm_minor = self.weak_self.upgrade().unwrap();
-        Ok(Box::new(DrmFile::new(drm_minor)))
+        Ok(Box::new(DrmFile::new(self.0.clone())))
     }
 }
 

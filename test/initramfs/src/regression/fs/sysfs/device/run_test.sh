@@ -8,5 +8,6 @@ cd "$(dirname "$0")"
 
 ./mem
 ./pci
+./framebuffer
 
 echo "All device model tests passed."

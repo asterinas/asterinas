@@ -19,11 +19,12 @@
 use alloc::sync::Arc;
 
 use aster_core::{
-    device::{Device, registry::char},
     prelude::*,
     process::{UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
     security::lsm::hooks::{self as lsm_hook, CapableContext},
 };
+use aster_device::common::AnyDevice;
+use component::{ComponentInitError, init_component};
 use ostd::task::Task;
 
 use crate::{
@@ -42,6 +43,7 @@ macro_rules! __log_prefix {
     };
 }
 
+mod class;
 pub mod device;
 mod file;
 pub mod gem;
@@ -50,21 +52,28 @@ pub mod kms;
 mod minor;
 pub mod utils;
 
-pub fn register_device(device: Arc<dyn DrmDevice>) -> Result<()> {
+#[init_component(process)]
+fn init() -> Result<(), ComponentInitError> {
+    class::DRM_CLASS.call_once(|| aster_device::class::register(class::DrmClass).unwrap());
+
+    Ok(())
+}
+
+pub fn register_device(parent: Arc<dyn AnyDevice>, device: Arc<dyn DrmDevice>) -> Result<()> {
     let registered_device = Arc::new(RegisteredDrmDevice::new(device)?);
     let render_minor = if registered_device.device().has_features(DrmFeatures::RENDER) {
-        let minor = DrmMinor::new(registered_device.clone(), DrmMinorType::Render);
-        char::register(minor.clone())?;
-        Some(minor)
+        Some(DrmMinor::register(
+            parent.clone(),
+            registered_device.clone(),
+            DrmMinorType::Render,
+        )?)
     } else {
         None
     };
 
-    let primary_minor = DrmMinor::new(registered_device, DrmMinorType::Primary);
-
-    if let Err(error) = char::register(primary_minor) {
+    if let Err(error) = DrmMinor::register(parent, registered_device, DrmMinorType::Primary) {
         if let Some(render_minor) = render_minor {
-            let _ = char::unregister(render_minor.id());
+            DrmMinor::unregister(&render_minor);
         }
         return Err(error);
     }
