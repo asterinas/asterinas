@@ -358,6 +358,11 @@ impl Backlog {
     }
 }
 
+/// Returns whether a stream socket is listening at the address.
+pub(in crate::net::socket::unix) fn is_listening_at(server_key: &UnixSocketAddrKey) -> bool {
+    BACKLOG_TABLE.get_backlog(server_key).is_some()
+}
+
 pub(super) fn get_backlog(server_key: &UnixSocketAddrKey) -> Result<Arc<Backlog>> {
     BACKLOG_TABLE
         .get_backlog(server_key)

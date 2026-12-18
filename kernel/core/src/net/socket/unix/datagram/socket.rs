@@ -174,7 +174,19 @@ impl Socket for UnixDatagramSocket {
         let remote_addr = UnixSocketAddr::try_from(socket_addr)?;
 
         let connected_addr = remote_addr.connect()?;
-        let queue = MessageQueue::lookup_bound(&connected_addr)?;
+        let queue = match MessageQueue::lookup_bound(&connected_addr) {
+            Ok(queue) => queue,
+            Err(err) => {
+                // A stream socket bound to the address is a socket of a different
+                // type, which Linux reports as `EPROTOTYPE`.
+                if err.error() == Errno::ECONNREFUSED
+                    && crate::net::socket::unix::stream::is_listening_at(&connected_addr)
+                {
+                    return Err(errno!(EPROTOTYPE, "the remote socket is a stream socket"));
+                }
+                return Err(err);
+            }
+        };
 
         let mut remote_queue = self.remote_queue.write();
         *remote_queue = Some(queue);
