@@ -1651,7 +1651,7 @@ sigsuspend02
 # sigwait01
 # sigwaitinfo01
 
-# socket01
+socket01
 socket02
 
 # socketcall01
