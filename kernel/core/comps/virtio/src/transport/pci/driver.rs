@@ -6,10 +6,14 @@ use aster_device::{
     bus::Driver,
     common::{Attr, Error, Result},
 };
-use aster_pci::bus::{PciBus, PciDevice, PciMatch};
+use aster_pci::{
+    bus::{PciBus, PciDevice, PciMatch},
+    cfg_space::PciGeneralDeviceCfgOffset,
+};
+use ostd::{info, warn};
 
 use super::{device::VirtioPciModernTransport, legacy::VirtioPciLegacyTransport};
-use crate::transport::VirtioTransport;
+use crate::{VirtioDeviceType, bus, transport::VirtioTransport};
 
 // PCI device discovery identifiers (Virtio 1.2, section 4.1.2).
 // Reference: <https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html>
@@ -36,29 +40,46 @@ impl Driver<PciBus> for VirtioPciDriver {
 
     fn on_probe(&self, device: &Arc<PciDevice>) -> Result<()> {
         let has_vendor_cap = device.iter_vndr_capability().next().is_some();
-        let device_id = device.device_id();
-        let transport: Box<dyn VirtioTransport> = match device_id.device_id {
-            TRANSITIONAL_DEVICE_ID_MIN..=TRANSITIONAL_DEVICE_ID_MAX
-                if device_id.revision_id == 0 =>
-            {
-                if has_vendor_cap {
-                    let modern = VirtioPciModernTransport::new(device.clone())?;
-                    Box::new(modern)
-                } else {
-                    let legacy = VirtioPciLegacyTransport::new(device.clone())?;
-                    Box::new(legacy)
-                }
+        let pci_id = device.device_id();
+        let device_id = pci_id.device_id;
+        let virtio_id = match device_id {
+            TRANSITIONAL_DEVICE_ID_MIN..=TRANSITIONAL_DEVICE_ID_MAX if pci_id.revision_id == 0 => {
+                // Transitional functions report the VirtIO device ID in the PCI subsystem ID.
+                device
+                    .location()
+                    .read16(PciGeneralDeviceCfgOffset::SubsystemId as u16)
             }
-            MODERN_DEVICE_ID_MIN..=MODERN_DEVICE_ID_MAX => {
-                if !has_vendor_cap {
-                    return Err(Error::NoDriver);
-                }
-                let modern = VirtioPciModernTransport::new(device.clone())?;
-                Box::new(modern)
+            MODERN_DEVICE_ID_MIN..=MODERN_DEVICE_ID_MAX if has_vendor_cap => {
+                device_id - MODERN_DEVICE_ID_MIN
             }
             _ => return Err(Error::NoDriver),
         };
-        super::push_device_transport(transport);
+
+        let device_type = match u8::try_from(virtio_id)
+            .ok()
+            .and_then(|id| VirtioDeviceType::try_from(id).ok())
+        {
+            Some(device_type) if device_type != VirtioDeviceType::Invalid => device_type,
+            _ => {
+                warn!(
+                    "unrecognized VirtIO device ID {virtio_id:#06x} for PCI device {device_id:#06x}"
+                );
+                return Err(Error::ProbeFailed);
+            }
+        };
+        info!("found device: {device_type:?}");
+
+        let transport: Box<dyn VirtioTransport> = if has_vendor_cap {
+            Box::new(VirtioPciModernTransport::new(device.clone(), device_type))
+        } else {
+            Box::new(VirtioPciLegacyTransport::new(device.clone(), device_type)?)
+        };
+
+        let child = bus::device_builder(transport)
+            .parent(device.clone())
+            .build();
+
+        aster_device::add_device(&child)?;
         Ok(())
     }
 
