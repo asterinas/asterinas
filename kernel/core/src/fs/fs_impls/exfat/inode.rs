@@ -1772,10 +1772,13 @@ impl Inode for ExfatInode {
         }
 
         // All checks are done here. This is a valid rename and it needs to modify the metadata.
-        self.delete_inode(&old_inode, false, &fs_guard)?;
-        // Create the new dentries.
+        // Create the new dentries first. `add_entry` may still reject the new name, and deleting
+        // the old inode before that would leave the file system modified while the VFS keeps
+        // caching the old name as an existing entry.
         let new_inode =
             new_dir_inode.add_entry(new_name, old_inode.type_(), old_inode.mode()?, &fs_guard)?;
+        // Delete the old dentries.
+        self.delete_inode(&old_inode, false, &fs_guard)?;
         // Update metadata.
         old_inode.copy_dentry_position_from(new_inode);
         // Update its children's parent_hash.
@@ -1819,5 +1822,247 @@ impl Inode for ExfatInode {
 
     fn extension(&self) -> &Extension {
         &self.extension
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use alloc::vec;
+    use core::fmt;
+
+    use aster_block::{
+        BlockDevice, BlockDeviceMeta,
+        bio::{BioEnqueueError, BioType, SubmittedBio},
+    };
+    use device_id::{DeviceId, MajorId, MinorId};
+    use ostd::{
+        mm::{FrameAllocOptions, HasSize, Segment},
+        prelude::ktest,
+    };
+
+    use super::*;
+    use crate::fs::exfat::{
+        dentry::{ExfatBitmapDentry, ExfatUpcaseDentry},
+        super_block::{BOOTSEC_OLDBPB_LEN, ExfatBootSector},
+        utils::calc_checksum_32,
+    };
+
+    const SECTOR_SIZE_BITS: u8 = 9;
+    const SECTOR_PER_CLUSTER_BITS: u8 = 3;
+    const CLUSTER_SIZE: usize = 1 << (SECTOR_SIZE_BITS + SECTOR_PER_CLUSTER_BITS);
+
+    const FAT_OFFSET_SECTOR: u32 = 8;
+    const FAT_LENGTH_SECTOR: u32 = 1;
+    const DATA_OFFSET_SECTOR: u32 = 16;
+    const CLUSTER_COUNT: u32 = 16;
+    const ROOT_CLUSTER: u32 = 2;
+    const BITMAP_CLUSTER: u32 = 3;
+    const UPCASE_CLUSTER: u32 = 4;
+
+    const DEVICE_SIZE: usize =
+        DATA_OFFSET_SECTOR as usize * SECTOR_SIZE + CLUSTER_COUNT as usize * CLUSTER_SIZE;
+
+    const DENTRY_TYPE_BITMAP: u8 = 0x81;
+    const DENTRY_TYPE_UPCASE: u8 = 0x82;
+
+    const BITMAP_SIZE: usize = 2;
+    const UPCASE_SIZE: usize = 256;
+
+    fn cluster_offset(cluster: u32) -> usize {
+        (DATA_OFFSET_SECTOR as usize) * SECTOR_SIZE
+            + (cluster as usize - EXFAT_RESERVED_CLUSTERS as usize) * CLUSTER_SIZE
+    }
+
+    struct MemoryDisk {
+        segment: Segment<()>,
+    }
+
+    impl MemoryDisk {
+        fn new(size: usize) -> Self {
+            let npages = size.div_ceil(PAGE_SIZE);
+            let segment = FrameAllocOptions::new()
+                .zeroed(true)
+                .alloc_segment(npages)
+                .unwrap();
+            Self { segment }
+        }
+    }
+
+    impl Debug for MemoryDisk {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("MemoryDisk")
+                .field("bytes", &self.segment.size())
+                .finish()
+        }
+    }
+
+    impl BlockDevice for MemoryDisk {
+        fn enqueue(&self, bio: SubmittedBio) -> core::result::Result<(), BioEnqueueError> {
+            if bio.type_() == BioType::Flush {
+                bio.complete(BioStatus::Complete);
+                return Ok(());
+            }
+
+            let mut cur_device_ofs = bio.sid_range().start.to_raw() as usize * SECTOR_SIZE;
+
+            for seg in bio.segments() {
+                let io_size = match bio.type_() {
+                    BioType::Read => seg
+                        .dma_slice()
+                        .writer()
+                        .unwrap()
+                        .write(self.segment.reader().skip(cur_device_ofs)),
+                    BioType::Write => self
+                        .segment
+                        .writer()
+                        .skip(cur_device_ofs)
+                        .write(&mut seg.dma_slice().reader().unwrap()),
+                    _ => {
+                        bio.complete(BioStatus::NotSupported);
+                        return Ok(());
+                    }
+                };
+                cur_device_ofs += io_size;
+            }
+
+            bio.complete(BioStatus::Complete);
+            Ok(())
+        }
+
+        fn metadata(&self) -> BlockDeviceMeta {
+            BlockDeviceMeta {
+                max_nr_segments_per_bio: usize::MAX,
+                nr_sectors: self.segment.size() / SECTOR_SIZE,
+            }
+        }
+
+        fn name(&self) -> &str {
+            "exfat-memory-disk"
+        }
+
+        fn id(&self) -> DeviceId {
+            DeviceId::new(MajorId::new(1), MinorId::new(0))
+        }
+    }
+
+    /// Writes a minimal but valid exFAT volume into `segment`.
+    fn build_image(segment: &Segment<()>) {
+        let boot_sector = ExfatBootSector {
+            jmp_boot: [0xEB, 0x76, 0x90],
+            fs_name: *b"EXFAT   ",
+            must_be_zero: [0; BOOTSEC_OLDBPB_LEN],
+            partition_offset: 0,
+            vol_length: (DEVICE_SIZE / SECTOR_SIZE) as u64,
+            fat_offset: FAT_OFFSET_SECTOR,
+            fat_length: FAT_LENGTH_SECTOR,
+            cluster_offset: DATA_OFFSET_SECTOR,
+            cluster_count: CLUSTER_COUNT,
+            root_cluster: ROOT_CLUSTER,
+            vol_serial: 0,
+            fs_revision: [1, 0],
+            vol_flags: 0,
+            sector_size_bits: SECTOR_SIZE_BITS,
+            sector_per_cluster_bits: SECTOR_PER_CLUSTER_BITS,
+            num_fats: 1,
+            drv_sel: 0x80,
+            percent_in_use: 0,
+            reserved: [0; 7],
+            boot_code: [0; 390],
+            signature: BOOT_SIGNATURE,
+        };
+        segment.write_val(0, &boot_sector).unwrap();
+
+        // The FAT marks the root directory, the bitmap and the upcase table as single clusters.
+        let mut fat = vec![0u8; FAT_LENGTH_SECTOR as usize * SECTOR_SIZE];
+        for (index, value) in [
+            (0usize, 0xFFFF_FFF8u32),
+            (1, 0xFFFF_FFFF),
+            (ROOT_CLUSTER as usize, 0xFFFF_FFFF),
+            (BITMAP_CLUSTER as usize, 0xFFFF_FFFF),
+            (UPCASE_CLUSTER as usize, 0xFFFF_FFFF),
+        ] {
+            fat[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        segment
+            .write_bytes(FAT_OFFSET_SECTOR as usize * SECTOR_SIZE, &fat)
+            .unwrap();
+
+        // Clusters 2, 3 and 4 are allocated, which are the first three bits of the bitmap.
+        segment
+            .write_bytes(cluster_offset(BITMAP_CLUSTER), &[0b0000_0111, 0x00])
+            .unwrap();
+
+        // An identity upcase table keeps case-insensitive comparisons unchanged.
+        let mut upcase = vec![0u8; UPCASE_SIZE];
+        for i in 0..UPCASE_SIZE / 2 {
+            upcase[i * 2..i * 2 + 2].copy_from_slice(&(i as u16).to_le_bytes());
+        }
+        let upcase_checksum = calc_checksum_32(&upcase);
+        segment
+            .write_bytes(cluster_offset(UPCASE_CLUSTER), &upcase)
+            .unwrap();
+
+        let bitmap_dentry = ExfatBitmapDentry {
+            dentry_type: DENTRY_TYPE_BITMAP,
+            flags: 0,
+            reserved: [0; 18],
+            start_cluster: BITMAP_CLUSTER,
+            size: BITMAP_SIZE as u64,
+        };
+        let upcase_dentry = ExfatUpcaseDentry {
+            dentry_type: DENTRY_TYPE_UPCASE,
+            reserved1: [0; 3],
+            checksum: upcase_checksum,
+            reserved2: [0; 12],
+            start_cluster: UPCASE_CLUSTER,
+            size: UPCASE_SIZE as u64,
+        };
+        let root_offset = cluster_offset(ROOT_CLUSTER);
+        segment.write_val(root_offset, &bitmap_dentry).unwrap();
+        segment
+            .write_val(root_offset + DENTRY_SIZE, &upcase_dentry)
+            .unwrap();
+    }
+
+    fn new_fs() -> (Arc<MemoryDisk>, Arc<ExfatFs>) {
+        let disk = Arc::new(MemoryDisk::new(DEVICE_SIZE));
+        build_image(&disk.segment);
+        let fs = ExfatFs::open(disk.clone(), ExfatMountOptions::default()).unwrap();
+        (disk, fs)
+    }
+
+    /// A rename whose new name is rejected must not remove the old entry.
+    ///
+    /// Deleting the old inode before adding the new entry leaves the file system modified while
+    /// the VFS still caches the old name, so a second rename deletes the same inode twice and
+    /// underflows `num_sub_inodes`.
+    #[ktest]
+    fn rejected_rename_keeps_the_old_entry() {
+        let (_disk, fs) = new_fs();
+
+        let root = Dentry::new_root(fs.root_inode());
+        let dir = root.as_dir_dentry_or_err().unwrap();
+
+        let root_inode = root.inode().clone();
+        let mode = InodeMode::S_IRUSR | InodeMode::S_IWUSR;
+        let child = dir
+            .create_child("file_a", || {
+                root_inode.create(&root, "file_a", InodeType::File, mode)
+            })
+            .unwrap();
+        let old_inode = Arc::downcast::<ExfatInode>(child.inode().clone()).unwrap();
+
+        // `*` is not a valid exFAT file name character.
+        assert!(
+            root_inode
+                .rename(&child, &root, "bad*name", None, RenameMode::Replace)
+                .is_err()
+        );
+        assert!(fs.find_opened_inode(old_inode.hash_index()).is_some());
+
+        // The entry is still there, so renaming it again must succeed.
+        root_inode
+            .rename(&child, &root, "file_b", None, RenameMode::Replace)
+            .unwrap();
     }
 }
