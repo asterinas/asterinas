@@ -1,0 +1,4 @@
+# These tests require fallocate, device node creation, or xattrs.
+fallocate
+mknod
+xattr

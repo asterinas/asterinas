@@ -48,6 +48,7 @@ INITRAMFS_IMAGE := $(BUILD_DIR)/initramfs.cpio.gz
 INITRAMFS_COMPRESSED := true
 endif
 EXT2_IMAGE := $(BUILD_DIR)/ext2.img
+EXT4_IMAGE := $(BUILD_DIR)/ext4.img
 EXFAT_IMAGE := $(BUILD_DIR)/exfat.img
 LTP_DEV_IMAGE := $(BUILD_DIR)/ltp_dev.img
 SSD_IMAGE := $(BUILD_DIR)/nvme0n1.img
@@ -94,11 +95,11 @@ endif
 
 .PHONY: data-disk-images
 ifeq ($(TARGET_ARCH), loongarch64)
-data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE)
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE)
 else ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
-data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
 else
-data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+data-disk-images: $(EXT2_IMAGE) $(EXT4_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
 endif
 
 .PHONY: $(INITRAMFS_IMAGE)
@@ -223,6 +224,14 @@ $(EXT2_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@truncate -s 2G $(EXT2_IMAGE)
 	@mke2fs -t ext2 -F $(EXT2_IMAGE)
+
+EXT4_SUPPORTED_FEATURES := extent,filetype,^has_journal,^metadata_csum,^64bit,^flex_bg,^inline_data,^resize_inode,^dir_index,^huge_file,^dir_nlink,^extra_isize
+
+$(EXT4_IMAGE):
+	@mkdir -p $(BUILD_DIR)
+	@truncate -s 128M $@
+	@mke2fs -q -F -t ext4 -b 4096 -I 256 \
+		-O $(EXT4_SUPPORTED_FEATURES) $@
 
 $(EXFAT_IMAGE):
 	@mkdir -p $(BUILD_DIR)
