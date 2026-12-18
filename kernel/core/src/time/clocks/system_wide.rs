@@ -38,7 +38,7 @@ impl RealTimeClock {
 
 /// A clock that measures time in a way that is monotonically increasing
 /// since the system was booted.
-pub(crate) struct MonotonicClock {
+pub struct MonotonicClock {
     _private: (),
 }
 
@@ -49,7 +49,7 @@ impl MonotonicClock {
     }
 
     /// Gets the CPU-local system-wide [`TimerManager`] singleton of this clock.
-    pub(crate) fn timer_manager() -> &'static Arc<TimerManager> {
+    pub fn timer_manager() -> &'static Arc<TimerManager> {
         let preempt_guard = disable_preempt();
         CLOCK_MONOTONIC_MANAGER
             .get_on_cpu(preempt_guard.current_cpu())
