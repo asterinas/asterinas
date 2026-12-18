@@ -9,7 +9,7 @@ use ostd::{
     task::disable_preempt,
 };
 
-use crate::vm::vmar::{RssType, Vmar, vmar_impls::RssDelta};
+use crate::vm::vmar::{MmapMode, RssType, Vmar, vmar_impls::RssDelta};
 
 /// Reverse mappings from a [`Vmo`] to [`Vmar`]s.
 ///
@@ -27,6 +27,8 @@ pub(crate) struct RmapEntry {
     pub offset: usize,
     /// The mapping size.
     pub size: usize,
+    /// Whether the mapping shares file pages or creates private COW copies.
+    pub map_mode: MmapMode,
 }
 
 impl Rmap {
@@ -69,12 +71,20 @@ impl Rmap {
         }
     }
 
-    /// Iterates over all reverse mappings and unmaps the given offset range.
+    /// Checks whether any registered range protects a VMO byte offset.
+    pub(in crate::vm) fn covers_offset(&self, offset: usize) -> bool {
+        self.entries
+            .values()
+            .flatten()
+            .any(|entry| offset >= entry.offset && offset - entry.offset < entry.size)
+    }
+
+    /// Iterates over shared reverse mappings and unmaps the given offset range.
     ///
     /// # Panics
     ///
     /// This method may panic if the offset range is not aligned to the page boundary.
-    pub(crate) fn unmap(&mut self, offset: Range<usize>) {
+    pub(crate) fn unmap_shared(&mut self, offset: Range<usize>) {
         debug_assert!(offset.start.is_multiple_of(PAGE_SIZE));
         debug_assert!(offset.end.is_multiple_of(PAGE_SIZE));
 
@@ -86,6 +96,9 @@ impl Rmap {
             let mut rss_delta = RssDelta::new(&vmar);
 
             for entry in entries {
+                if !entry.map_mode.is_shared() {
+                    continue;
+                }
                 let vmo_range =
                     entry.offset.max(offset.start)..(entry.offset + entry.size).min(offset.end);
                 if vmo_range.is_empty() {
@@ -112,13 +125,13 @@ impl Rmap {
         });
     }
 
-    /// Iterates over all reverse mappings and freezes (i.e., makes read-only) the given offset
+    /// Iterates over shared reverse mappings and freezes (i.e., makes read-only) the given offset
     /// range.
     ///
     /// # Panics
     ///
     /// This method may panic if the offset range is not aligned to the page boundary.
-    pub(crate) fn freeze(&mut self, offset: Range<usize>) {
+    pub(crate) fn freeze_shared(&mut self, offset: Range<usize>) {
         debug_assert!(offset.start.is_multiple_of(PAGE_SIZE));
         debug_assert!(offset.end.is_multiple_of(PAGE_SIZE));
 
@@ -128,6 +141,9 @@ impl Rmap {
             };
 
             for entry in entries {
+                if !entry.map_mode.is_shared() {
+                    continue;
+                }
                 let vmo_range =
                     entry.offset.max(offset.start)..(entry.offset + entry.size).min(offset.end);
                 if vmo_range.is_empty() {

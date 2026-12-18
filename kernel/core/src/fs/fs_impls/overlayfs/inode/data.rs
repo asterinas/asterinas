@@ -22,7 +22,7 @@ use crate::{
         },
     },
     prelude::*,
-    vm::page_cache::{Readahead, Vmo},
+    vm::page_cache::{Readahead, VmoHandle},
 };
 
 impl OverlayInode {
@@ -89,7 +89,7 @@ impl OverlayInode {
         self.real_object().real_inode().read_link()
     }
 
-    pub(super) fn page_cache_impl(&self) -> Option<Arc<Vmo>> {
+    pub(super) fn page_cache_impl(&self) -> Option<VmoHandle> {
         self.data_object().real_inode().page_cache()
     }
 }

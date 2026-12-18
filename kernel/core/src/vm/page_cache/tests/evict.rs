@@ -55,7 +55,7 @@ fn invalidation_keeps_redirty() {
     let backend = MockPageCacheBackend::new(1);
     backend.set_completion(IoKind::Write, IoCompletion::Deferred);
     let page_cache = base::new_locked_backend_page_cache(&backend, 1);
-    let vmo = page_cache.read().as_vmo().clone();
+    let vmo = page_cache.read().as_vmo().clone_handle();
     let first_pattern = vec![0x11; PAGE_SIZE];
     let latest_pattern = vec![0x33; PAGE_SIZE];
     page_cache.write().write_bytes(0, &first_pattern).unwrap();

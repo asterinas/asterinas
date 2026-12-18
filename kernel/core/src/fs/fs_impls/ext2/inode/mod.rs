@@ -87,7 +87,7 @@ use self::{
 use super::{fs::Ext2, prelude::*, xattr::Xattr};
 use crate::{
     fs::{ext2::utils, file::InodeMode, pipe::Pipe, vfs::inode::Extension},
-    vm::page_cache::Vmo,
+    vm::page_cache::VmoHandle,
 };
 
 const MAX_LINK_COUNT: u16 = 32000;
@@ -214,7 +214,7 @@ impl Inode {
     }
 
     /// Returns a clone of the data page cache for this inode if it has one.
-    pub(super) fn page_cache(&self) -> Option<Arc<Vmo>> {
+    pub(super) fn page_cache(&self) -> Option<VmoHandle> {
         self.inner.read().page_cache_clone()
     }
 }
@@ -463,8 +463,11 @@ impl InodeInner {
         self.payload.raw_block_ptrs(self.desc.file_acl)
     }
 
-    fn page_cache_clone(&self) -> Option<Arc<Vmo>> {
-        self.payload.page_cache().map(PageCache::as_vmo).cloned()
+    fn page_cache_clone(&self) -> Option<VmoHandle> {
+        self.payload
+            .page_cache()
+            .map(PageCache::as_vmo)
+            .map(VmoHandle::clone_handle)
     }
 
     fn resize_page_cache(&mut self, new_size_bytes: usize, old_size_bytes: usize) -> Result<()> {
