@@ -47,6 +47,46 @@ pub(super) fn sys_socketpair(
         (CSocketAddrFamily::AF_UNIX, SockType::SOCK_RAW | SockType::SOCK_DGRAM) => {
             file_pair!(UnixDatagramSocket::new_pair(nonblocking))
         }
+        // The INET families do not support `socketpair()`.  As on Linux, the
+        // protocol and socket type are validated first, so an unsupported
+        // combination is `EPROTONOSUPPORT` and a supported one is `EOPNOTSUPP`.
+        (CSocketAddrFamily::AF_INET | CSocketAddrFamily::AF_INET6, SockType::SOCK_STREAM) => {
+            match protocol {
+                Protocol::IPPROTO_IP | Protocol::IPPROTO_TCP => {
+                    return Err(errno!(
+                        EOPNOTSUPP,
+                        "creating a socket pair is not supported for stream sockets"
+                    ));
+                }
+                _ => {
+                    return Err(errno!(
+                        EPROTONOSUPPORT,
+                        "the protocol is not supported by stream sockets"
+                    ));
+                }
+            }
+        }
+        (CSocketAddrFamily::AF_INET, SockType::SOCK_DGRAM) => match protocol {
+            Protocol::IPPROTO_IP | Protocol::IPPROTO_UDP => {
+                return Err(errno!(
+                    EOPNOTSUPP,
+                    "creating a socket pair is not supported for datagram sockets"
+                ));
+            }
+            _ => {
+                return Err(errno!(
+                    EPROTONOSUPPORT,
+                    "the protocol is not supported by datagram sockets"
+                ));
+            }
+        },
+        // The address family is supported, but this socket type is not.
+        (CSocketAddrFamily::AF_INET | CSocketAddrFamily::AF_INET6, _) => {
+            return Err(errno!(
+                EPROTONOSUPPORT,
+                "the socket type is not supported by the protocol family"
+            ));
+        }
         _ => {
             return Err(errno!(
                 EAFNOSUPPORT,
