@@ -253,7 +253,7 @@ faccessat201
 
 #fallocate test cases
 fallocate01
-# fallocate02
+fallocate02
 fallocate03
 # fallocate04
 # fallocate05
