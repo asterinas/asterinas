@@ -86,6 +86,12 @@ SECTIONS
         __sensitive_io_ports_end = .;
     }
 
+    .log_sites            : AT(ADDR(.log_sites) - KERNEL_VMA_OFFSET) {
+        __log_sites_start = .;
+        KEEP(*(SORT(.log_sites)))
+        __log_sites_end = .;
+    }
+
     .data                   : AT(ADDR(.data) - KERNEL_VMA_OFFSET) {
         *(.data .data.*)
     }

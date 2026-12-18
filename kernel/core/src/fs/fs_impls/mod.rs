@@ -6,6 +6,7 @@
 
 pub(crate) mod cgroupfs;
 pub(crate) mod configfs;
+mod debugfs;
 pub(crate) mod devpts;
 pub mod devtmpfs;
 pub(crate) mod exfat;
