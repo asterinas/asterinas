@@ -45,10 +45,21 @@ impl ToEarlyBootInfo for BootParams {
         // The bootloaders have assigned IDs in Linux, see
         // https://www.kernel.org/doc/Documentation/x86/boot.txt
         // for details.
-        match self.hdr.type_of_loader {
-            0x0 => "LILO", // (0x00 reserved for pre-2.00 bootloader)
+        const EXTENDED_LOADER_MARKER: u8 = 0xE;
+        const EXTENDED_LOADER_ID_BASE: u16 = 0x10;
+
+        // The high nibble encodes the loader type. The low nibble is part of the version.
+        let type_of_loader = self.hdr.type_of_loader;
+        let loader_id = match type_of_loader >> 4 {
+            EXTENDED_LOADER_MARKER => EXTENDED_LOADER_ID_BASE + u16::from(self.hdr.ext_loader_type),
+            id => u16::from(id),
+        };
+
+        match loader_id {
+            0x0 if type_of_loader != 0x00 => "LILO", // (0x00 reserved for pre-2.00 bootloader)
             0x1 => "Loadlin",
-            0x2 => "bootsect-loader", // (0x20, all other values reserved)
+            0x2 if type_of_loader == 0x20 => "bootsect-loader", // (0x20, all other values reserved)
+            0x2 => "Reserved",
             0x3 => "Syslinux",
             0x4 => "Etherboot/gPXE/iPXE",
             0x5 => "ELILO",
@@ -59,11 +70,11 @@ impl ToEarlyBootInfo for BootParams {
             0xB => "Qemu",
             0xC => "Arcturus Networks uCbootloader",
             0xD => "kexec-tools",
-            0xE => "Extended loader",
-            0xF => "Special", // (0xFF = undefined)
-            0x10 => "Reserved",
+            0xF if type_of_loader != 0xFF => "Special", // (0xFF = undefined)
+            EXTENDED_LOADER_ID_BASE => "Reserved",
             0x11 => "Minimal Linux Bootloader <http://sebastian-plotz.blogspot.de>",
             0x12 => "OVMF UEFI virtualization stack",
+            0x13 => "barebox",
             _ => "Unknown Linux Loader",
         }
     }
