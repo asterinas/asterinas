@@ -14,7 +14,7 @@
 
 FN_TEST(sched_set_permissions)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		struct sched_param param = { .sched_priority = 0 };
 		struct sched_attr attr = {
@@ -22,32 +22,30 @@ FN_TEST(sched_set_permissions)
 			.sched_policy = SCHED_OTHER,
 		};
 
-		CHECK(sched_setparam(getppid(), &param));
-		CHECK(sched_setscheduler(getppid(), SCHED_OTHER, &param));
-		CHECK(syscall(SYS_sched_setattr, getppid(), &attr, 0));
+		ASSERT_SUCC(sched_setparam(getppid(), &param));
+		ASSERT_SUCC(sched_setscheduler(getppid(), SCHED_OTHER, &param));
+		ASSERT_SUCC(syscall(SYS_sched_setattr, getppid(), &attr, 0));
 
-		CHECK(setgid(TEST_UID));
-		CHECK(setuid(TEST_UID));
+		ASSERT_SUCC(setgid(TEST_UID));
+		ASSERT_SUCC(setuid(TEST_UID));
 
-		CHECK(sched_setparam(0, &param));
-		CHECK(sched_setscheduler(0, SCHED_OTHER, &param));
-		CHECK(syscall(SYS_sched_setattr, 0, &attr, 0));
+		ASSERT_SUCC(sched_setparam(0, &param));
+		ASSERT_SUCC(sched_setscheduler(0, SCHED_OTHER, &param));
+		ASSERT_SUCC(syscall(SYS_sched_setattr, 0, &attr, 0));
 
-		CHECK_WITH(sched_setparam(getppid(), &param),
-			   _ret == -1 && errno == EPERM);
-		CHECK_WITH(sched_setscheduler(getppid(), SCHED_OTHER, &param),
-			   _ret == -1 && errno == EPERM);
-		CHECK_WITH(syscall(SYS_sched_setattr, getppid(), &attr, 0),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(sched_setparam(getppid(), &param), EPERM);
+		ASSERT_ERRNO(sched_setscheduler(getppid(), SCHED_OTHER, &param),
+			     EPERM);
+		ASSERT_ERRNO(syscall(SYS_sched_setattr, getppid(), &attr, 0),
+			     EPERM);
 
 		_exit(EXIT_SUCCESS);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 
-	TEST_RES(sched_getscheduler(0), _ret == SCHED_OTHER);
+	ASSERT_RES(sched_getscheduler(0), _ret == SCHED_OTHER);
 }
-END_TEST()

@@ -3,7 +3,7 @@
 #define _GNU_SOURCE
 
 #include "../../common/capability.h"
-#include <sched.h>
+#include "../../common/mount_namespace.h"
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -12,80 +12,70 @@
 #define MOUNT_SOURCE "/tmp/cap_mount_source"
 #define MOUNT_TARGET "/tmp/cap_mount_target"
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
-	CHECK(unshare(CLONE_NEWNS));
-	CHECK(mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
-	CHECK(mkdir(MOUNT_SOURCE, 0755));
-	CHECK(mkdir(MOUNT_TARGET, 0755));
-	CHECK(mount("tmpfs", MOUNT_SOURCE, "tmpfs", 0, NULL));
+	ASSERT_SUCC(isolate_mount_namespace());
+	ASSERT_SUCC(mkdir(MOUNT_SOURCE, 0755));
+	ASSERT_SUCC(mkdir(MOUNT_TARGET, 0755));
+	ASSERT_SUCC(mount("tmpfs", MOUNT_SOURCE, "tmpfs", 0, NULL));
 }
-END_SETUP()
 
 static void check_mount_denied(void)
 {
-	CHECK_WITH(mount("tmpfs", MOUNT_TARGET, "tmpfs", 0, NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(mount(NULL, MOUNT_SOURCE, NULL, MS_REMOUNT | MS_RDONLY,
-			 NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(mount(NULL, MOUNT_SOURCE, NULL,
-			 MS_REMOUNT | MS_BIND | MS_RDONLY, NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_BIND, NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_MOVE, NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(mount(NULL, MOUNT_SOURCE, NULL, MS_SHARED, NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(umount(MOUNT_SOURCE), _ret == -1 && errno == EPERM);
-	CHECK_WITH(umount2(MOUNT_SOURCE, MNT_DETACH),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(syscall(SYS_pivot_root, MOUNT_SOURCE, MOUNT_SOURCE),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(syscall(SYS_pivot_root, NULL, NULL),
-		   _ret == -1 && errno == EPERM);
-	CHECK_WITH(mount("tmpfs", "/tmp/cap_mount_missing", "tmpfs", 0, NULL),
-		   _ret == -1 && errno == ENOENT);
-	CHECK_WITH(umount("/tmp/cap_mount_missing"),
-		   _ret == -1 && errno == ENOENT);
+	ASSERT_ERRNO(mount("tmpfs", MOUNT_TARGET, "tmpfs", 0, NULL), EPERM);
+	ASSERT_ERRNO(mount(NULL, MOUNT_SOURCE, NULL, MS_REMOUNT | MS_RDONLY,
+			   NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(NULL, MOUNT_SOURCE, NULL,
+			   MS_REMOUNT | MS_BIND | MS_RDONLY, NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_BIND, NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_MOVE, NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(NULL, MOUNT_SOURCE, NULL, MS_SHARED, NULL), EPERM);
+	ASSERT_ERRNO(umount(MOUNT_SOURCE), EPERM);
+	ASSERT_ERRNO(umount2(MOUNT_SOURCE, MNT_DETACH), EPERM);
+	ASSERT_ERRNO(syscall(SYS_pivot_root, MOUNT_SOURCE, MOUNT_SOURCE),
+		     EPERM);
+	ASSERT_ERRNO(syscall(SYS_pivot_root, NULL, NULL), EPERM);
+	ASSERT_ERRNO(mount("tmpfs", "/tmp/cap_mount_missing", "tmpfs", 0, NULL),
+		     ENOENT);
+	ASSERT_ERRNO(umount("/tmp/cap_mount_missing"), ENOENT);
 }
 
 FN_TEST(mount_requires_cap_sys_admin_even_for_root)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_ADMIN);
 		check_mount_denied();
 		_exit(EXIT_SUCCESS);
 	}
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
-END_TEST()
 
 FN_TEST(unprivileged_user_cannot_modify_root_mounts)
 {
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(setgid(1000));
-		CHECK(setuid(1000));
+		ASSERT_SUCC(setgid(1000));
+		ASSERT_SUCC(setuid(1000));
 		check_mount_denied();
 		_exit(EXIT_SUCCESS);
 	}
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MOUNT_SOURCE));
-	CHECK(rmdir(MOUNT_SOURCE));
-	CHECK(rmdir(MOUNT_TARGET));
+	ASSERT_SUCC(umount(MOUNT_SOURCE));
+	ASSERT_SUCC(rmdir(MOUNT_SOURCE));
+	ASSERT_SUCC(rmdir(MOUNT_TARGET));
 }
-END_SETUP()

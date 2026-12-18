@@ -4,13 +4,13 @@
 
 #include <errno.h>
 #include <limits.h>
-#include <sched.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #define PARENT_MOUNT "/tmp/getcwd_parent"
@@ -20,35 +20,34 @@
 
 static void ensure_dir(const char *path)
 {
-	CHECK_WITH(mkdir(path, 0755), _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) == 0 || errno == EEXIST);
 }
 
 FN_TEST(getcwd_small_buffer_returns_erange)
 {
 	char small[1];
-	TEST_ERRNO(getcwd(small, 1), ERANGE);
+	errno = 0;
+	ASSERT(getcwd(small, 1) == NULL && errno == ERANGE);
 }
-END_TEST()
 
 FN_TEST(getcwd_after_detaching_parent_with_child)
 {
-	TEST_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	ensure_dir(PARENT_MOUNT);
-	TEST_SUCC(mount("none", PARENT_MOUNT, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("none", PARENT_MOUNT, "tmpfs", 0, NULL));
 	ensure_dir(CHILD_MOUNT);
-	TEST_SUCC(mount("none", CHILD_MOUNT, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("none", CHILD_MOUNT, "tmpfs", 0, NULL));
 	ensure_dir(CWD_PATH);
-	TEST_SUCC(chdir(CWD_PATH));
+	ASSERT_SUCC(chdir(CWD_PATH));
 
-	TEST_SUCC(umount2(PARENT_MOUNT, MNT_DETACH));
+	ASSERT_SUCC(umount2(PARENT_MOUNT, MNT_DETACH));
 
 	char cwd[PATH_MAX];
-	TEST_RES(syscall(SYS_getcwd, cwd, sizeof(cwd)),
-		 strncmp(cwd, UNREACHABLE_PREFIX, strlen(UNREACHABLE_PREFIX)) ==
-			 0);
+	ASSERT_RES(syscall(SYS_getcwd, cwd, sizeof(cwd)),
+		   strncmp(cwd, UNREACHABLE_PREFIX,
+			   strlen(UNREACHABLE_PREFIX)) == 0);
 
-	TEST_SUCC(chdir("/"));
-	TEST_SUCC(rmdir(PARENT_MOUNT));
+	ASSERT_SUCC(chdir("/"));
+	ASSERT_SUCC(rmdir(PARENT_MOUNT));
 }
-END_TEST()

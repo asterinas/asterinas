@@ -16,94 +16,87 @@ static void setup_overlay_tree(void)
 {
 	create_overlay_dirs();
 
-	int fd = CHECK(open(LOWER_DIR "/sparse", O_WRONLY | O_CREAT, 0644));
-	CHECK(lseek(fd, HOLE_SIZE, SEEK_SET));
-	CHECK(write(fd, TAIL, TAIL_LEN));
-	CHECK(close(fd));
+	int fd = ASSERT_SUCC(
+		open(LOWER_DIR "/sparse", O_WRONLY | O_CREAT, 0644));
+	ASSERT_SUCC(lseek(fd, HOLE_SIZE, SEEK_SET));
+	ASSERT_SUCC(write(fd, TAIL, TAIL_LEN));
+	ASSERT_SUCC(close(fd));
 }
 
 static void cleanup_overlay_tree(void)
 {
-	CHECK(unlink(UPPER_DIR "/sparse"));
-	CHECK(unlink(LOWER_DIR "/sparse"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/sparse"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/sparse"));
 
 	remove_overlay_dirs();
-	CHECK(rmdir(LOWER_DIR));
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(LOWER_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	setup_overlay_tree();
 	mount_overlay();
 }
-
-END_SETUP()
 
 FN_TEST(sparse_hole_and_tail_read_through)
 {
 	char buf[WINDOW_SIZE];
 	struct stat st;
 
-	int fd = TEST_SUCC(open(MERGED_DIR "/sparse", O_RDONLY));
+	int fd = ASSERT_SUCC(open(MERGED_DIR "/sparse", O_RDONLY));
 
-	TEST_RES(fstat(fd, &st),
-		 _ret == 0 && st.st_size == HOLE_SIZE + TAIL_LEN);
+	ASSERT_RES(fstat(fd, &st),
+		   _ret == 0 && st.st_size == HOLE_SIZE + TAIL_LEN);
 
-	TEST_RES(pread(fd, buf, sizeof(buf), WINDOW_OFFSET),
-		 _ret == WINDOW_SIZE);
+	ASSERT_RES(pread(fd, buf, sizeof(buf), WINDOW_OFFSET),
+		   _ret == WINDOW_SIZE);
 	long nonzero = 0;
 	for (int i = 0; i < WINDOW_SIZE; i++)
 		nonzero += buf[i] != 0;
-	TEST_RES(nonzero, _ret == 0);
+	ASSERT(nonzero == 0);
 
-	TEST_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
-	TEST_RES(memcmp(buf, TAIL, TAIL_LEN), _ret == 0);
+	ASSERT_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
+	ASSERT(memcmp(buf, TAIL, TAIL_LEN) == 0);
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-
-END_TEST()
 
 FN_TEST(copyup_preserves_sparse_content)
 {
 	char buf[WINDOW_SIZE];
 	struct stat st;
 
-	int fd = TEST_SUCC(open(MERGED_DIR "/sparse", O_WRONLY));
-	TEST_SUCC(lseek(fd, 0, SEEK_SET));
-	TEST_RES(write(fd, "H", 1), _ret == 1);
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(MERGED_DIR "/sparse", O_WRONLY));
+	ASSERT_SUCC(lseek(fd, 0, SEEK_SET));
+	ASSERT_RES(write(fd, "H", 1), _ret == 1);
+	ASSERT_SUCC(close(fd));
 
-	fd = TEST_SUCC(open(MERGED_DIR "/sparse", O_RDONLY));
-	TEST_RES(fstat(fd, &st),
-		 _ret == 0 && st.st_size == HOLE_SIZE + TAIL_LEN);
-	TEST_RES(pread(fd, buf, 1, 0), _ret == 1 && buf[0] == 'H');
-	TEST_RES(pread(fd, buf, sizeof(buf), WINDOW_OFFSET),
-		 _ret == WINDOW_SIZE);
+	fd = ASSERT_SUCC(open(MERGED_DIR "/sparse", O_RDONLY));
+	ASSERT_RES(fstat(fd, &st),
+		   _ret == 0 && st.st_size == HOLE_SIZE + TAIL_LEN);
+	ASSERT_RES(pread(fd, buf, 1, 0), _ret == 1 && buf[0] == 'H');
+	ASSERT_RES(pread(fd, buf, sizeof(buf), WINDOW_OFFSET),
+		   _ret == WINDOW_SIZE);
 	long nonzero = 0;
 	for (int i = 0; i < WINDOW_SIZE; i++)
 		nonzero += buf[i] != 0;
-	TEST_RES(nonzero, _ret == 0);
-	TEST_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
-	TEST_RES(memcmp(buf, TAIL, TAIL_LEN), _ret == 0);
-	TEST_SUCC(close(fd));
+	ASSERT(nonzero == 0);
+	ASSERT_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
+	ASSERT(memcmp(buf, TAIL, TAIL_LEN) == 0);
+	ASSERT_SUCC(close(fd));
 
-	TEST_RES(stat(LOWER_DIR "/sparse", &st),
-		 _ret == 0 && st.st_size == HOLE_SIZE + TAIL_LEN);
-	fd = TEST_SUCC(open(LOWER_DIR "/sparse", O_RDONLY));
-	TEST_RES(pread(fd, buf, 1, 0), _ret == 1 && buf[0] == '\0');
-	TEST_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
-	TEST_RES(memcmp(buf, TAIL, TAIL_LEN), _ret == 0);
-	TEST_SUCC(close(fd));
+	ASSERT_RES(stat(LOWER_DIR "/sparse", &st),
+		   _ret == 0 && st.st_size == HOLE_SIZE + TAIL_LEN);
+	fd = ASSERT_SUCC(open(LOWER_DIR "/sparse", O_RDONLY));
+	ASSERT_RES(pread(fd, buf, 1, 0), _ret == 1 && buf[0] == '\0');
+	ASSERT_RES(pread(fd, buf, TAIL_LEN, HOLE_SIZE), _ret == TAIL_LEN);
+	ASSERT(memcmp(buf, TAIL, TAIL_LEN) == 0);
+	ASSERT_SUCC(close(fd));
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
 	cleanup_overlay_tree();
 }
-
-END_SETUP()

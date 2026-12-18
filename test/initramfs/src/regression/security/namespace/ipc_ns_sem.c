@@ -76,33 +76,32 @@ static int get_sem_val(int semid)
 FN_TEST(sem_shared_in_same_ipc_ns)
 {
 	int key = SEM_KEY_BASE + 1;
-	int semid = TEST_SUCC(create_sem(key));
-	TEST_SUCC(set_sem_val(semid, 10));
+	int semid = ASSERT_SUCC(create_sem(key));
+	ASSERT_SUCC(set_sem_val(semid, 10));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
 		// Child: should see the same semaphore
-		int child_semid = CHECK(get_sem(key));
-		CHECK_WITH(semctl(child_semid, 0, GETVAL), _ret == 10);
+		int child_semid = ASSERT_SUCC(get_sem(key));
+		ASSERT_RES(semctl(child_semid, 0, GETVAL), _ret == 10);
 
 		// Modify the value
 		union semun arg;
 		arg.val = 20;
-		CHECK(semctl(child_semid, 0, SETVAL, arg));
+		ASSERT_SUCC(semctl(child_semid, 0, SETVAL, arg));
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	// Parent: verify the child's modification is visible
-	TEST_RES(get_sem_val(semid), _ret == 20);
+	ASSERT_RES(get_sem_val(semid), _ret == 20);
 
-	TEST_SUCC(remove_sem(semid));
+	ASSERT_SUCC(remove_sem(semid));
 }
-END_TEST()
 
 // --- Test: Semaphore isolation via unshare(CLONE_NEWIPC) ---
 //
@@ -115,43 +114,42 @@ FN_TEST(sem_isolation_via_unshare)
 	int parent_key = SEM_KEY_BASE + 2;
 	int child_key = SEM_KEY_BASE + 3;
 
-	int parent_semid = TEST_SUCC(create_sem(parent_key));
-	TEST_SUCC(set_sem_val(parent_semid, 42));
+	int parent_semid = ASSERT_SUCC(create_sem(parent_key));
+	ASSERT_SUCC(set_sem_val(parent_semid, 42));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
 		// Child: unshare IPC namespace
-		CHECK(unshare(CLONE_NEWIPC));
+		ASSERT_SUCC(unshare(CLONE_NEWIPC));
 
 		// The parent's semaphore should NOT be visible
-		CHECK_WITH(get_sem(parent_key), _ret < 0 && errno == ENOENT);
+		ASSERT_ERRNO(get_sem(parent_key), ENOENT);
 
 		// Create a new semaphore in the child's IPC namespace
-		int child_semid = CHECK(create_sem(child_key));
+		int child_semid = ASSERT_SUCC(create_sem(child_key));
 
 		union semun arg;
 		arg.val = 99;
-		CHECK((semctl(child_semid, 0, SETVAL, arg)));
+		ASSERT_SUCC((semctl(child_semid, 0, SETVAL, arg)));
 
 		// Clean up child's semaphore
-		CHECK(semctl(child_semid, 0, IPC_RMID, arg));
+		ASSERT_SUCC(semctl(child_semid, 0, IPC_RMID, arg));
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	// Parent: the child's semaphore should NOT be visible
-	TEST_ERRNO(get_sem(child_key), ENOENT);
+	ASSERT_ERRNO(get_sem(child_key), ENOENT);
 
 	// Parent: own semaphore should still be accessible
-	TEST_RES(get_sem_val(parent_semid), _ret == 42);
+	ASSERT_RES(get_sem_val(parent_semid), _ret == 42);
 
-	TEST_SUCC(remove_sem(parent_semid));
+	ASSERT_SUCC(remove_sem(parent_semid));
 }
-END_TEST()
 
 // --- Test: Semaphore isolation via clone(CLONE_NEWIPC) ---
 //
@@ -163,48 +161,47 @@ static int clone_newipc_child_fn(void *arg)
 	int parent_key = *(int *)arg;
 
 	// The parent's semaphore should NOT be visible
-	CHECK_WITH(get_sem(parent_key), _ret < 0 && errno == ENOENT);
+	ASSERT_ERRNO(get_sem(parent_key), ENOENT);
 
 	// Create a new semaphore in the child's own namespace
 	int child_key = SEM_KEY_BASE + 5;
-	int child_semid = CHECK(create_sem(child_key));
+	int child_semid = ASSERT_SUCC(create_sem(child_key));
 
 	union semun sarg;
 	sarg.val = 77;
-	CHECK(semctl(child_semid, 0, SETVAL, sarg));
+	ASSERT_SUCC(semctl(child_semid, 0, SETVAL, sarg));
 
 	// Clean up
-	CHECK(semctl(child_semid, 0, IPC_RMID, sarg));
+	ASSERT_SUCC(semctl(child_semid, 0, IPC_RMID, sarg));
 	return 0;
 }
 
 FN_TEST(sem_isolation_via_clone)
 {
 	int parent_key = SEM_KEY_BASE + 4;
-	int parent_semid = TEST_SUCC(create_sem(parent_key));
-	TEST_SUCC(set_sem_val(parent_semid, 55));
+	int parent_semid = ASSERT_SUCC(create_sem(parent_key));
+	ASSERT_SUCC(set_sem_val(parent_semid, 55));
 
 	char *stack = malloc(STACK_SIZE);
 	char *stack_top = stack + STACK_SIZE;
 
-	pid_t pid = TEST_SUCC(clone(clone_newipc_child_fn, stack_top,
-				    CLONE_NEWIPC | SIGCHLD, &parent_key));
+	pid_t pid = ASSERT_SUCC(clone(clone_newipc_child_fn, stack_top,
+				      CLONE_NEWIPC | SIGCHLD, &parent_key));
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	// Parent: own semaphore should still be intact
-	TEST_RES(get_sem_val(parent_semid), _ret == 55);
+	ASSERT_RES(get_sem_val(parent_semid), _ret == 55);
 
 	// Parent: the child's semaphore (key SEM_KEY_BASE + 5) should NOT be visible
 	int child_key = SEM_KEY_BASE + 5;
-	TEST_ERRNO(get_sem(child_key), ENOENT);
+	ASSERT_ERRNO(get_sem(child_key), ENOENT);
 
 	free(stack);
-	TEST_SUCC(remove_sem(parent_semid));
+	ASSERT_SUCC(remove_sem(parent_semid));
 }
-END_TEST()
 
 // --- Test: Independent semaphore keys across IPC namespaces ---
 //
@@ -215,14 +212,14 @@ static int clone_independent_child_fn(void *arg)
 {
 	int key = *(int *)arg;
 
-	int semid = CHECK(create_sem(key));
+	int semid = ASSERT_SUCC(create_sem(key));
 
 	union semun sarg;
 	sarg.val = 123;
-	CHECK(semctl(semid, 0, SETVAL, sarg));
+	ASSERT_SUCC(semctl(semid, 0, SETVAL, sarg));
 
 	// Clean up
-	CHECK(semctl(semid, 0, IPC_RMID, sarg));
+	ASSERT_SUCC(semctl(semid, 0, IPC_RMID, sarg));
 	return 0;
 }
 
@@ -236,129 +233,131 @@ FN_TEST(sem_same_key_across_namespaces)
 	char *stack2_top = stack2 + STACK_SIZE;
 
 	// Clone two children, each in a new IPC namespace
-	pid_t pid1 = TEST_SUCC(clone(clone_independent_child_fn, stack1_top,
-				     CLONE_NEWIPC | SIGCHLD, &shared_key));
+	pid_t pid1 = ASSERT_SUCC(clone(clone_independent_child_fn, stack1_top,
+				       CLONE_NEWIPC | SIGCHLD, &shared_key));
 
-	pid_t pid2 = TEST_SUCC(clone(clone_independent_child_fn, stack2_top,
-				     CLONE_NEWIPC | SIGCHLD, &shared_key));
+	pid_t pid2 = ASSERT_SUCC(clone(clone_independent_child_fn, stack2_top,
+				       CLONE_NEWIPC | SIGCHLD, &shared_key));
 
 	int status;
-	TEST_RES(waitpid(pid1, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid1, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
-	TEST_RES(waitpid(pid2, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid2, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	free(stack1);
 	free(stack2);
 }
-END_TEST()
 
 FN_TEST(sem_setns_via_pidfd)
 {
-	int initial_ipc_ns_fd = TEST_SUCC(open("/proc/self/ns/ipc", O_RDONLY));
+	int initial_ipc_ns_fd =
+		ASSERT_SUCC(open("/proc/self/ns/ipc", O_RDONLY));
 
-	int parent_semid = TEST_SUCC(create_sem(SETNS_PARENT_SEM_KEY));
-	TEST_SUCC(set_sem_val(parent_semid, 33));
+	int parent_semid = ASSERT_SUCC(create_sem(SETNS_PARENT_SEM_KEY));
+	ASSERT_SUCC(set_sem_val(parent_semid, 33));
 
 	int pipefd[2];
-	TEST_SUCC(pipe(pipefd));
+	ASSERT_SUCC(pipe(pipefd));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(close(pipefd[0]));
-		CHECK(unshare(CLONE_NEWIPC));
+		ASSERT_SUCC(close(pipefd[0]));
+		ASSERT_SUCC(unshare(CLONE_NEWIPC));
 
-		int child_semid = CHECK(create_sem(SETNS_CHILD_SEM_KEY));
-		CHECK(set_sem_val(child_semid, 88));
+		int child_semid = ASSERT_SUCC(create_sem(SETNS_CHILD_SEM_KEY));
+		ASSERT_SUCC(set_sem_val(child_semid, 88));
 
 		char ok = 'K';
-		CHECK(write(pipefd[1], &ok, 1));
-		CHECK(close(pipefd[1]));
+		ASSERT_SUCC(write(pipefd[1], &ok, 1));
+		ASSERT_SUCC(close(pipefd[1]));
 
+		die_with_worker();
 		pause();
 		_exit(0);
 	}
 
-	TEST_SUCC(close(pipefd[1]));
+	ASSERT_SUCC(close(pipefd[1]));
 	char ok;
-	TEST_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
-	TEST_SUCC(close(pipefd[0]));
+	ASSERT_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
+	ASSERT_SUCC(close(pipefd[0]));
 
-	TEST_ERRNO(get_sem(SETNS_CHILD_SEM_KEY), ENOENT);
+	ASSERT_ERRNO(get_sem(SETNS_CHILD_SEM_KEY), ENOENT);
 
-	int pidfd = TEST_SUCC(syscall(SYS_pidfd_open, pid, 0));
-	TEST_SUCC(setns(pidfd, CLONE_NEWIPC));
+	int pidfd = ASSERT_SUCC(syscall(SYS_pidfd_open, pid, 0));
+	ASSERT_SUCC(setns(pidfd, CLONE_NEWIPC));
 
-	TEST_ERRNO(get_sem(SETNS_PARENT_SEM_KEY), ENOENT);
-	int joined_child_semid = TEST_SUCC(get_sem(SETNS_CHILD_SEM_KEY));
-	TEST_RES(get_sem_val(joined_child_semid), _ret == 88);
-	TEST_SUCC(remove_sem(joined_child_semid));
+	ASSERT_ERRNO(get_sem(SETNS_PARENT_SEM_KEY), ENOENT);
+	int joined_child_semid = ASSERT_SUCC(get_sem(SETNS_CHILD_SEM_KEY));
+	ASSERT_RES(get_sem_val(joined_child_semid), _ret == 88);
+	ASSERT_SUCC(remove_sem(joined_child_semid));
 
-	TEST_SUCC(setns(initial_ipc_ns_fd, CLONE_NEWIPC));
-	TEST_RES(get_sem_val(parent_semid), _ret == 33);
+	ASSERT_SUCC(setns(initial_ipc_ns_fd, CLONE_NEWIPC));
+	ASSERT_RES(get_sem_val(parent_semid), _ret == 33);
 
-	TEST_SUCC(remove_sem(parent_semid));
-	TEST_SUCC(close(pidfd));
-	TEST_SUCC(close(initial_ipc_ns_fd));
-	TEST_SUCC(kill(pid, SIGKILL));
-	TEST_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_SUCC(remove_sem(parent_semid));
+	ASSERT_SUCC(close(pidfd));
+	ASSERT_SUCC(close(initial_ipc_ns_fd));
+	ASSERT_SUCC(kill(pid, SIGKILL));
+	ASSERT_SUCC(waitpid(pid, NULL, 0));
 }
-END_TEST()
 
 FN_TEST(sem_setns_via_nsfs)
 {
-	int initial_ipc_ns_fd = TEST_SUCC(open("/proc/self/ns/ipc", O_RDONLY));
+	int initial_ipc_ns_fd =
+		ASSERT_SUCC(open("/proc/self/ns/ipc", O_RDONLY));
 
-	int parent_semid = TEST_SUCC(create_sem(SETNS_NSFS_PARENT_SEM_KEY));
-	TEST_SUCC(set_sem_val(parent_semid, 44));
+	int parent_semid = ASSERT_SUCC(create_sem(SETNS_NSFS_PARENT_SEM_KEY));
+	ASSERT_SUCC(set_sem_val(parent_semid, 44));
 
 	int pipefd[2];
-	TEST_SUCC(pipe(pipefd));
+	ASSERT_SUCC(pipe(pipefd));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(close(pipefd[0]));
-		CHECK(unshare(CLONE_NEWIPC));
+		ASSERT_SUCC(close(pipefd[0]));
+		ASSERT_SUCC(unshare(CLONE_NEWIPC));
 
-		int child_semid = CHECK(create_sem(SETNS_NSFS_CHILD_SEM_KEY));
-		CHECK(set_sem_val(child_semid, 99));
+		int child_semid =
+			ASSERT_SUCC(create_sem(SETNS_NSFS_CHILD_SEM_KEY));
+		ASSERT_SUCC(set_sem_val(child_semid, 99));
 
 		char ok = 'K';
-		CHECK(write(pipefd[1], &ok, 1));
-		CHECK(close(pipefd[1]));
+		ASSERT_SUCC(write(pipefd[1], &ok, 1));
+		ASSERT_SUCC(close(pipefd[1]));
 
+		die_with_worker();
 		pause();
 		_exit(0);
 	}
 
-	TEST_SUCC(close(pipefd[1]));
+	ASSERT_SUCC(close(pipefd[1]));
 	char ok;
-	TEST_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
-	TEST_SUCC(close(pipefd[0]));
+	ASSERT_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
+	ASSERT_SUCC(close(pipefd[0]));
 
-	TEST_ERRNO(get_sem(SETNS_NSFS_CHILD_SEM_KEY), ENOENT);
+	ASSERT_ERRNO(get_sem(SETNS_NSFS_CHILD_SEM_KEY), ENOENT);
 
 	char ns_path[64];
 	snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/ipc", pid);
-	int child_ipc_ns_fd = TEST_SUCC(open(ns_path, O_RDONLY));
-	TEST_SUCC(setns(child_ipc_ns_fd, CLONE_NEWIPC));
+	int child_ipc_ns_fd = ASSERT_SUCC(open(ns_path, O_RDONLY));
+	ASSERT_SUCC(setns(child_ipc_ns_fd, CLONE_NEWIPC));
 
-	TEST_ERRNO(get_sem(SETNS_NSFS_PARENT_SEM_KEY), ENOENT);
-	int joined_child_semid = TEST_SUCC(get_sem(SETNS_NSFS_CHILD_SEM_KEY));
-	TEST_RES(get_sem_val(joined_child_semid), _ret == 99);
-	TEST_SUCC(remove_sem(joined_child_semid));
+	ASSERT_ERRNO(get_sem(SETNS_NSFS_PARENT_SEM_KEY), ENOENT);
+	int joined_child_semid = ASSERT_SUCC(get_sem(SETNS_NSFS_CHILD_SEM_KEY));
+	ASSERT_RES(get_sem_val(joined_child_semid), _ret == 99);
+	ASSERT_SUCC(remove_sem(joined_child_semid));
 
-	TEST_SUCC(setns(initial_ipc_ns_fd, CLONE_NEWIPC));
-	TEST_RES(get_sem_val(parent_semid), _ret == 44);
+	ASSERT_SUCC(setns(initial_ipc_ns_fd, CLONE_NEWIPC));
+	ASSERT_RES(get_sem_val(parent_semid), _ret == 44);
 
-	TEST_SUCC(remove_sem(parent_semid));
-	TEST_SUCC(close(child_ipc_ns_fd));
-	TEST_SUCC(close(initial_ipc_ns_fd));
-	TEST_SUCC(kill(pid, SIGKILL));
-	TEST_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_SUCC(remove_sem(parent_semid));
+	ASSERT_SUCC(close(child_ipc_ns_fd));
+	ASSERT_SUCC(close(initial_ipc_ns_fd));
+	ASSERT_SUCC(kill(pid, SIGKILL));
+	ASSERT_SUCC(waitpid(pid, NULL, 0));
 }
-END_TEST()
 
 // --- Test: Semaphore operations (semop) work correctly in a new IPC namespace ---
 //
@@ -370,32 +369,32 @@ static int clone_semop_child_fn(void *arg)
 	(void)arg;
 
 	int key = SEM_KEY_BASE + 7;
-	int semid = CHECK(create_sem(key));
+	int semid = ASSERT_SUCC(create_sem(key));
 
 	// Initialize semaphore value to 0
 	union semun sarg;
 	sarg.val = 0;
-	CHECK(semctl(semid, 0, SETVAL, sarg));
+	ASSERT_SUCC(semctl(semid, 0, SETVAL, sarg));
 
 	// Perform V operation (increment by 3)
 	struct sembuf sop;
 	sop.sem_num = 0;
 	sop.sem_op = 3;
 	sop.sem_flg = 0;
-	CHECK(semop(semid, &sop, 1));
+	ASSERT_SUCC(semop(semid, &sop, 1));
 
 	// Verify value is 3
-	CHECK_WITH(semctl(semid, 0, GETVAL), _ret == 3);
+	ASSERT_RES(semctl(semid, 0, GETVAL), _ret == 3);
 
 	// Perform P operation (decrement by 1)
 	sop.sem_op = -1;
-	CHECK(semop(semid, &sop, 1));
+	ASSERT_SUCC(semop(semid, &sop, 1));
 
 	// Verify value is 2
-	CHECK_WITH(semctl(semid, 0, GETVAL), _ret == 2);
+	ASSERT_RES(semctl(semid, 0, GETVAL), _ret == 2);
 
 	// Clean up
-	CHECK(semctl(semid, 0, IPC_RMID, sarg));
+	ASSERT_SUCC(semctl(semid, 0, IPC_RMID, sarg));
 	return 0;
 }
 
@@ -404,15 +403,14 @@ FN_TEST(sem_operations_in_new_ipc_ns)
 	char *stack = malloc(STACK_SIZE);
 	char *stack_top = stack + STACK_SIZE;
 
-	pid_t pid = TEST_SUCC(clone(clone_semop_child_fn, stack_top,
-				    CLONE_NEWIPC | SIGCHLD, NULL));
+	pid_t pid = ASSERT_SUCC(clone(clone_semop_child_fn, stack_top,
+				      CLONE_NEWIPC | SIGCHLD, NULL));
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	free(stack);
 }
-END_TEST()
 
 // --- Test: Parent IPC namespace is unaffected by child namespace exit ---
 //
@@ -423,34 +421,33 @@ END_TEST()
 FN_TEST(sem_parent_namespace_unaffected_on_child_ns_exit)
 {
 	int parent_key = SEM_KEY_BASE + 8;
-	int parent_semid = TEST_SUCC(create_sem(parent_key));
-	TEST_SUCC(set_sem_val(parent_semid, 100));
+	int parent_semid = ASSERT_SUCC(create_sem(parent_key));
+	ASSERT_SUCC(set_sem_val(parent_semid, 100));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
-		CHECK(unshare(CLONE_NEWIPC));
+		ASSERT_SUCC(unshare(CLONE_NEWIPC));
 
 		// Create a semaphore in the new namespace and intentionally
 		// do not remove it before exit.
 		int child_key = SEM_KEY_BASE + 9;
-		int child_semid = CHECK(create_sem(child_key));
+		int child_semid = ASSERT_SUCC(create_sem(child_key));
 
 		union semun arg;
 		arg.val = 50;
-		CHECK(semctl(child_semid, 0, SETVAL, arg));
+		ASSERT_SUCC(semctl(child_semid, 0, SETVAL, arg));
 
 		// Exit without cleaning up
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
 	// Parent's semaphore should still be intact
-	TEST_RES(get_sem_val(parent_semid), _ret == 100);
+	ASSERT_RES(get_sem_val(parent_semid), _ret == 100);
 
-	TEST_SUCC(remove_sem(parent_semid));
+	ASSERT_SUCC(remove_sem(parent_semid));
 }
-END_TEST()

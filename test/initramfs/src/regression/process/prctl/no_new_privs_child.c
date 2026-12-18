@@ -2,7 +2,7 @@
 
 #define _GNU_SOURCE
 
-#include "../../common/test.h"
+#include "../../common/assertions.h"
 #include <linux/prctl.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
@@ -10,22 +10,21 @@
 
 #define NOBODY_UID 65534
 
-FN_TEST(check_exec_state)
+int main(void)
 {
-	int no_new_privs;
+	int no_new_privs = ASSERT_SUCC(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
 	uid_t uid;
 
-	no_new_privs = TEST_SUCC(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
-
 	if (no_new_privs) {
-		uid = TEST_SUCC(getuid());
-		TEST_RES(geteuid(), _ret == uid);
-		TEST_RES(getauxval(AT_SECURE), _ret == 0);
-		return;
+		uid = getuid();
+		ASSERT(geteuid() == uid);
+		errno = 0;
+		ASSERT(getauxval(AT_SECURE) == 0 && errno == 0);
+	} else {
+		ASSERT(getuid() == NOBODY_UID);
+		ASSERT(geteuid() == 0);
+		errno = 0;
+		ASSERT(getauxval(AT_SECURE) == 1 && errno == 0);
 	}
-
-	TEST_RES(getuid(), _ret == NOBODY_UID);
-	TEST_RES(geteuid(), _ret == 0);
-	TEST_RES(getauxval(AT_SECURE), _ret == 1);
+	return EXIT_SUCCESS;
 }
-END_TEST()
