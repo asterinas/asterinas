@@ -183,7 +183,7 @@ impl ExfatBitmap {
     fn check_mid_units(&self, bytes: &[BitStore], cur_unit_index: u32, mid_unit_num: u32) -> u32 {
         for i in 1..mid_unit_num + 1 {
             if bytes[(cur_unit_index + i) as usize] != 0 {
-                return cur_unit_index + 1;
+                return cur_unit_index + i;
             }
         }
         cur_unit_index
@@ -363,5 +363,32 @@ impl ExfatBitmap {
             self.fs().sync_meta_at(range)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::*;
+
+    use super::*;
+
+    #[ktest]
+    fn check_mid_units_returns_first_nonzero_unit() {
+        let bitmap = ExfatBitmap::default();
+
+        // All middle units are zero: should return `cur_unit_index`.
+        assert_eq!(bitmap.check_mid_units(&[0, 0, 0, 0], 0, 3), 0);
+
+        // First non-zero unit is at offset `i = 3`, not `i = 1`.
+        assert_eq!(bitmap.check_mid_units(&[0, 0, 0, 1], 0, 3), 3);
+
+        // Multiple non-zero middle units: should return the index of the first one.
+        assert_eq!(bitmap.check_mid_units(&[0, 0, 0x80, 0x01], 0, 3), 2);
+
+        // Non-zero starting unit index: should add `i` to `cur_unit_index`.
+        assert_eq!(bitmap.check_mid_units(&[0xff, 0, 0, 0, 0x04], 1, 3), 4);
+
+        // Zero middle units to check: should return `cur_unit_index` immediately.
+        assert_eq!(bitmap.check_mid_units(&[0, 0xff], 0, 0), 0);
     }
 }
