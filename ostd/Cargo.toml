@@ -21,6 +21,7 @@ bitflags.workspace = true
 bitvec.workspace = true
 gimli.workspace = true
 id-alloc.workspace = true
+inventory.workspace = true
 inherit-methods-macro.workspace = true
 log.workspace = true
 minicov = { workspace = true, optional = true }
@@ -72,6 +73,7 @@ fdt.workspace = true
 unwinding = { workspace = true, features = ["fde-static"] }
 
 [features]
+dynamic_debug = []
 default = ["cvm_guest"]
 # The guest OS support for Confidential VMs (CVMs), e.g., Intel TDX
 cvm_guest = ["dep:tdx-guest"]

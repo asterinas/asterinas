@@ -141,6 +141,8 @@ unsafe fn init() {
 
     invoke_ffi_init_funcs();
 
+    log::dynamic_debug::init();
+
     IN_BOOTSTRAP_CONTEXT.store(false, Ordering::Relaxed);
 }
 

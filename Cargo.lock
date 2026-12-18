@@ -290,6 +290,7 @@ dependencies = [
  "component",
  "ostd",
  "owo-colors",
+ "spin",
 ]
 
 [[package]]
@@ -1418,6 +1419,7 @@ dependencies = [
  "id-alloc",
  "inherit-methods-macro",
  "int-to-c-enum",
+ "inventory",
  "linux-boot-params",
  "log",
  "loongArch64",
