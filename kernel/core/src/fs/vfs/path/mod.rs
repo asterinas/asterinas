@@ -172,11 +172,38 @@ impl Path {
     /// Opens the `Path` with the given `OpenArgs`.
     ///
     /// Returns an `InodeHandle` on success.
+    /// Checks that the caller may use `O_NOATIME`, i.e. owns the file or holds
+    /// `CAP_FOWNER` (Linux `may_open()`).
+    /// Reference: <https://elixir.bootlin.com/linux/v6.16.9/source/fs/namei.c>
+    fn check_noatime_permission(&self) -> Result<()> {
+        let current = current_thread!();
+        let Some(posix_thread) = current.as_posix_thread() else {
+            return Ok(());
+        };
+        if self.owner()? == posix_thread.credentials().fsuid() {
+            return Ok(());
+        }
+        lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            UserNamespace::get_init_singleton().as_ref(),
+            posix_thread,
+            CapSet::FOWNER,
+        ))
+    }
+
     pub(crate) fn open(&self, open_args: OpenArgs) -> Result<InodeHandle> {
         let inode = self.inode().as_ref();
         let inode_type = inode.type_();
         let creation_flags = &open_args.creation_flags;
         let status_flags = &open_args.status_flags;
+
+        // `O_NOATIME` requires the caller to own the file or hold `CAP_FOWNER`;
+        // `O_PATH` ignores it (Linux `may_open()`).
+        // Reference: <https://elixir.bootlin.com/linux/v6.16.9/source/fs/namei.c>
+        if status_flags.contains(StatusFlags::O_NOATIME)
+            && !status_flags.contains(StatusFlags::O_PATH)
+        {
+            self.check_noatime_permission()?;
+        }
 
         if creation_flags.contains(CreationFlags::O_CREAT)
             && creation_flags.contains(CreationFlags::O_EXCL)
