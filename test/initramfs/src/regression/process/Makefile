@@ -21,4 +21,9 @@ SUBDIRS += \
 	fork
 endif
 
+ifeq ($(HOST_PLATFORM), riscv64-linux)
+SUBDIRS += \
+	riscv_vector
+endif
+
 include ../common/Makefile
