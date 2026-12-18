@@ -35,6 +35,11 @@ impl SigQueues {
         self.count.load(Ordering::Relaxed) == 0
     }
 
+    /// Returns the number of pending signals.
+    pub(crate) fn count(&self) -> usize {
+        self.count.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn enqueue(&self, signal: Box<dyn Signal>) {
         let mut queues = self.queues.lock();
         if queues.enqueue(signal) {
