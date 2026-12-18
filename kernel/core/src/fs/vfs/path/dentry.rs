@@ -152,11 +152,16 @@ enum NameAndParent {
     /// `None` is the root (name `"/"`, no parent);
     /// `Some` is a named child whose name and parent can change
     /// (e.g. on `rename`).
-    Real(Option<RwLock<(String, Arc<Dentry>)>>),
+    ///
+    /// The parent is held weakly because a directory owns its cached children:
+    /// a strong back-reference would make the two keep each other alive forever,
+    /// so the dentries and their inodes would outlive the mount
+    /// and the file system that created them.
+    Real(Option<RwLock<(String, Weak<Dentry>)>>),
     /// An anonymous child:
     /// a real parent directory,
     /// but a fixed `"/"` name and never present in the parent's children cache.
-    Anonymous(Arc<Dentry>),
+    Anonymous(Weak<Dentry>),
     /// A pseudo `Dentry`;
     /// the `fn` synthesizes its display name.
     Pseudo(fn(&dyn Inode) -> String),
@@ -180,8 +185,8 @@ impl NameAndParent {
 
     fn parent(&self) -> Option<Arc<Dentry>> {
         match self {
-            NameAndParent::Real(Some(name_and_parent)) => Some(name_and_parent.read().1.clone()),
-            NameAndParent::Anonymous(parent) => Some(parent.clone()),
+            NameAndParent::Real(Some(name_and_parent)) => name_and_parent.read().1.upgrade(),
+            NameAndParent::Anonymous(parent) => parent.upgrade(),
             NameAndParent::Real(None) | NameAndParent::Pseudo(_) => None,
         }
     }
@@ -197,7 +202,7 @@ impl NameAndParent {
     fn set(&self, name: &str, parent: Arc<Dentry>) -> Result<(), SetNameAndParentError> {
         if let NameAndParent::Real(Some(name_and_parent)) = self {
             let mut name_and_parent = name_and_parent.write();
-            *name_and_parent = (String::from(name), parent);
+            *name_and_parent = (String::from(name), Arc::downgrade(&parent));
             Ok(())
         } else {
             Err(SetNameAndParentError)
@@ -236,10 +241,12 @@ impl Dentry {
     fn new(inode: Arc<dyn Inode>, options: DentryOptions) -> Arc<Self> {
         let name_and_parent = match options {
             DentryOptions::Root => NameAndParent::Real(None),
-            DentryOptions::Named(name_and_parent) => {
-                NameAndParent::Real(Some(RwLock::new(name_and_parent)))
+            DentryOptions::Named((name, parent)) => {
+                NameAndParent::Real(Some(RwLock::new((name, Arc::downgrade(&parent)))))
             }
-            DentryOptions::Anonymous { parent } => NameAndParent::Anonymous(parent),
+            DentryOptions::Anonymous { parent } => {
+                NameAndParent::Anonymous(Arc::downgrade(&parent))
+            }
             DentryOptions::Pseudo(name_fn) => NameAndParent::Pseudo(name_fn),
         };
 
@@ -287,7 +294,8 @@ impl Dentry {
 
     /// Gets the parent `Dentry`.
     ///
-    /// Returns `None` if it is a root or pseudo `Dentry`.
+    /// Returns `None` if it is a root or pseudo `Dentry`,
+    /// or if its parent `Dentry` has already been dropped.
     pub(in crate::fs) fn parent(&self) -> Option<Arc<Self>> {
         self.name_and_parent.parent()
     }
@@ -1259,5 +1267,46 @@ fn write_lock_children_on_two_dentries<'a>(
         core::cmp::Ordering::Equal => {
             unreachable!("two distinct DirDentry's with identical DentryKey")
         }
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+    use crate::{
+        fs::{fs_impls::ramfs::RamFs, vfs::file_system::FileSystem},
+        time::clocks::init_for_ktest,
+    };
+
+    #[ktest]
+    fn a_cached_child_dentry_does_not_keep_its_parent_alive() {
+        init_for_ktest();
+
+        let fs = RamFs::new();
+        let root = Dentry::new_root(fs.root_inode());
+        let weak_root = Arc::downgrade(&root);
+
+        // Cache a child dentry under the root, just as a path lookup would.
+        let child = {
+            let dir = root.as_dir_dentry_or_err().unwrap();
+            let child = Dentry::new(
+                dir.inode().clone(),
+                DentryOptions::Named((String::from("child"), dir.this())),
+            );
+            let mut children = dir.children.write();
+            dir.insert_positive_child(&mut children, "child", child)
+        };
+        let weak_child = Arc::downgrade(&child);
+
+        // Releasing the root must release the whole cached subtree. Otherwise the
+        // inodes outlive the file system, and `Inode::fs()` panics on a dead
+        // `Weak` once the mount has been dropped.
+        drop(child);
+        drop(root);
+
+        assert!(weak_root.upgrade().is_none());
+        assert!(weak_child.upgrade().is_none());
     }
 }
