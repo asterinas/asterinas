@@ -229,10 +229,74 @@ impl From<LingerOption> for CLinger {
     }
 }
 
+/// The maximum linger timeout.
+///
+/// Linux converts `l_linger` to `unsigned long` and clamps it to `MAX_SCHEDULE_TIMEOUT`, so a
+/// negative linger time means "linger practically forever" instead of being rejected.
+const MAX_LINGER_TIMEOUT: Duration = Duration::from_secs(i32::MAX as u64);
+
 impl From<CLinger> for LingerOption {
     fn from(value: CLinger) -> Self {
         let is_on = value.l_onoff != 0;
-        let timeout = Duration::new(value.l_linger as _, 0);
+
+        // A negative `l_linger` must not be reinterpreted as a huge number of seconds, which
+        // would overflow when the timeout is added to the current time.
+        let timeout = if value.l_linger < 0 {
+            MAX_LINGER_TIMEOUT
+        } else {
+            Duration::from_secs(value.l_linger as u64)
+        };
+
         LingerOption::new(is_on, timeout)
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn negative_linger_time_is_clamped() {
+        let linger = LingerOption::from(CLinger {
+            l_onoff: 1,
+            l_linger: -1,
+        });
+
+        assert!(linger.is_on());
+        assert_eq!(linger.timeout(), MAX_LINGER_TIMEOUT);
+    }
+
+    #[ktest]
+    fn linger_timeout_does_not_overflow_when_added_to_now() {
+        let linger = LingerOption::from(CLinger {
+            l_onoff: 1,
+            l_linger: -1,
+        });
+
+        // This is what `ManagedTimeout::freeze` does with the timeout.
+        let _ = Duration::from_secs(1) + linger.timeout();
+    }
+
+    #[ktest]
+    fn positive_linger_time_is_preserved() {
+        let linger = LingerOption::from(CLinger {
+            l_onoff: 1,
+            l_linger: 42,
+        });
+
+        assert!(linger.is_on());
+        assert_eq!(linger.timeout(), Duration::from_secs(42));
+    }
+
+    #[ktest]
+    fn disabled_linger_ignores_the_linger_time() {
+        let linger = LingerOption::from(CLinger {
+            l_onoff: 0,
+            l_linger: -1,
+        });
+
+        assert!(!linger.is_on());
     }
 }
