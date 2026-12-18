@@ -47,6 +47,13 @@ fn do_accept(
 ) -> Result<SyscallReturn> {
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
+
+    // A descriptor opened with `O_PATH` does not refer to an open file, so it
+    // cannot be accepted on, as on Linux.
+    if file.status_flags().contains(StatusFlags::O_PATH) {
+        return Err(errno!(EBADF, "the file is opened as a path"));
+    }
+
     let socket = file.as_socket_or_err()?;
 
     let is_nonblocking = flags.contains(Flags::SOCK_NONBLOCK);
