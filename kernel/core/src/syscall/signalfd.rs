@@ -28,7 +28,7 @@ use crate::{
         posix_thread::{AsPosixThread, PosixThread},
         signal::{
             HandlePendingSignal, PollHandle, Pollable, Poller,
-            constants::{SIGKILL, SIGSTOP},
+            constants::{SI_KERNEL, SI_SIGIO, SI_TIMER, SI_USER, SIGKILL, SIGSTOP},
             sig_mask::{AtomicSigMask, SigMask},
             signals::Signal,
         },
@@ -309,24 +309,29 @@ trait ToSignalfdSiginfo {
 impl ToSignalfdSiginfo for Box<dyn Signal> {
     fn to_signalfd_siginfo(&self) -> SignalfdSiginfo {
         let siginfo = self.to_info();
-        SignalfdSiginfo {
-            ssi_signo: siginfo.si_signo as _,
-            ssi_errno: siginfo.si_errno,
-            ssi_code: siginfo.si_code,
-            ssi_pid: 0,
-            ssi_uid: 0,
-            ssi_fd: 0,
-            ssi_tid: 0,
-            ssi_band: 0,
-            ssi_overrun: 0,
-            ssi_trapno: 0,
-            ssi_status: 0,
-            ssi_int: 0,
-            ssi_ptr: 0,
-            ssi_utime: 0,
-            ssi_stime: 0,
-            ssi_addr: 0,
-            _pad: [0; 48],
+        let mut fdsi = SignalfdSiginfo::new_zeroed();
+        fdsi.ssi_signo = siginfo.si_signo as _;
+        fdsi.ssi_errno = siginfo.si_errno;
+        fdsi.ssi_code = siginfo.si_code;
+
+        // Reference: <https://elixir.bootlin.com/linux/v6.15/source/fs/signalfd.c#L71>.
+        match siginfo.si_code {
+            SI_USER | SI_KERNEL => {
+                let (pid, uid) = siginfo.pid_uid();
+                fdsi.ssi_pid = pid;
+                fdsi.ssi_uid = uid.into();
+            }
+            code if code < 0 && !matches!(code, SI_TIMER | SI_SIGIO) => {
+                let (pid, uid) = siginfo.pid_uid();
+                let sigval = siginfo.sigval();
+                fdsi.ssi_pid = pid;
+                fdsi.ssi_uid = uid.into();
+                fdsi.ssi_int = sigval.read_int();
+                fdsi.ssi_ptr = sigval.read_ptr() as u64;
+            }
+            _ => {}
         }
+
+        fdsi
     }
 }

@@ -95,6 +95,15 @@ impl siginfo_t {
     pub(crate) fn si_addr(&self) -> Vaddr {
         self.siginfo_fields.sigfault().addr
     }
+
+    pub(crate) fn pid_uid(&self) -> (Pid, Uid) {
+        let piduid = *self.siginfo_fields.common().first.piduid();
+        (piduid.pid, piduid.uid)
+    }
+
+    pub(crate) fn sigval(&self) -> sigval_t {
+        *self.siginfo_fields.common().second.value()
+    }
 }
 
 #[pod_union]
