@@ -1,15 +1,75 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use aster_core::prelude::*;
+use alloc::sync::Arc;
+
+use aster_core::{
+    fs::{
+        dma_buf::DmaBuf,
+        file::{AccessMode, file_table::FdFlags},
+    },
+    prelude::*,
+};
 use ostd::mm::PAGE_SIZE;
 
-use crate::{file::DrmFile, ioctl::ioctl_defs};
+use crate::{file::DrmFile, gem::prime::DrmPrimeBuffer, ioctl::ioctl_defs};
 
 impl DrmFile {
     pub(super) fn drm_gem_close(&self, cmd: ioctl_defs::GemClose) -> Result<i32> {
         let args = cmd.read()?;
         self.remove_gem_object(args.handle)?;
 
+        Ok(0)
+    }
+
+    pub(super) fn drm_prime_handle_to_fd(&self, cmd: ioctl_defs::PrimeHandleToFd) -> Result<i32> {
+        bitflags::bitflags! {
+            /// Flags accepted by `DRM_IOCTL_PRIME_HANDLE_TO_FD`.
+            ///
+            /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm.h#L884-L885>.
+            #[derive(Clone, Copy, Debug)]
+            struct DrmPrimeFlags: u32 {
+                const RDWR    = AccessMode::O_RDWR as u32;
+                const CLOEXEC = 1 << 19; // O_CLOEXEC
+            }
+        }
+
+        let mut args = cmd.read()?;
+        let flags = DrmPrimeFlags::from_bits(args.flags)
+            .ok_or_else(|| errno!(EINVAL, "the PRIME export flags are invalid"))?;
+        let access_mode = if flags.contains(DrmPrimeFlags::RDWR) {
+            AccessMode::O_RDWR
+        } else {
+            AccessMode::O_RDONLY
+        };
+        let fd_flags = if flags.contains(DrmPrimeFlags::CLOEXEC) {
+            FdFlags::CLOEXEC
+        } else {
+            FdFlags::empty()
+        };
+
+        let gem_object = self.lookup_gem_object(args.handle)?;
+        let dma_buffer: Arc<dyn DmaBuf> = Arc::new(DrmPrimeBuffer::new(gem_object)?);
+        args.fd = dma_buffer.into_fd(access_mode, fd_flags)?;
+
+        cmd.write(&args)?;
+        Ok(0)
+    }
+
+    pub(super) fn drm_prime_fd_to_handle(&self, cmd: ioctl_defs::PrimeFdToHandle) -> Result<i32> {
+        let mut args = cmd.read()?;
+        let dma_buffer = <dyn DmaBuf>::from_fd(args.fd)?;
+
+        let buffer = dma_buffer
+            .downcast_ref::<DrmPrimeBuffer>()
+            .ok_or_else(|| errno!(EINVAL, "the dma-buf was not exported by DRM"))?;
+
+        // TODO: Compare the exporting and importing DRM devices before supporting multiple devices.
+        // Reuse the original GEM object for same-device imports.
+        // For cross-device imports, look up an existing handle by dma-buf identity
+        // before asking the target driver to create a local GEM object.
+        args.handle = self.get_or_add_gem_handle(buffer.object())?;
+
+        cmd.write(&args)?;
         Ok(0)
     }
 
@@ -79,6 +139,17 @@ impl DrmFile {
 pub(super) struct DrmGemClose {
     handle: u32,
     pad: u32,
+}
+
+/// `struct drm_prime_handle` in Linux.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.18/source/include/uapi/drm/drm.h#L915-L925>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct DrmPrimeHandle {
+    handle: u32,
+    flags: u32,
+    fd: i32,
 }
 
 /// `struct drm_mode_create_dumb` in Linux.

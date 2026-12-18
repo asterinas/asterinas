@@ -3,7 +3,10 @@
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc};
 use core::fmt::Debug;
 
-use aster_core::{fs::file::MappedObject, prelude::*};
+use aster_core::{
+    fs::{dma_buf::DmaBuf, file::MappedObject},
+    prelude::*,
+};
 use ostd::{mm::PAGE_SIZE, sync::Mutex};
 use spin::Once;
 
@@ -39,6 +42,18 @@ impl DrmGemObject {
     /// Returns the page-aligned object size in bytes.
     pub fn size(&self) -> usize {
         self.size
+    }
+
+    /// Exports the object's backing storage for PRIME sharing.
+    pub(super) fn export_dma_buf(&self) -> Result<Arc<dyn DmaBuf>> {
+        let buffer = self.backend.clone().export_dma_buf()?;
+        if buffer.size() != self.size {
+            return Err(errno!(
+                EINVAL,
+                "the dma-buf size differs from the GEM object size"
+            ));
+        }
+        Ok(buffer)
     }
 
     /// Reads bytes from the object's backing storage.
@@ -99,6 +114,16 @@ impl DrmGemObject {
 
 /// The device-provided memory backend of a GEM object.
 pub trait DrmGemObjectBackend: Debug + Send + Sync {
+    /// Exports the GEM object's backing storage as a dma-buf.
+    ///
+    /// The dma-buf shares the same memory and size as the GEM object.
+    fn export_dma_buf(self: Arc<Self>) -> Result<Arc<dyn DmaBuf>> {
+        Err(errno!(
+            EOPNOTSUPP,
+            "the GEM backend cannot export a dma-buf"
+        ))
+    }
+
     /// Reads object data into a kernel buffer using CPU access.
     ///
     /// Backends only need to implement this method when their object contents must

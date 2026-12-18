@@ -5,16 +5,18 @@
 mod file_attr;
 mod file_common;
 mod file_handle;
-pub(crate) mod file_table;
+pub mod file_table;
 pub(crate) mod flock;
 mod fs_config_file;
 mod inode_attr;
 mod inode_handle;
 
-pub use file_attr::status_flags::{SettableStatusFlags, StatusFlags};
+pub use file_attr::{
+    access_mode::AccessMode,
+    status_flags::{SettableStatusFlags, StatusFlags},
+};
 pub(crate) use file_attr::{
-    access_mode::AccessMode, creation_flags::CreationFlags, open_args::OpenArgs,
-    status_flags::AtomicStatusFlags,
+    creation_flags::CreationFlags, open_args::OpenArgs, status_flags::AtomicStatusFlags,
 };
 pub(crate) use file_common::FileCommon;
 pub(crate) use file_handle::{FileLike, StatusFlagsUpdate};
