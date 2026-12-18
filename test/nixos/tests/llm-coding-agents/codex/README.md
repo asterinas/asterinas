@@ -1,0 +1,79 @@
+# Codex binary tests
+
+This directory contains the nextest case list used by the
+`llm-coding-agents` NixOS test suite to test the Codex AI agent.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `source.nix` | Single source of truth for the codex release (version, URL, hash) |
+| `testcases/all.txt` | Nextest cases; `#` disables a case |
+| `build-nextest-archive.sh` | Builds the host-side nextest archive |
+| `README.md` | This file |
+
+## How it works
+
+The nextest archive is built on the host, outside the guest:
+
+```sh
+test/nixos/tests/llm-coding-agents/codex/build-nextest-archive.sh
+```
+
+`source.nix` is the single source of truth for the codex release. The script
+fetches the official tarball from it, extracts it to `target/codex/src`, and
+uses the same nixpkgs as the image (the one pinned by `distro/nixpkgs.nix`),
+so the test binaries use the NixOS glibc. It writes
+`target/codex/codex-nextest-archive.tar.zst`, so enabling another case in
+`testcases/all.txt` does not require rebuilding it. CI runs this script before
+`make nixos`.
+
+The `llm-coding-agents` `extra_config.nix` reads the same `source.nix` for the
+source tree baked into the image, extracts the archive, and adds the source
+tree for `--workspace-remap`. `codex_full_suite` runs the nextest cases
+against the `codex` binary built from that same source archive, so the guest
+only needs `cargo-nextest` and does no compilation.
+
+## Test target
+
+| Test | Binary under test |
+|---|---|
+| `codex_full_suite` | the `codex` binary built from the source archive |
+
+## Case list format
+
+One case per line:
+
+```text
+<binary-id> | <test-name>
+```
+
+Lines starting with `#` are disabled. To enable a case, remove the leading
+`# ` and keep the `<binary-id> | <test-name>` format. The list currently
+contains the `kind = test` nextest cases for the packages that spawn the
+released binary (`codex-cli`, `codex-app-server`, `codex-tui`, `codex-exec`,
+`codex-linux-sandbox`).
+
+The cases come from:
+
+```sh
+cd codex-rs
+cargo nextest list \
+  -p codex-cli -p codex-app-server -p codex-tui \
+  -p codex-exec -p codex-linux-sandbox \
+  --message-format json
+```
+
+Only `kind = test` suites are listed.
+
+## CI usage
+
+Daily and manual runs build the nextest archive and the NixOS image, then
+run the `llm-coding-agents` suite on a self-hosted runner. `codex_full_suite`
+runs the enabled cases in `testcases/all.txt`:
+
+```sh
+test/nixos/tests/llm-coding-agents/codex/build-nextest-archive.sh
+make nixos NIXOS_TEST_SUITE=llm-coding-agents NIXOS_DISK_SIZE_IN_MB=40960 RELEASE=1
+SMP=4 MEM=16G make run_nixos NIXOS_TEST_SUITE=llm-coding-agents \
+  NIXOS_TEST_TIMEOUT=60min

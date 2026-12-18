@@ -395,6 +395,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-llm-coding-agents"
+version = "0.1.0"
+dependencies = [
+ "nixos-test-framework",
+]
+
+[[package]]
 name = "test-monitoring-and-observability"
 version = "0.1.0"
 dependencies = [
