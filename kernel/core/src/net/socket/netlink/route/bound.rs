@@ -21,7 +21,6 @@ pub(super) type BoundNetlinkRoute = BoundNetlink<RtnlMessage>;
 
 impl datagram_common::Bound for BoundNetlinkRoute {
     type Endpoint = NetlinkSocketAddr;
-    type SendOptions = NetlinkOptionSet;
 
     fn local_endpoint(&self) -> Self::Endpoint {
         self.handle.addr()
@@ -38,6 +37,14 @@ impl datagram_common::Bound for BoundNetlinkRoute {
     fn set_remote_endpoint(&mut self, endpoint: &Self::Endpoint) {
         self.remote_addr = *endpoint;
     }
+
+    fn check_io_events(&self) -> IoEvents {
+        self.check_io_events_common()
+    }
+}
+
+impl datagram_common::SendRecv for BoundNetlinkRoute {
+    type SendOptions = NetlinkOptionSet;
 
     fn try_send(
         &self,
@@ -121,9 +128,5 @@ impl datagram_common::Bound for BoundNetlinkRoute {
             let output = RecvOutput::new_for_packet(flags, copied_len, response_len);
             Ok((should_dequeue, (output, remote)))
         })
-    }
-
-    fn check_io_events(&self) -> IoEvents {
-        self.check_io_events_common()
     }
 }

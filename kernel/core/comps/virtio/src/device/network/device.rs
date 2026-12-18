@@ -186,6 +186,23 @@ impl NetworkDevice {
             .map_err(|_| NetError::NotReady)?;
         debug!("receive packet: token = {}, len = {}", token, len);
 
+        // If the receive queue is not empty,
+        // the caller will poll for new data either immediately or deferred.
+        // Therefore, there is no need for IRQ handlers to notify us of new data.
+        // This allows us to temporarily disable the receive queue interrupt.
+        //
+        // Conversely, if the receive queue is empty,
+        // the receive queue interrupt should remain enabled
+        // so that we can be notified as soon as new data arrives.
+        //
+        // To prevent races, we expect the caller to check `can_receive()` again
+        // to avoid races between a concurrent receive queue interrupt and `enable_callback()`.
+        if self.can_receive() {
+            self.recv_queue.disable_callback();
+        } else {
+            self.recv_queue.enable_callback();
+        }
+
         let rx_buffer = self.rx_buffers.remove(token as usize).unwrap();
 
         let new_rx_buffer = self.new_rx_buffer.take().unwrap();
@@ -220,16 +237,22 @@ impl NetworkDevice {
         debug_assert!(self.tx_buffers[token as usize].is_none());
         self.tx_buffers[token as usize] = Some(tx_buffer);
 
-        self.free_processed_tx_buffers();
-
-        // If the send queue is not full, we can free the send buffers during the next sending process.
-        // Therefore, there is no need to free the used buffers in the IRQ handlers.
-        // This allows us to temporarily disable the send queue interrupt.
-        // Conversely, if the send queue is full, the send queue interrupt should remain enabled
+        // If the send queue is full, the send queue interrupt should remain enabled
         // to free the send buffers as quickly as possible.
         if !self.can_send() {
             self.send_queue.enable_callback();
-        } else {
+        }
+
+        // We must do this after `enable_callback()`.
+        // Otherwise, a concurrent send queue interrupt could be missed,
+        // and we would never have the opportunity to free the send buffers.
+        self.free_processed_tx_buffers();
+
+        // If the send queue is not full,
+        // we can free the send buffers during the next sending process.
+        // Therefore, there is no need to free the used buffers in the IRQ handlers.
+        // This allows us to temporarily disable the send queue interrupt.
+        if self.can_send() {
             self.send_queue.disable_callback();
         }
 
@@ -367,4 +390,4 @@ impl Debug for NetworkDevice {
 const QUEUE_RECV: u16 = 0;
 const QUEUE_SEND: u16 = 1;
 
-const QUEUE_SIZE: u16 = 64;
+const QUEUE_SIZE: u16 = 256;
