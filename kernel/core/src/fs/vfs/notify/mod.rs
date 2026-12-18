@@ -82,7 +82,7 @@ impl FsEventPublisher {
 
         let removed = subscribers.len() != orig_len;
         if removed {
-            subscriber.deliver_event(FsEvents::IN_IGNORED, None);
+            subscriber.deliver_event(FsEvents::IN_IGNORED, None, 0);
         }
 
         removed
@@ -93,7 +93,7 @@ impl FsEventPublisher {
         let mut subscribers = self.subscribers.write();
 
         for subscriber in subscribers.iter() {
-            subscriber.deliver_event(FsEvents::IN_IGNORED, None);
+            subscriber.deliver_event(FsEvents::IN_IGNORED, None, 0);
         }
 
         let num_subscribers = subscribers.len();
@@ -117,6 +117,15 @@ impl FsEventPublisher {
 
     /// Broadcasts an event to all the subscribers of this publisher.
     pub(crate) fn publish_event(&self, events: FsEvents, name: Option<String>) {
+        self.publish_event_with_cookie(events, name, 0);
+    }
+
+    pub(crate) fn publish_event_with_cookie(
+        &self,
+        events: FsEvents,
+        name: Option<String>,
+        cookie: u32,
+    ) {
         let interesting = self.all_interesting_events.load(Ordering::Relaxed);
         if !interesting.intersects(events) {
             return;
@@ -125,7 +134,7 @@ impl FsEventPublisher {
         let subscribers = self.subscribers.read();
         let mut has_oneshot = false;
         for subscriber in subscribers.iter() {
-            has_oneshot |= subscriber.deliver_event(events, name.clone());
+            has_oneshot |= subscriber.deliver_event(events, name.clone(), cookie);
         }
         drop(subscribers);
 
@@ -203,7 +212,7 @@ pub(crate) trait FsEventSubscriber: Any + Send + Sync {
     ///
     /// Invariant: This method must not sleep or perform blocking operations. The publisher
     /// may hold a spin lock when calling this method.
-    fn deliver_event(&self, events: FsEvents, name: Option<String>) -> bool;
+    fn deliver_event(&self, events: FsEvents, name: Option<String>, cookie: u32) -> bool;
 
     /// Returns the events that this subscriber is interested in.
     fn interesting_events(&self) -> FsEvents;
@@ -411,6 +420,68 @@ fn notifiable_path(common: &FileCommon) -> Option<&Path> {
     Some(path)
 }
 
+/// Allocates the cookie shared by the `MOVED_FROM`/`MOVED_TO` pair of one
+/// rename. Zero means "no cookie", so it is skipped when the counter wraps.
+fn next_rename_cookie() -> u32 {
+    static NEXT_COOKIE: AtomicU32 = AtomicU32::new(1);
+
+    loop {
+        let cookie = NEXT_COOKIE.fetch_add(1, Ordering::Relaxed);
+        if cookie != 0 {
+            return cookie;
+        }
+    }
+}
+
+/// Notifies that `inode` was renamed from `old_name` to `new_name`, replacing
+/// `replaced_inode` at the new name if there was one.
+pub(crate) fn on_rename(
+    old_dir_inode: &Arc<dyn Inode>,
+    old_name: &str,
+    new_dir_inode: &Arc<dyn Inode>,
+    new_name: &str,
+    inode: &Arc<dyn Inode>,
+    replaced_inode: Option<&Arc<dyn Inode>>,
+) {
+    let old_fs = old_dir_inode.fs();
+    let new_fs = new_dir_inode.fs();
+    let inode_fs = inode.fs();
+    let has_subscribers = old_fs.fs_event_subscriber_stats().has_any_subscribers()
+        || new_fs.fs_event_subscriber_stats().has_any_subscribers()
+        || inode_fs.fs_event_subscriber_stats().has_any_subscribers();
+    if !has_subscribers {
+        return;
+    }
+
+    let cookie = next_rename_cookie();
+    let flags = if inode.type_() == InodeType::Dir {
+        FsEvents::ISDIR
+    } else {
+        FsEvents::empty()
+    };
+
+    if let Some(publisher) = old_dir_inode.fs_event_publisher() {
+        publisher.publish_event_with_cookie(
+            FsEvents::MOVED_FROM | flags,
+            Some(old_name.to_string()),
+            cookie,
+        );
+    }
+    if let Some(publisher) = new_dir_inode.fs_event_publisher() {
+        publisher.publish_event_with_cookie(
+            FsEvents::MOVED_TO | flags,
+            Some(new_name.to_string()),
+            cookie,
+        );
+    }
+
+    // The overwritten inode loses a link, so its watchers see an attribute change.
+    if let Some(replaced_inode) = replaced_inode {
+        notify_inode(replaced_inode, FsEvents::ATTRIB);
+    }
+    notify_inode(inode, FsEvents::MOVE_SELF);
+}
+
 /// Notifies that a file's attributes changed.
 pub(crate) fn on_attr_change(path: &Path) {
     if !path.fs().fs_event_subscriber_stats().has_any_subscribers() {
@@ -440,11 +511,6 @@ fn notify_parent(path: &Path, mut events: FsEvents) {
     notify_inode(path.inode(), events);
 }
 
-/// Sends a filesystem notification event to all subscribers of an inode.
-///
-/// This is the main entry point for FS event notification. The VFS layer calls hook-specific
-/// functions in `fs/notify/`, which then call this function to broadcast events
-/// to all registered subscribers through the inode's publisher.
 fn notify_inode(inode: &Arc<dyn Inode>, events: FsEvents) {
     if let Some(publisher) = inode.fs_event_publisher() {
         publisher.publish_event(events, None);
