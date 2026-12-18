@@ -3,7 +3,10 @@
 use device_id::{DeviceId, MajorId, MinorId};
 use ostd::sync::LocalIrqDisabled;
 
-use self::{line_discipline::LineDiscipline, termio::CFontOp};
+use self::{
+    line_discipline::LineDiscipline,
+    termio::{CFontOp, CTermio},
+};
 use crate::{
     device::{Device, DeviceType},
     dispatch_ioctl,
@@ -242,6 +245,11 @@ impl<D: TtyDriver> Tty<D> {
                 let termios = *self.ldisc.lock().termios();
 
                 cmd.write(&termios)?;
+            }
+            cmd @ GetTermio => {
+                let termios = *self.ldisc.lock().termios();
+
+                cmd.write(&CTermio::from(&*termios))?;
             }
             cmd @ SetTermios => {
                 let termios = cmd.read()?;

@@ -154,7 +154,7 @@ impl PerOpenFileOps for PtyMaster {
         use crate::{device::tty::ioctl_defs::*, util::ioctl::common_defs::GetNumBytesToRead};
 
         dispatch_ioctl!(match raw_ioctl {
-            GetTermios | GetTermios2 | SetTermios | SetTermios2 | SetTermiosWait
+            GetTermios | GetTermios2 | GetTermio | SetTermios | SetTermios2 | SetTermiosWait
             | SetTermios2Wait | SetTermiosFlush | SetTermios2Flush | GetWinSize | SetWinSize
             | GetPtyNumber => {
                 return self.slave.ioctl(raw_ioctl);
