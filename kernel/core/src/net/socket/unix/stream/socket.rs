@@ -22,8 +22,8 @@ use crate::{
         private::SocketPrivate,
         unix::{CUserCred, UnixSocketAddr, cred::SocketCred, ctrl_msg::AuxiliaryData},
         util::{
-            ControlMessage, MessageHeader, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd,
-            SocketAddr,
+            ControlMessage, MessageHeader, NoFlags, RecvFlags, RecvOutput, SendFlags,
+            SockShutdownCmd, SocketAddr,
             options::{
                 GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
             },
@@ -375,7 +375,7 @@ impl Socket for UnixStreamSocket {
     }
 
     fn accept(&self, is_nonblocking: bool) -> Result<(Arc<dyn FileLike>, SocketAddr)> {
-        self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+        self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), NoFlags, || {
             self.try_accept(is_nonblocking)
         })
     }
@@ -498,7 +498,7 @@ impl Socket for UnixStreamSocket {
         }
         let mut auxiliary_data = AuxiliaryData::from_control(control_messages)?;
 
-        self.block_on(IoEvents::OUT, self.timeouts.send_timeout(), || {
+        self.block_on(IoEvents::OUT, self.timeouts.send_timeout(), flags, || {
             self.try_send(reader, &mut auxiliary_data, flags)
         })
     }
@@ -514,7 +514,7 @@ impl Socket for UnixStreamSocket {
         }
 
         let (output, control_messages) =
-            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), flags, || {
                 self.try_recv(writer, flags)
             })?;
 

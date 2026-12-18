@@ -28,7 +28,10 @@ pub(crate) mod vsock;
 mod private {
     use core::time::Duration;
 
-    use crate::{events::IoEvents, prelude::*, process::signal::Pollable, util::ioctl::RawIoctl};
+    use crate::{
+        events::IoEvents, net::socket::util::OpFlags, prelude::*, process::signal::Pollable,
+        util::ioctl::RawIoctl,
+    };
 
     /// Common methods for sockets, but private to the network module.
     ///
@@ -40,8 +43,8 @@ mod private {
 
         /// Blocks until some events occur to complete I/O operations.
         ///
-        /// If the socket is in non-blocking mode and the I/O operations cannot be completed
-        /// immediately, this method will fail with [`EAGAIN`] instead of blocking.
+        /// If the operation cannot complete immediately and must not block (`O_NONBLOCK`
+        /// or `MSG_DONTWAIT`), it will fail with [`EAGAIN`] instead of blocking.
         ///
         /// [`EAGAIN`]: crate::error::Errno::EAGAIN
         #[track_caller]
@@ -49,13 +52,14 @@ mod private {
             &self,
             events: IoEvents,
             timeout: Option<Duration>,
+            flags: impl OpFlags,
             mut try_op: F,
         ) -> Result<R>
         where
             Self: Sized,
             F: FnMut() -> Result<R>,
         {
-            if self.is_nonblocking() {
+            if self.is_nonblocking() || flags.is_dontwait() {
                 try_op()
             } else {
                 self.wait_events(events, timeout.as_ref(), try_op)

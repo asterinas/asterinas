@@ -36,7 +36,8 @@ use crate::{
             },
             private::SocketPrivate,
             util::{
-                MessageHeader, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd, SocketAddr,
+                MessageHeader, NoFlags, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd,
+                SocketAddr,
                 options::{
                     GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
                 },
@@ -522,7 +523,7 @@ impl Socket for StreamSocket {
     }
 
     fn accept(&self, is_nonblocking: bool) -> Result<(Arc<dyn FileLike>, SocketAddr)> {
-        self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+        self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), NoFlags, || {
             self.try_accept(is_nonblocking)
         })
     }
@@ -608,7 +609,7 @@ impl Socket for StreamSocket {
             warn!("sending control message is not supported");
         }
 
-        self.block_on(IoEvents::OUT, self.timeouts.send_timeout(), || {
+        self.block_on(IoEvents::OUT, self.timeouts.send_timeout(), flags, || {
             self.try_send(reader, flags)
         })
 
@@ -626,7 +627,7 @@ impl Socket for StreamSocket {
         }
 
         let (received_bytes, _) =
-            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), flags, || {
                 self.try_recv(writer, flags)
             })?;
 
