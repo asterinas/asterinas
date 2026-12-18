@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <sched.h>
 #include <string.h>
@@ -50,5 +51,32 @@ FN_TEST(getcwd_after_detaching_parent_with_child)
 
 	TEST_SUCC(chdir("/"));
 	TEST_SUCC(rmdir(PARENT_MOUNT));
+}
+END_TEST()
+
+FN_TEST(getcwd_after_unshare_with_detached_mount)
+{
+	int fs_fd = TEST_SUCC(syscall(SYS_fsopen, "tmpfs", 0));
+	TEST_SUCC(syscall(SYS_fsconfig, fs_fd, FSCONFIG_CMD_CREATE, NULL, NULL,
+			  0));
+	int mount_fd = TEST_SUCC(syscall(SYS_fsmount, fs_fd, 0, 0));
+	TEST_SUCC(close(fs_fd));
+
+	int dir_fd = TEST_SUCC(openat(mount_fd, ".", O_RDONLY | O_DIRECTORY));
+	TEST_SUCC(fchdir(dir_fd));
+	TEST_SUCC(unshare(CLONE_NEWNS));
+
+	// The detached mount has no parent, but its root is still outside
+	// the new namespace's mount tree.
+	static const char expected[] = UNREACHABLE_PREFIX "/";
+	char cwd[sizeof(expected)];
+	memset(cwd, 0xff, sizeof(cwd));
+	TEST_RES(syscall(SYS_getcwd, cwd, sizeof(cwd)),
+		 _ret == sizeof(expected));
+	TEST_RES(memcmp(cwd, expected, sizeof(expected)), _ret == 0);
+
+	TEST_SUCC(chdir("/"));
+	TEST_SUCC(close(dir_fd));
+	TEST_SUCC(close(mount_fd));
 }
 END_TEST()
