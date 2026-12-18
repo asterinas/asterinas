@@ -243,7 +243,7 @@ pub(crate) enum MeasurementReg {
 
 /// Gets the TDX quote given the specified data in `inblob`.
 pub(crate) fn tdx_get_quote(inblob: &[u8]) -> Result<Box<[u8]>> {
-    const GET_QUOTE_IN_FLIGHT: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+    const GET_QUOTE_SUCCESS: u64 = 0;
     const GET_QUOTE_BUF_SIZE: usize = 8 * 1024;
 
     let buf = DmaCoherent::alloc(GET_QUOTE_BUF_SIZE.div_ceil(PAGE_SIZE), false)?;
@@ -265,16 +265,17 @@ pub(crate) fn tdx_get_quote(inblob: &[u8]) -> Result<Box<[u8]>> {
     let shared_mask = tdx_guest::shared_mask();
     tdvmcall::get_quote((buf.paddr() as u64) | shared_mask, buf.size() as u64)?;
 
-    // Poll for the quote to be ready.
-    let status_ptr = field_ptr!(&header_ptr, TdxQuoteHdr, status);
-    let (sleep_waiter, _) = Waiter::new_pair();
-    let sleep_duration = Duration::from_millis(100);
-    loop {
-        let status = status_ptr.read()?;
-        if status != GET_QUOTE_IN_FLIGHT {
-            break;
+    let status = match wait_for_quote_completion(&buf) {
+        Ok(status) => status,
+        Err(err) => {
+            // The VMM may still write to the buffer after we give up,
+            // so the buffer must never be reused.
+            core::mem::forget(buf);
+            return Err(err);
         }
-        let _ = sleep_waiter.wait_until_or_timeout(|| -> Option<()> { None }, &sleep_duration);
+    };
+    if status != GET_QUOTE_SUCCESS {
+        return Err(errno!(EIO, "the VMM failed to generate the quote"));
     }
 
     // Note: We cannot convert `DmaCoherent` to `USegment` here. When shared memory is converted back
@@ -285,6 +286,31 @@ pub(crate) fn tdx_get_quote(inblob: &[u8]) -> Result<Box<[u8]>> {
     let mut outblob = vec![0u8; out_len as usize].into_boxed_slice();
     payload_ptr.cast().read_slice(outblob.as_mut())?;
     Ok(outblob)
+}
+
+/// Waits until the VMM completes the quote request and returns its status.
+///
+/// Like Linux, this gives up after a timeout and can be interrupted by signals.
+fn wait_for_quote_completion(buf: &DmaCoherent) -> Result<u64> {
+    const GET_QUOTE_IN_FLIGHT: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+    const POLL_INTERVAL: Duration = Duration::from_millis(100);
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
+    let (waiter, _) = Waiter::new_pair();
+    let mut waited = Duration::ZERO;
+    loop {
+        let status: u64 = buf.read_val(offset_of!(TdxQuoteHdr, status))?;
+        if status != GET_QUOTE_IN_FLIGHT {
+            return Ok(status);
+        }
+        if waited >= TIMEOUT {
+            return Err(errno!(ETIMEDOUT, "the quote request timed out"));
+        }
+        match waiter.pause_timeout(&(&POLL_INTERVAL).into()) {
+            Err(err) if err.error() == Errno::ETIME => waited += POLL_INTERVAL,
+            res => res?,
+        }
+    }
 }
 
 /// Refreshes the global TDX report cache, issuing a `TDG.MR.REPORT` TDCALL.
