@@ -2,13 +2,15 @@
 
 //! The Linux Security Module (LSM) framework.
 //!
-//! LSM lets the kernel route security-sensitive operations through a stack of
-//! built-in policy modules. Each module can implement shared hook traits and
-//! inspect common hook contexts before allowing or rejecting an operation.
+//! LSM lets the kernel route security-sensitive operations
+//! through a stack of built-in and component-registered policy modules.
+//! Each module can implement shared hook traits
+//! and inspect common hook contexts before allowing or rejecting an operation.
 //!
-//! This module defines the common LSM traits and hook contexts shared by
-//! built-in modules such as `capability` and `yama`. Module selection follows
-//! the `lsm=` and legacy `security=` kernel command-line parameters.
+//! This module defines the common LSM traits, registration entry point, and
+//! hook contexts shared by modules such as `capability` and `yama`.
+//! Module selection follows the `lsm=` and legacy `security=` kernel
+//! command-line parameters.
 
 pub mod hooks;
 mod modules;
@@ -18,12 +20,13 @@ pub(crate) mod yama {
 }
 
 use self::hooks::{LsmAlienAccessHook, LsmCapabilityHook};
+pub use self::modules::register;
 use crate::prelude::*;
 
 bitflags! {
     /// LSM module flags.
     #[derive(Clone, Copy, Debug)]
-    pub(crate) struct LsmFlags: u32 {
+    pub struct LsmFlags: u32 {
         /// Marks a module as selectable through the legacy `security=` parameter.
         const LEGACY_MAJOR = 1 << 0;
         /// Marks a module as mutually exclusive with other exclusive modules.
@@ -31,13 +34,18 @@ bitflags! {
     }
 }
 
-/// The common interface for built-in LSM modules.
-trait LsmModule: LsmAlienAccessHook + LsmCapabilityHook + Sync {
+/// The common interface for LSM modules.
+pub trait LsmModule: LsmAlienAccessHook + LsmCapabilityHook + Sync {
     /// Returns the module name.
     fn name(&self) -> &'static str;
 
     /// Returns the module flags.
     fn flags(&self) -> LsmFlags;
+
+    /// Initializes the module after it has been selected.
+    fn init(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Returns whether the Yama LSM is enabled.
@@ -47,8 +55,11 @@ pub(crate) fn is_yama_enabled() -> bool {
         .any(|module| module.name() == "yama")
 }
 
-pub(super) fn init() {
+pub(super) fn init() -> Result<()> {
     for module in modules::active_modules() {
         info!("[kernel] LSM module enabled: {}", module.name());
+        module.init()?;
     }
+
+    Ok(())
 }
