@@ -22,9 +22,15 @@ pub(super) fn sys_readlinkat(
     usr_buf_len: usize,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    if usr_buf_len == 0 {
-        return Err(errno!(EINVAL, "the buffer length is zero"));
+    // The Linux ABI declares `bufsiz` as a signed `int`, so the raw argument is
+    // truncated to 32 bits and then interpreted as signed, matching Linux's
+    // `if (bufsiz <= 0) return -EINVAL;`. This rejects negative lengths, which
+    // reach this function as huge `usize` values.
+    let usr_buf_len = usr_buf_len as u32 as i32;
+    if usr_buf_len <= 0 {
+        return Err(errno!(EINVAL, "the buffer length is non-positive"));
     }
+    let usr_buf_len = usr_buf_len as usize;
 
     let user_space = ctx.user_space();
     let path_name = user_space.read_cstring(path_addr, MAX_FILENAME_LEN)?;
