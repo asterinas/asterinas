@@ -447,7 +447,7 @@ fpathconf01
 
 fsconfig01
 fsconfig02
-# fsconfig03
+fsconfig03
 
 fsmount01
 fsmount02
