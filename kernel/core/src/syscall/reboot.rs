@@ -23,6 +23,8 @@ enum RebootCmd {
     Restart = 0x01234567,
     Halt = 0xcdef0123,
     PowerOff = 0x4321fedc,
+    CadOn = 0x89abcdef,
+    CadOff = 0x00000000,
     // TODO: Add more reboot sub-commands.
 }
 
@@ -62,5 +64,11 @@ pub(super) fn sys_reboot(
     match cmd {
         RebootCmd::Restart => restart(ExitCode::Success),
         RebootCmd::Halt | RebootCmd::PowerOff => poweroff(ExitCode::Success),
+        RebootCmd::CadOn | RebootCmd::CadOff => {
+            // The kernel has no Ctrl-Alt-Del handler to turn on or off, so there
+            // is nothing to do beyond the capability check above.
+        }
     }
+
+    Ok(SyscallReturn::Return(0))
 }

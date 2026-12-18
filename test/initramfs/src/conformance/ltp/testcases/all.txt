@@ -1279,7 +1279,7 @@ readv01
 
 # realpath01
 
-# reboot01
+reboot01
 # reboot02
 
 # recv01
