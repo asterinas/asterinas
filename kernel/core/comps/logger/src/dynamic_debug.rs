@@ -102,8 +102,8 @@ impl Rule {
     }
 }
 
-// The directory is immutable after OSTD initialization. Index only exact keys;
-// wildcard selectors retain full-value matching and always receive a final check.
+// The directory is immutable after OSTD initialization. Wildcards match full
+// index keys, preserving the same path semantics as a descriptor scan.
 struct Directory {
     sites: Vec<&'static Descriptor>,
     files: BTreeMap<&'static str, Vec<usize>>,
@@ -164,19 +164,35 @@ impl Directory {
         if selector.line.is_some() && candidates.is_none_or(|old| lines.len() < old.len()) {
             candidates = Some(&lines);
         }
-        let all: Vec<_>;
-        let candidates = match candidates {
-            Some(candidates) => candidates,
-            None => {
-                all = (0..self.sites.len()).collect();
-                &all
-            }
-        };
-        candidates
-            .iter()
-            .copied()
-            .filter(|&index| selector.matches(self.sites[index]))
-            .collect()
+        if let Some(candidates) = candidates {
+            return candidates
+                .iter()
+                .copied()
+                .filter(|&index| selector.matches(self.sites[index]))
+                .collect();
+        }
+
+        // Without an exact or line restriction, match the least diverse index
+        // once per key. All sites in each group share that field's result.
+        let mut remaining = selector.clone();
+        let indexed = [
+            (&mut remaining.file, &self.files),
+            (&mut remaining.module, &self.modules),
+            (&mut remaining.function, &self.functions),
+        ]
+        .into_iter()
+        .filter(|(pattern, _)| pattern.is_some())
+        .min_by_key(|(_, index)| index.len());
+        if let Some((pattern, index)) = indexed {
+            let pattern = pattern.take().unwrap();
+            return index
+                .iter()
+                .filter(|(key, _)| glob(&pattern, key))
+                .flat_map(|(_, entries)| entries.iter().copied())
+                .filter(|&index| remaining.matches(self.sites[index]))
+                .collect();
+        }
+        (0..self.sites.len()).collect()
     }
 }
 
@@ -190,6 +206,8 @@ struct State {
     rules: Vec<Rule>,
     next_id: u64,
 }
+// Lock order: logger STATE -> OSTD CONTROL. Neither lock is taken by logging
+// or IRQ callbacks, so competing writers can keep IRQs enabled while spinning.
 static STATE: SpinLock<State> = SpinLock::new(State {
     rules: Vec::new(),
     next_id: 1,
@@ -301,6 +319,36 @@ pub fn control(input: &str) -> Result<(), ControlError> {
     }
     let directory = directory();
     let mut state = STATE.lock();
+    if let [Command::Add(selector, enabled, text)] = commands.as_slice() {
+        if state.rules.len() == MAX_RULES {
+            return Err(ControlError::LimitExceeded);
+        }
+        let next_id = state
+            .next_id
+            .checked_add(1)
+            .ok_or(ControlError::LimitExceeded)?;
+        let rule = Rule {
+            id: state.next_id,
+            selector: selector.clone(),
+            enabled: *enabled,
+            text: text.clone(),
+        };
+        let updates: Vec<_> = directory
+            .matching(selector)
+            .into_iter()
+            .filter_map(|index| {
+                let site = directory.sites[index];
+                (site.enabled() != *enabled).then(|| Update::new(site, *enabled))
+            })
+            .collect();
+        // Allocate before changing code. Publication below cannot allocate or
+        // fail after the backend has committed the requested effective states.
+        state.rules.reserve(1);
+        dynamic_debug::apply(&updates)?;
+        state.rules.push(rule);
+        state.next_id = next_id;
+        return Ok(());
+    }
     let mut candidate = state.rules.clone();
     let mut pending = BTreeMap::new();
     let level = ostd::log::max_level();
@@ -434,6 +482,30 @@ mod test {
         let original_level = ostd::log::max_level();
         let directory = directory();
         assert!(!directory.sites.is_empty());
+        for command in [
+            "file * +p",
+            "module * +p",
+            "func * +p",
+            "file *dynamic?debug* module *logger* func *test* +p",
+            "file *?* module *?* func *?* +p",
+            "module no_such_module* +p",
+            "func *::missing? +p",
+            "file * line 1-4294967295 +p",
+        ] {
+            let Command::Add(selector, _, _) = parse(command).unwrap() else {
+                unreachable!()
+            };
+            let mut indexed = directory.matching(&selector);
+            indexed.sort_unstable();
+            let scanned: Vec<_> = directory
+                .sites
+                .iter()
+                .enumerate()
+                .filter(|(_, site)| selector.matches(site))
+                .map(|(index, _)| index)
+                .collect();
+            assert_eq!(indexed, scanned, "{command}");
+        }
         for step in 0..128 {
             let site = directory.sites[step % directory.sites.len()];
             let command = match step % 10 {
@@ -497,6 +569,30 @@ mod test {
                 assert_eq!(indexed, scanned);
             }
         }
+        control("clear").unwrap();
+        // Exercise both append and multi-command paths at the rule limit.
+        let next_id = STATE.lock().next_id;
+        STATE.lock().next_id = u64::MAX;
+        assert_eq!(control("+p"), Err(ControlError::LimitExceeded));
+        assert_eq!(control("+p; -p"), Err(ControlError::LimitExceeded));
+        assert!(snapshot().rules.is_empty());
+        assert_eq!(STATE.lock().next_id, u64::MAX);
+        STATE.lock().next_id = next_id;
+        for _ in 0..8 {
+            control(&"line 4294967295 -p;".repeat(MAX_RULES / 8)).unwrap();
+        }
+        assert_eq!(snapshot().rules.len(), MAX_RULES);
+        let next_id = STATE.lock().next_id;
+        assert_eq!(control("+p"), Err(ControlError::LimitExceeded));
+        assert_eq!(control("+p; clear"), Err(ControlError::LimitExceeded));
+        assert_eq!(STATE.lock().next_id, next_id);
+        assert_eq!(snapshot().rules.len(), MAX_RULES);
+        control("clear; module * -p").unwrap();
+        let batch: Vec<_> = snapshot().sites.iter().map(|site| site.enabled).collect();
+        control("clear").unwrap();
+        control("module * -p").unwrap();
+        let single: Vec<_> = snapshot().sites.iter().map(|site| site.enabled).collect();
+        assert_eq!(single, batch);
         control("clear").unwrap();
         ostd::log::try_set_max_level(original_level).unwrap();
     }
