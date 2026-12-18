@@ -184,7 +184,8 @@ impl Inode {
             return Err(errno!(ENOENT, "the inode has no links"));
         }
         if old_link_count >= MAX_LINK_COUNT {
-            return Err(errno!(EOVERFLOW));
+            // Reaching the limit of links is what Linux reports as .
+            return Err(errno!(EMLINK, "the inode has too many links"));
         }
 
         let dir_inner = guards.inner_mut(self.ino());

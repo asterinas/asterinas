@@ -964,6 +964,13 @@ impl Path {
         let dir_dentry = self.dentry.as_dir_dentry_or_err()?;
         old.check_hardlink_source()?;
         self.check_dir_entry_mutation()?;
+
+        // Linux rejects hard links to directories only after the destination has
+        // passed the mount and permission checks.
+        if old.type_() == InodeType::Dir {
+            return Err(errno!(EPERM, "the link path is a directory"));
+        }
+
         dir_dentry.link(&old.dentry, name)
     }
 
