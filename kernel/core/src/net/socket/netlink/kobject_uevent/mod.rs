@@ -5,10 +5,13 @@
 pub(super) use message::UeventMessage;
 
 use crate::{
-    net::socket::netlink::{
-        GroupIdSet, NetlinkSocketAddr,
-        common::NetlinkSocket,
-        table::{NetlinkUeventProtocol, SupportedNetlinkProtocol},
+    net::socket::{
+        netlink::{
+            GroupIdSet, NetlinkSocketAddr,
+            common::NetlinkSocket,
+            table::{NetlinkUeventProtocol, SupportedNetlinkProtocol},
+        },
+        util::CUserCred,
     },
     prelude::*,
 };
@@ -24,6 +27,6 @@ pub(crate) type NetlinkUeventSocket = NetlinkSocket<NetlinkUeventProtocol>;
 pub(crate) fn broadcast_uevent(payload: Vec<u8>) {
     let groups = GroupIdSet::from_group_id(KOBJECT_UEVENT_GROUP_ID).unwrap();
     let src_addr = NetlinkSocketAddr::new(0, groups);
-    let message = UeventMessage::new(payload, src_addr);
+    let message = UeventMessage::new(payload, src_addr, CUserCred::new_kernel());
     let _ = NetlinkUeventProtocol::multicast(groups, message);
 }

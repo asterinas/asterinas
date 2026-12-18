@@ -8,8 +8,7 @@ use crate::{
     context::current_userspace,
     net::socket::{
         ip::{options::IpTtl, stream_options::CongestionControl},
-        unix::CUserCred,
-        util::{LingerOption, SocketTimeout},
+        util::{CUserCred, LingerOption, SocketTimeout},
     },
     prelude::*,
     time::timeval_t,
