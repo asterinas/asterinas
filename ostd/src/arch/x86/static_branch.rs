@@ -313,21 +313,23 @@ pub(crate) fn apply(updates: &[&Update]) -> Result<Rendezvous, UpdateError> {
         .fetch_add(1, Ordering::Relaxed)
         .checked_add(1)
         .expect("rendezvous generation exhausted");
+    // Once a remote CPU parks, it may hold a lock needed by a local IRQ
+    // callback. Mask local IRQs before sending the first stop request so the
+    // coordinator cannot enter such a callback while waiting for rendezvous.
+    let irq = crate::irq::disable_local();
     PHASE.store(COLLECT, Ordering::Release);
     for (cpu, state) in runtime.cpus.iter().enumerate() {
         if cpu == coordinator {
             continue;
         }
         state.requested.store(generation, Ordering::Release);
-        let guard = crate::irq::disable_local();
-        crate::smp::send_debug_ipi(cpu, runtime.irq.num(), &guard);
+        crate::smp::send_debug_ipi(cpu, runtime.irq.num(), &irq);
     }
     wait_for(|| {
         runtime.cpus.iter().enumerate().all(|(cpu, state)| {
             cpu == coordinator || state.arrived.load(Ordering::Acquire) == generation
         })
     });
-    let irq = crate::irq::disable_local();
     let mut restored = false;
     {
         let _write_protect = WriteProtectGuard::new(&irq);
