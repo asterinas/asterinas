@@ -8,20 +8,26 @@
 //!
 //! Individual planes, CRTCs, encoders, connectors, and properties are defined in the [`objects`] module.
 
+use alloc::sync::Arc;
+
 use aster_core::prelude::*;
 use ostd::sync::Mutex;
 
 use crate::{
     device::DrmDevice,
     kms::{
-        modeset::KmsModesetState,
+        modeset::{
+            KmsModesetState,
+            atomic::{DrmAtomicOps, set_crtc::KmsSetCrtcConfig},
+        },
         objects::{
-            KmsObjectIndex, KmsObjectStore,
+            KmsObjectStore,
             connector::{DrmConnector, DrmConnectorProbeState},
+            crtc::DrmCrtc,
             framebuffer::DrmFramebuffer,
         },
     },
-    utils::{DrmRect, DrmSize},
+    utils::DrmSize,
 };
 
 pub mod display_info;
@@ -39,6 +45,9 @@ pub mod pixel_format;
 pub trait DrmKmsOps: DrmDevice {
     fn kms(&self) -> &DrmKms;
 
+    /// Returns the Atomic operations implemented by this device, if any.
+    fn as_atomic_ops(&self) -> Option<&dyn DrmAtomicOps>;
+
     /// Probes a connector and returns its refreshed probe-derived state.
     ///
     /// The DRM core resolves the connector and commits the returned state.
@@ -46,27 +55,27 @@ pub trait DrmKmsOps: DrmDevice {
 
     /// Configures scanout for a CRTC through the legacy modesetting path.
     ///
-    /// `crtc_index` identifies the CRTC. Passing `Some(framebuffer)` enables scanout from
-    /// `source_rect`; passing `None` disables scanout.
+    /// Passing `Some(set_crtc_config)` configures scanout and connector routing.
+    /// Passing `None` disables the CRTC.
     ///
-    /// The DRM core validates the mode and connector-encoder assignments before calling this
-    /// method. It updates the corresponding core state only if this method returns successfully.
-    // TODO: Replaces this legacy callback with atomic check and commit callbacks,
-    // and translates SETCRTC requests into atomic updates through a shared helper.
+    /// The caller holds the modeset lock while the driver validates the request,
+    /// updates `modeset_state`, and applies the new configuration.
     fn set_crtc(
         &self,
-        crtc_index: KmsObjectIndex,
-        framebuffer: Option<&DrmFramebuffer>,
-        source_rect: DrmRect,
+        modeset_state: &mut KmsModesetState,
+        object_store: &KmsObjectStore,
+        crtc: &Arc<DrmCrtc>,
+        set_crtc_config: Option<KmsSetCrtcConfig>,
     ) -> Result<()>;
 
-    /// Refreshes the regions of a framebuffer currently scanned out by planes.
-    // TODO: Replaces this legacy callback with atomic damage updates
-    // and reuses the driver's atomic commit path for framebuffer refreshes.
+    /// Refreshes the planes currently using the framebuffer.
+    ///
+    /// The caller holds the modeset lock for the duration of the refresh.
     fn refresh_dirty_fb(
         &self,
-        framebuffer: &DrmFramebuffer,
-        source_rects: &[DrmRect],
+        modeset_state: &mut KmsModesetState,
+        object_store: &KmsObjectStore,
+        framebuffer: &Arc<DrmFramebuffer>,
     ) -> Result<()>;
 }
 

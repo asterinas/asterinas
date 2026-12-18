@@ -7,6 +7,7 @@ use aster_util::fixed_str::FixedCStr;
 use int_to_c_enum::TryFromInt;
 use ostd::mm::VmIo;
 use ostd_pod::Pod;
+use zerocopy::IntoBytes;
 
 use crate::{
     device::DrmFeatures,
@@ -14,11 +15,10 @@ use crate::{
     ioctl::ioctl_defs,
     kms::{
         display_mode::{DrmDisplayMode, DrmModeInfo},
-        modeset::{connector::DrmConnectorState, crtc::DrmCrtcState, plane::DrmPlaneState},
+        modeset::atomic::{DrmAtomicRequest, DrmAtomicState, set_crtc::KmsSetCrtcConfig},
         objects::{
             DrmKmsObjectType, KmsObjectId, KmsObjectIndex,
-            connector::DrmConnector,
-            encoder::DrmEncoder,
+            crtc::vblank::{DrmVblankRequest, DrmVblankResponse, MAX_PASSED_DISTANCE},
             framebuffer::{DrmFramebuffer, DrmFramebufferFlags},
             plane::DrmPlaneType,
             property::{
@@ -28,7 +28,7 @@ use crate::{
         },
         pixel_format::DrmPixelFormat,
     },
-    utils::{DrmRect, DrmSize},
+    utils::DrmSize,
 };
 
 impl DrmFile {
@@ -62,13 +62,10 @@ impl DrmFile {
                 DrmClientCaps::UNIVERSAL_PLANES,
                 parse_boolean_capability(args.value)?,
             ),
-            DrmSetCapability::Atomic => {
-                // TODO: Support atomic modesetting.
-                return Err(errno!(
-                    EOPNOTSUPP,
-                    "the DRM device lacks atomic modesetting"
-                ));
-            }
+            DrmSetCapability::Atomic => self.set_client_caps(
+                DrmClientCaps::ATOMIC | DrmClientCaps::UNIVERSAL_PLANES,
+                parse_boolean_capability(args.value)?,
+            ),
             DrmSetCapability::AspectRatio => self.set_client_caps(
                 DrmClientCaps::ASPECT_RATIO,
                 parse_boolean_capability(args.value)?,
@@ -107,6 +104,133 @@ impl DrmFile {
                 );
             }
         }
+        Ok(0)
+    }
+
+    pub(super) fn drm_wait_vblank(&self, cmd: ioctl_defs::WaitVblank) -> Result<i32> {
+        let mut args: DrmWaitVblank = cmd.read()?;
+        let request = args.request();
+
+        let kms_ops = self.device().as_kms_ops().unwrap();
+        let static_objects = kms_ops.kms().object_store().static_objects();
+
+        bitflags::bitflags! {
+            /// `enum drm_vblank_seq_type` in Linux.
+            ///
+            /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm.h#L477-L487>.
+            #[derive(Clone, Copy, Debug)]
+            struct DrmWaitVblankFlags: u32 {
+                // ABSOLUTE is encoded as zero. If RELATIVE is absent, the request is absolute.
+                const RELATIVE       = 0x0000_0001;
+                const EVENT          = 0x0400_0000;
+                const FLIP           = 0x0800_0000;
+                const NEXT_ON_MISS   = 0x1000_0000;
+                const SECONDARY      = 0x2000_0000;
+                const SIGNAL         = 0x4000_0000;
+
+                const SUPPORTED = Self::RELATIVE.bits()
+                    | Self::EVENT.bits()
+                    | Self::NEXT_ON_MISS.bits()
+                    | Self::SECONDARY.bits();
+            }
+        }
+
+        const HIGH_CRTC_MASK: u32 = 0x0000_003e;
+        const HIGH_CRTC_SHIFT: u32 = 1;
+        let high_crtc_bits = request.type_ & HIGH_CRTC_MASK;
+        let Some(mut flags) = DrmWaitVblankFlags::from_bits(request.type_ & !HIGH_CRTC_MASK) else {
+            return Err(errno!(
+                EINVAL,
+                "the DRM vblank request contains invalid flags"
+            ));
+        };
+
+        if !DrmWaitVblankFlags::SUPPORTED.contains(flags) {
+            return Err(errno!(
+                EINVAL,
+                "the DRM vblank request contains unsupported flags"
+            ));
+        };
+
+        // A nonzero high CRTC index takes precedence over the legacy SECONDARY flag.
+        let high_crtc_index = high_crtc_bits >> HIGH_CRTC_SHIFT;
+        let crtc_index = if high_crtc_index != 0 {
+            KmsObjectIndex::new(high_crtc_index as usize)
+        } else {
+            KmsObjectIndex::new(flags.contains(DrmWaitVblankFlags::SECONDARY) as usize)
+        };
+
+        let crtc = static_objects
+            .lookup_crtc_by_index(crtc_index)
+            .cloned()
+            .ok_or(Errno::EINVAL)?;
+        let vblank = crtc.vblank();
+
+        let current_sequence = vblank.sequence();
+        let mut target_sequence = if flags.contains(DrmWaitVblankFlags::RELATIVE) {
+            // Clears RELATIVE because the reply sequence is absolute, not a relative offset.
+            flags.remove(DrmWaitVblankFlags::RELATIVE);
+            current_sequence.wrapping_add(request.sequence as u64)
+        } else {
+            // The legacy UAPI supplies only the low 32 bits of an absolute sequence.
+            // Reconstruct the nearest 64-bit target using a signed modular offset.
+            let offset = request.sequence.wrapping_sub(current_sequence as u32) as i32;
+            current_sequence.wrapping_add_signed(offset as i64)
+        };
+
+        // Honors NEXT_ON_MISS by moving an already reached target to the next vblank.
+        if flags.contains(DrmWaitVblankFlags::NEXT_ON_MISS)
+            && current_sequence.wrapping_sub(target_sequence) <= MAX_PASSED_DISTANCE
+        {
+            // Vblank sequences are modular counters; advancing past u64::MAX wraps to zero.
+            target_sequence = current_sequence.wrapping_add(1);
+            flags.remove(DrmWaitVblankFlags::NEXT_ON_MISS);
+        }
+
+        // Registers an asynchronous notification instead of blocking the ioctl caller.
+        if flags.contains(DrmWaitVblankFlags::EVENT) {
+            let vblank_event_len = size_of::<DrmVblankResponse>();
+            // Reserves capacity before submission, which may complete the event immediately.
+            let reservation = self
+                .event_receiver()
+                .reserve_event_space(vblank_event_len)?;
+
+            let vblank_event = DrmVblankRequest::new(
+                target_sequence,
+                request.signal as u64,
+                crtc.id(),
+                reservation,
+            );
+
+            let reply_sequence = vblank.submit_request(vblank_event)?;
+            *args.reply_mut() = DrmWaitVblankReply {
+                type_: flags.bits() | high_crtc_bits,
+                sequence: reply_sequence as u32,
+                tval_sec: 0,
+                tval_usec: 0,
+            };
+            cmd.write(&args)?;
+
+            return Ok(0);
+        }
+
+        // Blocks until the target vblank sequence is reached, the CRTC is disabled,
+        // a signal interrupts, or the wait times out.
+        let wait_result = vblank.wait_target_sequence(target_sequence)?;
+
+        *args.reply_mut() = DrmWaitVblankReply {
+            type_: flags.bits() | high_crtc_bits,
+            sequence: wait_result.sequence as u32,
+            tval_sec: wait_result.timestamp.as_secs() as isize,
+            tval_usec: wait_result.timestamp.subsec_micros() as isize,
+        };
+        cmd.write(&args)?;
+
+        // Reports a timeout only after writing back the latest sequence and timestamp.
+        if wait_result.has_timed_out {
+            return Err(errno!(EBUSY, "the DRM vblank wait timed out"));
+        }
+
         Ok(0)
     }
 
@@ -190,9 +314,9 @@ impl DrmFile {
         };
 
         let plane_state = modeset_state.plane_state(primary_plane.index());
-        // TODO: Convert source coordinates from 16.16 fixed-point once supported.
-        args.x = plane_state.source_rect().x();
-        args.y = plane_state.source_rect().y();
+        let source_rect = plane_state.source_rect();
+        args.x = source_rect.x().integer_part();
+        args.y = source_rect.y().integer_part();
 
         let fb_id = plane_state
             .framebuffer()
@@ -239,159 +363,66 @@ impl DrmFile {
         let connector_ids = cmd.with_data_ptr(|args_ptr| {
             copy_array_from_user(
                 args_ptr.vm(),
-                args.set_connectors_ptr,
-                args.count_connectors,
+                args.set_connectors_ptr as usize,
+                args.count_connectors as usize,
             )
         })?;
 
         let crtc = static_objects
             .lookup_crtc_by_id(args.crtc_id)
             .ok_or(Errno::ENOENT)?;
-        let primary_plane = crtc.primary_plane().upgrade().ok_or(Errno::ENOENT)?;
 
-        // Hold this lock for the rest of the ioctl to serialize state-dependent
-        // validation, driver configuration, and state updates with other modesets.
+        // Hold the modeset lock through `kms_ops.set_crtc()`.
         let mut modeset_state = kms.modeset_state().lock();
-        let framebuffer = if display_mode.is_none() {
-            None
-        } else if args.fb_id == u32::MAX {
-            // SETCRTC uses -1 to request the primary plane's currently bound framebuffer.
-            let Some(framebuffer) = modeset_state
-                .plane_state(primary_plane.index())
-                .framebuffer()
-                .cloned()
-            else {
-                return Err(errno!(
-                    EINVAL,
-                    "the CRTC has no current framebuffer to reuse"
-                ));
-            };
-            Some(framebuffer)
-        } else {
-            Some(
+        let set_crtc_config = if display_mode.is_some() {
+            let framebuffer = if args.fb_id == u32::MAX {
+                // SETCRTC uses -1 to request the primary plane's currently bound framebuffer.
+                let primary_plane = crtc.primary_plane().upgrade().ok_or(Errno::ENOENT)?;
+                modeset_state
+                    .plane_state(primary_plane.index())
+                    .framebuffer()
+                    .cloned()
+                    .ok_or_else(|| errno!(EINVAL, "the CRTC has no current framebuffer to reuse"))?
+            } else {
                 dynamic_objects
                     .lock()
                     .lookup_framebuffer(args.fb_id)
-                    .ok_or(Errno::ENOENT)?,
-            )
-        };
-        let source_rect = display_mode.map_or_else(DrmRect::default, |mode| {
-            DrmRect::new(args.x, args.y, mode.hdisplay(), mode.vdisplay())
-        });
-        let mut matched_connector_encoders: Vec<(&Arc<DrmConnector>, &Arc<DrmEncoder>)> =
-            Vec::with_capacity(connector_ids.len());
+                    .ok_or(Errno::ENOENT)?
+            };
 
-        if display_mode.is_some() {
-            // Validate the scanout format and bounds before changing the driver configuration.
-            let framebuffer = framebuffer
-                .as_ref()
-                .expect("an enabled CRTC has a framebuffer");
-            if !primary_plane
-                .pixel_formats()
-                .contains(&framebuffer.pixel_format())
-            {
-                return Err(errno!(
-                    EINVAL,
-                    "the DRM framebuffer format is unsupported by the primary plane"
-                ));
-            }
-
-            let framebuffer_size = framebuffer.size();
-            if !DrmRect::new(0, 0, framebuffer_size.width(), framebuffer_size.height())
-                .contains_rect(&source_rect)
-            {
-                return Err(errno!(
-                    EINVAL,
-                    "the CRTC scanout rectangle exceeds the DRM framebuffer"
-                ));
-            }
-
-            // Build the replacement routing without changing the current associations.
-            let crtc_index = crtc.index().get();
-            for connector_id in &connector_ids {
+            let mut connectors = Vec::with_capacity(connector_ids.len());
+            for connector_id in connector_ids {
                 let connector = static_objects
-                    .lookup_connector_by_id(*connector_id)
+                    .lookup_connector_by_id(connector_id)
                     .ok_or(Errno::ENOENT)?;
-
-                if matched_connector_encoders
+                if connectors
                     .iter()
-                    .any(|(previously_matched_connector, _)| {
-                        Arc::ptr_eq(previously_matched_connector, connector)
-                    })
+                    .any(|listed| Arc::ptr_eq(listed, connector))
                 {
                     return Err(errno!(EINVAL, "a DRM connector is specified twice"));
                 }
-
-                // Encoders may move from another CRTC, but each must be unique and
-                // support cloning with every other encoder selected for this request.
-                let Some(matched_encoder) =
-                    connector
-                        .possible_encoders()
-                        .iter_ones()
-                        .find_map(|encoder_index| {
-                            let candidate_encoder = static_objects
-                                .lookup_encoder_by_index(KmsObjectIndex::new(encoder_index))?;
-                            if !candidate_encoder.possible_crtcs()[crtc_index] {
-                                return None;
-                            }
-                            let compatible = matched_connector_encoders.iter().all(
-                                |(_, previously_matched_encoder)| {
-                                    !Arc::ptr_eq(candidate_encoder, previously_matched_encoder)
-                                        && candidate_encoder.possible_clones()
-                                            [previously_matched_encoder.index().get()]
-                                        && previously_matched_encoder.possible_clones()
-                                            [candidate_encoder.index().get()]
-                                },
-                            );
-                            compatible.then_some(candidate_encoder)
-                        })
-                else {
-                    return Err(errno!(
-                        EINVAL,
-                        "the connector has no encoder compatible with the requested routing"
-                    ));
-                };
-
-                matched_connector_encoders.push((connector, matched_encoder));
+                connectors.push(connector.clone());
             }
-        }
 
-        // Apply the driver configuration before publishing the matching core state.
-        kms_ops.set_crtc(crtc.index(), framebuffer.as_deref(), source_rect)?;
+            let mode_blob = Arc::new(DrmPropertyBlob::new_dynamic(
+                object_store.alloc_object_id()?,
+                args.mode.as_bytes().into(),
+                dynamic_objects,
+            ));
+            dynamic_objects.lock().add_property_blob(&mode_blob);
 
-        // Remove the previous routing before attaching the replacement connectors.
-        let crtc_ref = Arc::downgrade(crtc);
-        for connector in static_objects.connectors() {
-            if modeset_state
-                .connector_state(connector.index())
-                .crtc()
-                .ptr_eq(&crtc_ref)
-            {
-                modeset_state.set_connector_state(connector.index(), DrmConnectorState::default());
-            }
-        }
-
-        if let Some(display_mode) = display_mode {
-            modeset_state.set_crtc_state(crtc.index(), DrmCrtcState::new(display_mode));
-            modeset_state.set_plane_state(
-                primary_plane.index(),
-                DrmPlaneState::new(
-                    source_rect,
-                    DrmRect::new(0, 0, display_mode.hdisplay(), display_mode.vdisplay()),
-                    framebuffer,
-                    crtc_ref,
-                ),
-            );
-            for (connector, encoder) in matched_connector_encoders {
-                modeset_state.set_connector_state(
-                    connector.index(),
-                    DrmConnectorState::new(Arc::downgrade(crtc), Arc::downgrade(encoder)),
-                );
-            }
+            Some(KmsSetCrtcConfig::new(
+                mode_blob,
+                framebuffer,
+                args.x,
+                args.y,
+                connectors,
+            ))
         } else {
-            modeset_state.set_crtc_state(crtc.index(), DrmCrtcState::default());
-            modeset_state.set_plane_state(primary_plane.index(), DrmPlaneState::default());
-        }
+            None
+        };
+
+        kms_ops.set_crtc(&mut modeset_state, object_store, crtc, set_crtc_config)?;
 
         Ok(0)
     }
@@ -680,7 +711,6 @@ impl DrmFile {
         let kms_ops = self.device().as_kms_ops().unwrap();
         let kms = kms_ops.kms();
         let object_store = kms.object_store();
-        let static_objects = object_store.static_objects();
         let dynamic_objects = object_store.dynamic_objects();
 
         if (args.num_clips == 0) != (args.clips_ptr == 0) {
@@ -704,8 +734,12 @@ impl DrmFile {
 
         // Validate userspace access even though the refresh covers the whole framebuffer.
         cmd.with_data_ptr(|args_ptr| {
-            copy_array_from_user::<DrmClipRect>(args_ptr.vm(), args.clips_ptr, args.num_clips)
-                .map(drop)
+            copy_array_from_user::<DrmClipRect>(
+                args_ptr.vm(),
+                args.clips_ptr as usize,
+                args.num_clips as usize,
+            )
+            .map(drop)
         })?;
 
         let framebuffer = dynamic_objects
@@ -713,19 +747,8 @@ impl DrmFile {
             .lookup_framebuffer(args.fb_id)
             .ok_or(Errno::ENOENT)?;
 
-        let modeset_state = kms.modeset_state().lock();
-        let source_rects = static_objects
-            .planes()
-            .filter_map(|plane| {
-                let plane_state = modeset_state.plane_state(plane.index());
-                plane_state
-                    .framebuffer()
-                    .is_some_and(|current| Arc::ptr_eq(current, &framebuffer))
-                    .then_some(plane_state.source_rect())
-            })
-            .collect::<Vec<_>>();
-
-        kms_ops.refresh_dirty_fb(&framebuffer, &source_rects)?;
+        let mut modeset_state = kms.modeset_state().lock();
+        kms_ops.refresh_dirty_fb(&mut modeset_state, object_store, &framebuffer)?;
 
         Ok(0)
     }
@@ -872,6 +895,126 @@ impl DrmFile {
         Ok(0)
     }
 
+    pub(super) fn drm_mode_atomic(&self, cmd: ioctl_defs::ModeAtomic) -> Result<i32> {
+        if !self.has_client_caps(DrmClientCaps::ATOMIC) {
+            return Err(errno!(
+                EINVAL,
+                "the atomic DRM client capability is not enabled"
+            ));
+        }
+
+        bitflags::bitflags! {
+            /// Flags accepted by `DRM_IOCTL_MODE_ATOMIC`.
+            ///
+            /// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm_mode.h#L1098-L1150>.
+            #[derive(Clone, Copy, Debug)]
+            pub(crate) struct DrmModeAtomicFlags: u32 {
+                const PAGE_FLIP_EVENT = 0x0001;
+                const PAGE_FLIP_ASYNC = 0x0002;
+                const TEST_ONLY      = 0x0100;
+                const NONBLOCK       = 0x0200;
+                const ALLOW_MODESET  = 0x0400;
+            }
+        }
+
+        let args: DrmModeAtomic = cmd.read()?;
+
+        let kms_ops = self.device().as_kms_ops().unwrap();
+        let atomic_ops = kms_ops.as_atomic_ops().unwrap();
+        let kms = kms_ops.kms();
+
+        let flags = DrmModeAtomicFlags::from_bits(args.flags)
+            .ok_or_else(|| errno!(EINVAL, "the atomic request has unknown flags"))?;
+
+        if flags.contains(DrmModeAtomicFlags::TEST_ONLY | DrmModeAtomicFlags::PAGE_FLIP_EVENT) {
+            return Err(errno!(
+                EINVAL,
+                "a test-only atomic commit cannot request a page flip event"
+            ));
+        }
+        if args.reserved != 0 {
+            return Err(errno!(EINVAL, "the atomic reserved field must be zero"));
+        }
+        if flags.contains(DrmModeAtomicFlags::NONBLOCK) {
+            // TODO: Run the commit tail asynchronously for nonblocking commits.
+            return Err(errno!(
+                EOPNOTSUPP,
+                "nonblocking atomic commits are not supported"
+            ));
+        }
+        if flags
+            .intersects(DrmModeAtomicFlags::PAGE_FLIP_EVENT | DrmModeAtomicFlags::PAGE_FLIP_ASYNC)
+        {
+            // TODO: Reserve page flip events before committing
+            // and deliver them when the flip completes.
+            return Err(errno!(
+                EOPNOTSUPP,
+                "atomic page flip events are not supported"
+            ));
+        }
+
+        let mut atomic_requests = Vec::new();
+        cmd.with_data_ptr(|args_ptr| {
+            let object_ids = copy_array_from_user::<u32>(
+                args_ptr.vm(),
+                args.objs_ptr as usize,
+                args.count_objs as usize,
+            )?;
+            let object_prop_counts = copy_array_from_user::<u32>(
+                args_ptr.vm(),
+                args.count_props_ptr as usize,
+                args.count_objs as usize,
+            )?;
+
+            let mut prop_index = 0u32;
+            for (object_id, prop_count) in object_ids.iter().zip(object_prop_counts) {
+                let prop_id_ptr = (args.props_ptr as usize)
+                    .checked_add((prop_index as usize) * size_of::<u32>())
+                    .ok_or(Errno::EOVERFLOW)?;
+                let prop_ids =
+                    copy_array_from_user::<u32>(args_ptr.vm(), prop_id_ptr, prop_count as usize)?;
+
+                let prop_value_ptr = (args.prop_values_ptr as usize)
+                    .checked_add((prop_index as usize) * size_of::<u64>())
+                    .ok_or(Errno::EOVERFLOW)?;
+                let prop_values = copy_array_from_user::<u64>(
+                    args_ptr.vm(),
+                    prop_value_ptr,
+                    prop_count as usize,
+                )?;
+
+                let object_props = prop_ids.into_iter().zip(prop_values).collect::<Vec<_>>();
+                atomic_requests.push(DrmAtomicRequest::new(*object_id, object_props));
+
+                prop_index = prop_index.checked_add(prop_count).ok_or(Errno::EOVERFLOW)?;
+            }
+
+            Ok(())
+        })?;
+
+        // Holds the modeset lock from state construction through the commit tail
+        // so concurrent updates cannot change the state being validated or applied.
+        let mut modeset_state = kms.modeset_state().lock();
+        let object_store = kms.object_store();
+        let mut atomic_state =
+            DrmAtomicState::build_from_requests(&modeset_state, object_store, &atomic_requests)?;
+
+        atomic_ops.atomic_check(&modeset_state, object_store, &mut atomic_state)?;
+
+        if atomic_state.needs_modeset() && !flags.contains(DrmModeAtomicFlags::ALLOW_MODESET) {
+            return Err(errno!(EINVAL, "the update requires ALLOW_MODESET"));
+        }
+
+        if flags.contains(DrmModeAtomicFlags::TEST_ONLY) {
+            return Ok(0);
+        }
+
+        atomic_ops.atomic_commit(&mut modeset_state, object_store, &atomic_state)?;
+        atomic_ops.atomic_commit_tail(&modeset_state, object_store);
+
+        Ok(0)
+    }
+
     pub(super) fn drm_mode_create_prop_blob(
         &self,
         cmd: ioctl_defs::ModeCreatePropBlob,
@@ -979,10 +1122,9 @@ fn copy_array_to_user<T: Pod>(
 
 fn copy_array_from_user<T: Pod>(
     userspace: &impl VmIo,
-    user_ptr: u64,
-    count: u32,
+    user_ptr: usize,
+    count: usize,
 ) -> Result<Vec<T>> {
-    let count = count as usize;
     if count == 0 {
         return Ok(Vec::new());
     }
@@ -991,7 +1133,7 @@ fn copy_array_from_user<T: Pod>(
     }
 
     let mut values = vec![T::new_zeroed(); count];
-    userspace.read_slice(user_ptr as usize, values.as_mut_slice())?;
+    userspace.read_slice(user_ptr, values.as_mut_slice())?;
 
     Ok(values)
 }
@@ -1004,6 +1146,42 @@ fn copy_array_from_user<T: Pod>(
 pub(super) struct DrmSetClientCap {
     capability: u64,
     value: u64,
+}
+
+/// `union drm_wait_vblank` in Linux.
+///
+/// The ioctl reads its input through `request` and writes its result through `reply`.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm.h#L507-L515>.
+#[pod_union]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) union DrmWaitVblank {
+    request: DrmWaitVblankRequest,
+    reply: DrmWaitVblankReply,
+}
+
+/// `struct drm_wait_vblank_request` in Linux.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm.h#L494-L498>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct DrmWaitVblankRequest {
+    type_: u32,
+    sequence: u32,
+    signal: usize,
+}
+
+/// `struct drm_wait_vblank_reply` in Linux.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm.h#L500-L505>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct DrmWaitVblankReply {
+    type_: u32,
+    sequence: u32,
+    tval_sec: isize,
+    tval_usec: isize,
 }
 
 /// `struct drm_mode_card_res` in Linux.
@@ -1207,6 +1385,22 @@ pub(super) struct DrmModeObjectGetProps {
     count_props: u32,
     obj_id: KmsObjectId,
     obj_type: u32,
+}
+
+/// `struct drm_mode_atomic` in Linux.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/drm/drm_mode.h#L1152-L1161>.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(super) struct DrmModeAtomic {
+    flags: u32,
+    count_objs: u32,
+    objs_ptr: u64,
+    count_props_ptr: u64,
+    props_ptr: u64,
+    prop_values_ptr: u64,
+    reserved: u64,
+    user_data: u64,
 }
 
 /// `struct drm_mode_create_blob` in Linux.

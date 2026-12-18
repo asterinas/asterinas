@@ -13,7 +13,7 @@ use super::Clock;
 
 /// A timeout, represented in one of the two ways.
 #[derive(Clone, Debug)]
-pub(crate) enum Timeout {
+pub enum Timeout {
     /// The timeout is reached _after_ the `Duration` time is elapsed.
     After(Duration),
     /// The timeout is reached _when_ the clock's time is equal to `Duration`.
@@ -26,7 +26,7 @@ pub(crate) enum Timeout {
 /// the set time. To enable its periodic functionality, users should set
 /// its `interval` field with [`TimerGuard::set_interval`]. By doing this,
 /// the timer will use the interval time to configure a new timing after expiration.
-pub(crate) struct Timer<F: ?Sized = dyn TimerFn> {
+pub struct Timer<F: ?Sized = dyn TimerFn> {
     inner: SpinLock<TimerInner>,
     timer_manager: Arc<TimerManager>,
     registered_callback: F,
@@ -65,7 +65,7 @@ impl<F: TimerFn> Timer<F> {
 
 impl<F: ?Sized + TimerFn> Timer<F> {
     /// Locks the timer and returns a [`TimerGuard`] for exclusive access.
-    pub(crate) fn lock(self: &Arc<Self>) -> TimerGuard<'_, F> {
+    pub fn lock(self: &Arc<Self>) -> TimerGuard<'_, F> {
         TimerGuard {
             inner: self.inner.disable_irq().lock(),
             timer: self,
@@ -80,7 +80,7 @@ impl<F: ?Sized + TimerFn> Timer<F> {
 }
 
 /// A guard that provides exclusive access to a `Timer`.
-pub(crate) struct TimerGuard<'a, F: ?Sized = dyn TimerFn> {
+pub struct TimerGuard<'a, F: ?Sized = dyn TimerFn> {
     inner: SpinLockGuard<'a, TimerInner, LocalIrqDisabled>,
     timer: &'a Arc<Timer<F>>,
 }
@@ -102,7 +102,7 @@ impl TimerGuard<'_> {
     /// The registered callback function of this timer will be invoked
     /// when reaching timeout. If the timer has a valid interval, this timer
     /// will be set again with the interval when reaching timeout.
-    pub(crate) fn set_timeout(&mut self, timeout: Timeout) {
+    pub fn set_timeout(&mut self, timeout: Timeout) {
         self.set_timeout_impl(timeout, Arc::downgrade(self.timer));
     }
 }
@@ -138,7 +138,7 @@ impl<F: ?Sized + TimerFn> TimerGuard<'_, F> {
     /// Cancels the timer.
     ///
     /// Once cancelled, the timer will not be triggered again.
-    pub(crate) fn cancel(&mut self) {
+    pub fn cancel(&mut self) {
         self.inner.expired_time = None;
     }
 
@@ -167,7 +167,7 @@ impl<F: ?Sized + TimerFn> TimerGuard<'_, F> {
 }
 
 /// A function that will be called when a timer expires.
-pub(crate) trait TimerFn: Send + Sync + Any {
+pub trait TimerFn: Send + Sync + Any {
     /// Calls the function.
     fn call(&self, guard: TimerGuard);
 }
@@ -187,7 +187,7 @@ where
 ///
 /// These created [`Timer`]s will hold an [`Arc`] pointer to this manager, hence this
 /// manager will be actually dropped after all the created timers have been dropped.
-pub(crate) struct TimerManager {
+pub struct TimerManager {
     clock: Arc<dyn Clock>,
     timer_callbacks: SpinLock<BinaryHeap<TimerCallback>>,
 }
@@ -252,7 +252,7 @@ impl TimerManager {
     }
 
     /// Creates an [`Timer`], which will be managed by this `TimerManager`.
-    pub(crate) fn create_timer<F: TimerFn>(self: &Arc<Self>, function: F) -> Arc<Timer<F>> {
+    pub fn create_timer<F: TimerFn>(self: &Arc<Self>, function: F) -> Arc<Timer<F>> {
         Timer::new(function, self.clone())
     }
 }

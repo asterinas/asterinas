@@ -18,7 +18,7 @@ macro_rules! __log_prefix {
 }
 
 use alloc::{sync::Arc, vec};
-use core::fmt::Debug;
+use core::{fmt::Debug, num::NonZeroU32};
 
 use aster_core::prelude::*;
 use aster_drm::{
@@ -28,19 +28,26 @@ use aster_drm::{
         DrmKms, DrmKmsOps, KmsModeConfig,
         display_info::{DrmDisplayInfo, SubpixelOrder},
         display_mode::DrmDisplayMode,
+        modeset::{
+            KmsModesetState,
+            atomic::{
+                DrmAtomicOps, DrmAtomicState, DrmPlaneCheckLimits, set_crtc::KmsSetCrtcConfig,
+            },
+        },
         objects::{
-            KmsObjectIndex,
+            KmsObjectStore,
             builder::KmsObjectStoreBuilder,
             connector::{
                 DrmConnector, DrmConnectorProbeState, DrmConnectorStatus, DrmConnectorType,
             },
+            crtc::DrmCrtc,
             encoder::DrmEncoderType,
             framebuffer::DrmFramebuffer,
             plane::DrmPlaneType,
         },
         pixel_format::DrmPixelFormat,
     },
-    utils::{DrmRect, DrmSize},
+    utils::{DrmSize, DrmSourceRect},
 };
 use aster_framebuffer::{
     framebuffer::{self, FrameBuffer},
@@ -50,6 +57,7 @@ use component::{ComponentInitError, init_component};
 
 const SIMPLEDRM_NAME: &str = "simpledrm";
 const SIMPLEDRM_DESC: &str = "DRM driver for simple-framebuffer platform devices";
+const SIMPLEDRM_VREFRESH_HZ: u32 = 60;
 
 #[init_component(process)]
 fn init() -> Result<(), ComponentInitError> {
@@ -77,7 +85,6 @@ fn init() -> Result<(), ComponentInitError> {
 struct SimpleDrmDevice {
     boot_framebuffer: Arc<FrameBuffer>,
     features: DrmFeatures,
-    pixel_format: DrmPixelFormat,
     kms: DrmKms,
 }
 
@@ -109,6 +116,8 @@ impl SimpleDrmDevice {
         builder.attach_encoder_to_crtc(encoder, crtc)?;
         builder.attach_connector_to_encoder(connector, encoder)?;
 
+        builder.set_crtc_vblank_timer(crtc, NonZeroU32::new(SIMPLEDRM_VREFRESH_HZ).unwrap())?;
+
         let width = u32::try_from(boot_framebuffer.width())?;
         let height = u32::try_from(boot_framebuffer.height())?;
 
@@ -119,34 +128,29 @@ impl SimpleDrmDevice {
         Ok(Self {
             boot_framebuffer: boot_framebuffer.clone(),
             features: DrmFeatures::empty(),
-            pixel_format,
             kms,
         })
     }
 
-    fn flush_framebuffer(&self, framebuffer: &DrmFramebuffer, source_rect: DrmRect) -> Result<()> {
-        if framebuffer.pixel_format() != self.pixel_format {
+    fn flush_framebuffer(
+        &self,
+        framebuffer: &DrmFramebuffer,
+        source_rect: DrmSourceRect,
+    ) -> Result<()> {
+        let (Some(x), Some(y), Some(width), Some(height)) = (
+            source_rect.x().try_to_pixels(),
+            source_rect.y().try_to_pixels(),
+            source_rect.width().try_to_pixels(),
+            source_rect.height().try_to_pixels(),
+        ) else {
             return Err(errno!(
                 EINVAL,
-                "the DRM framebuffer format is not supported by simpledrm"
+                "simpledrm requires a pixel-aligned source rectangle"
             ));
-        }
-
-        let framebuffer_size = framebuffer.size();
-        let framebuffer_rect =
-            DrmRect::new(0, 0, framebuffer_size.width(), framebuffer_size.height());
-        if !framebuffer_rect.contains_rect(&source_rect) {
-            return Err(errno!(
-                EINVAL,
-                "the simpledrm scanout rectangle exceeds the DRM framebuffer"
-            ));
-        }
-
+        };
         let output_width = self.boot_framebuffer.width();
         let output_height = self.boot_framebuffer.height();
-        if source_rect.width() as usize != output_width
-            || source_rect.height() as usize != output_height
-        {
+        if width as usize != output_width || height as usize != output_height {
             return Err(errno!(
                 EINVAL,
                 "the simpledrm scanout size does not match the physical framebuffer"
@@ -154,9 +158,7 @@ impl SimpleDrmDevice {
         }
 
         let bytes_per_pixel = framebuffer.pixel_format().bytes_per_pixel();
-        let row_len = output_width
-            .checked_mul(bytes_per_pixel)
-            .ok_or(Errno::EOVERFLOW)?;
+        let row_len = width as usize * bytes_per_pixel;
         let destination_pitch = self.boot_framebuffer.line_size();
         if row_len > destination_pitch {
             return Err(errno!(
@@ -166,18 +168,14 @@ impl SimpleDrmDevice {
         }
 
         let source_pitch = framebuffer.pitch() as usize;
-        let framebuffer_offset = framebuffer.offset() as usize;
-        let source_x = source_rect.x() as usize;
-        let source_y = source_rect.y() as usize;
-
-        let source_x_bytes = source_x
-            .checked_mul(bytes_per_pixel)
-            .ok_or(Errno::EOVERFLOW)?;
+        // Modeset validation guarantees that the source rectangle fits in the framebuffer.
+        let source_start = framebuffer.offset() as usize
+            + y as usize * source_pitch
+            + x as usize * bytes_per_pixel;
         let mut row = vec![0; row_len];
 
         for row_index in 0..output_height {
-            let source_offset =
-                framebuffer_offset + (source_y + row_index) * source_pitch + source_x_bytes;
+            let source_offset = source_start + row_index * source_pitch;
             framebuffer
                 .gem_object()
                 .read_bytes(source_offset, row.as_mut_slice())?;
@@ -223,8 +221,11 @@ impl DrmKmsOps for SimpleDrmDevice {
         &self.kms
     }
 
+    fn as_atomic_ops(&self) -> Option<&dyn DrmAtomicOps> {
+        Some(self)
+    }
+
     fn probe_connector(&self, _connector: &DrmConnector) -> Result<DrmConnectorProbeState> {
-        const SIMPLEDRM_VREFRESH_HZ: u32 = 60;
         const SIMPLEDRM_ASSUMED_DPI: u32 = 96;
 
         let width = u32::try_from(self.boot_framebuffer.width())?;
@@ -245,29 +246,93 @@ impl DrmKmsOps for SimpleDrmDevice {
 
     fn set_crtc(
         &self,
-        _crtc_index: KmsObjectIndex,
-        framebuffer: Option<&DrmFramebuffer>,
-        source_rect: DrmRect,
+        modeset_state: &mut KmsModesetState,
+        object_store: &KmsObjectStore,
+        crtc: &Arc<DrmCrtc>,
+        set_crtc_config: Option<KmsSetCrtcConfig>,
     ) -> Result<()> {
-        // simpledrm has a single CRTC backed by the boot framebuffer, so the CRTC index is unused.
-        // With no framebuffer, there is nothing to copy to the firmware framebuffer.
-        // simpledrm cannot turn off the firmware display, so the last image remains visible
-        // while the DRM core clears its state.
-        if let Some(framebuffer) = framebuffer {
-            self.flush_framebuffer(framebuffer, source_rect)?;
-        }
+        let mut atomic_state = DrmAtomicState::build_from_set_crtc_requests(
+            modeset_state,
+            object_store,
+            crtc,
+            set_crtc_config.as_ref(),
+        )?;
+
+        self.atomic_check(modeset_state, object_store, &mut atomic_state)?;
+        self.atomic_commit(modeset_state, object_store, &atomic_state)?;
+        self.atomic_commit_tail(modeset_state, object_store);
+
         Ok(())
     }
 
     fn refresh_dirty_fb(
         &self,
-        framebuffer: &DrmFramebuffer,
-        source_rects: &[DrmRect],
+        modeset_state: &mut KmsModesetState,
+        object_store: &KmsObjectStore,
+        framebuffer: &Arc<DrmFramebuffer>,
     ) -> Result<()> {
-        for source_rect in source_rects {
-            self.flush_framebuffer(framebuffer, *source_rect)?;
-        }
+        let Some(mut atomic_state) =
+            DrmAtomicState::build_from_refresh_dirty_fb(modeset_state, object_store, framebuffer)?
+        else {
+            return Ok(());
+        };
+
+        self.atomic_check(modeset_state, object_store, &mut atomic_state)?;
+        self.atomic_commit(modeset_state, object_store, &atomic_state)?;
+        self.atomic_commit_tail(modeset_state, object_store);
 
         Ok(())
+    }
+}
+
+impl DrmAtomicOps for SimpleDrmDevice {
+    fn atomic_check(
+        &self,
+        modeset_state: &KmsModesetState,
+        object_store: &KmsObjectStore,
+        atomic_state: &mut DrmAtomicState,
+    ) -> Result<()> {
+        atomic_state.check(
+            modeset_state,
+            object_store,
+            DrmPlaneCheckLimits::new(1 << 16, 1 << 16, false, false),
+            DrmSize::new(
+                u32::try_from(self.boot_framebuffer.width())?,
+                u32::try_from(self.boot_framebuffer.height())?,
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn atomic_commit(
+        &self,
+        modeset_state: &mut KmsModesetState,
+        object_store: &KmsObjectStore,
+        atomic_state: &DrmAtomicState,
+    ) -> Result<()> {
+        atomic_state.commit(modeset_state, object_store)
+    }
+
+    fn atomic_commit_tail(&self, modeset_state: &KmsModesetState, object_store: &KmsObjectStore) {
+        let crtc = object_store
+            .static_objects()
+            .crtcs()
+            .next()
+            .expect("simpledrm only has one CRTC");
+        if !modeset_state.crtc_state(crtc.index()).is_active() {
+            return;
+        }
+
+        // Static objects keeps the primary plane alive.
+        let primary_plane = crtc.primary_plane().upgrade().unwrap();
+        let plane_state = modeset_state.plane_state(primary_plane.index());
+        let Some(framebuffer) = plane_state.framebuffer() else {
+            return;
+        };
+
+        if let Err(error) = self.flush_framebuffer(framebuffer.as_ref(), plane_state.source_rect())
+        {
+            ostd::warn!("simpledrm framebuffer flush failed: {:?}", error);
+        }
     }
 }
