@@ -96,15 +96,14 @@ static int write_and_verify_pattern(uint8_t *buffer, size_t size)
 	return 0;
 }
 
-FN_SETUP(open_card)
+FN_BEFORE_ALL(open_card)
 {
 	card_fd = open_drm_node_or_skip(DRM_CARD_DEVICE);
 }
-END_SETUP()
 
 FN_TEST(create_map_destroy)
 {
-	long page_size = TEST_RES(sysconf(_SC_PAGESIZE), _ret > 0);
+	long page_size = ASSERT_RES(sysconf(_SC_PAGESIZE), _ret > 0);
 
 	struct drm_mode_create_dumb create = {
 		.width = DUMB_WIDTH,
@@ -112,23 +111,22 @@ FN_TEST(create_map_destroy)
 		.bpp = DUMB_BPP,
 	};
 	struct drm_mode_map_dumb map = { 0 };
-	TEST_RES(create_and_map_dumb(&create, &map, (size_t)page_size),
-		 _ret == 0);
+	ASSERT_RES(create_and_map_dumb(&create, &map, (size_t)page_size),
+		   _ret == 0);
 
 	size_t map_size = (size_t)create.size;
-	uint8_t *buffer = TEST_RES(mmap(NULL, map_size, PROT_READ | PROT_WRITE,
-					MAP_SHARED, card_fd, (off_t)map.offset),
-				   _ret != MAP_FAILED);
-	TEST_RES(verify_zeroed_buffer(buffer, map_size), _ret == 0);
-	TEST_RES(write_and_verify_pattern(buffer, map_size), _ret == 0);
-	TEST_RES(munmap(buffer, map_size), _ret == 0);
-	TEST_RES(drmModeDestroyDumbBuffer(card_fd, create.handle), _ret == 0);
+	uint8_t *buffer = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+			       MAP_SHARED, card_fd, (off_t)map.offset);
+	ASSERT(buffer != MAP_FAILED);
+	ASSERT_RES(verify_zeroed_buffer(buffer, map_size), _ret == 0);
+	ASSERT_RES(write_and_verify_pattern(buffer, map_size), _ret == 0);
+	ASSERT_RES(munmap(buffer, map_size), _ret == 0);
+	ASSERT_RES(drmModeDestroyDumbBuffer(card_fd, create.handle), _ret == 0);
 }
-END_TEST()
 
 FN_TEST(validate_mapping_and_handle_errors)
 {
-	long page_size = TEST_RES(sysconf(_SC_PAGESIZE), _ret > 0);
+	long page_size = ASSERT_RES(sysconf(_SC_PAGESIZE), _ret > 0);
 
 	struct drm_mode_create_dumb create = {
 		.width = DUMB_WIDTH,
@@ -136,32 +134,34 @@ FN_TEST(validate_mapping_and_handle_errors)
 		.bpp = DUMB_BPP,
 	};
 	struct drm_mode_map_dumb map = { 0 };
-	TEST_RES(create_and_map_dumb(&create, &map, (size_t)page_size),
-		 _ret == 0);
+	ASSERT_RES(create_and_map_dumb(&create, &map, (size_t)page_size),
+		   _ret == 0);
 
 	size_t map_size = (size_t)create.size;
 	size_t inner_size = map_size - (size_t)page_size;
-	uint8_t *inner = TEST_RES(
-		mmap(NULL, inner_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-		     card_fd, (off_t)(map.offset + (uint64_t)page_size)),
-		_ret != MAP_FAILED);
-	TEST_RES(verify_zeroed_buffer(inner, inner_size), _ret == 0);
-	TEST_RES(munmap(inner, inner_size), _ret == 0);
+	uint8_t *inner = mmap(NULL, inner_size, PROT_READ | PROT_WRITE,
+			      MAP_SHARED, card_fd,
+			      (off_t)(map.offset + (uint64_t)page_size));
+	ASSERT(inner != MAP_FAILED);
+	ASSERT_RES(verify_zeroed_buffer(inner, inner_size), _ret == 0);
+	ASSERT_RES(munmap(inner, inner_size), _ret == 0);
 
-	TEST_ERRNO(mmap(NULL, map_size + (size_t)page_size,
-			PROT_READ | PROT_WRITE, MAP_SHARED, card_fd,
-			(off_t)map.offset),
-		   EINVAL);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size + (size_t)page_size, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, card_fd, (off_t)map.offset) == MAP_FAILED &&
+	       errno == EINVAL);
 
-	TEST_ERRNO(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE,
-			card_fd, (off_t)map.offset),
-		   EINVAL);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+		    card_fd, (off_t)map.offset) == MAP_FAILED &&
+	       errno == EINVAL);
 
-	int other_fd = TEST_RES(open(DRM_CARD_DEVICE, O_RDWR), _ret >= 0);
-	TEST_ERRNO(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-			other_fd, (off_t)map.offset),
-		   EACCES);
-	TEST_RES(close(other_fd), _ret == 0);
+	int other_fd = ASSERT_RES(open(DRM_CARD_DEVICE, O_RDWR), _ret >= 0);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    other_fd, (off_t)map.offset) == MAP_FAILED &&
+	       errno == EACCES);
+	ASSERT_RES(close(other_fd), _ret == 0);
 
 	struct drm_gem_close invalid_close = {
 		.handle = UINT32_MAX,
@@ -170,22 +170,22 @@ FN_TEST(validate_mapping_and_handle_errors)
 	 * Keep invalid requests on the generic ioctl path so the exact test
 	 * payload reaches the kernel without typed-wrapper preprocessing.
 	 */
-	TEST_ERRNO(drmIoctl(card_fd, DRM_IOCTL_GEM_CLOSE, &invalid_close),
-		   EINVAL);
+	ASSERT_ERRNO(drmIoctl(card_fd, DRM_IOCTL_GEM_CLOSE, &invalid_close),
+		     EINVAL);
 
 	struct drm_mode_destroy_dumb invalid_destroy = {
 		.handle = UINT32_MAX,
 	};
-	TEST_ERRNO(drmIoctl(card_fd, DRM_IOCTL_MODE_DESTROY_DUMB,
-			    &invalid_destroy),
-		   EINVAL);
+	ASSERT_ERRNO(drmIoctl(card_fd, DRM_IOCTL_MODE_DESTROY_DUMB,
+			      &invalid_destroy),
+		     EINVAL);
 
-	TEST_RES(drmModeDestroyDumbBuffer(card_fd, create.handle), _ret == 0);
-	TEST_ERRNO(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-			card_fd, (off_t)map.offset),
-		   EINVAL);
+	ASSERT_RES(drmModeDestroyDumbBuffer(card_fd, create.handle), _ret == 0);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED, card_fd,
+		    (off_t)map.offset) == MAP_FAILED &&
+	       errno == EINVAL);
 }
-END_TEST()
 
 FN_TEST(reject_pitch_overflow)
 {
@@ -195,10 +195,9 @@ FN_TEST(reject_pitch_overflow)
 		.height = 1,
 		.bpp = UINT32_MAX,
 	};
-	TEST_ERRNO(drmIoctl(card_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create),
-		   EINVAL);
+	ASSERT_ERRNO(drmIoctl(card_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create),
+		     EINVAL);
 }
-END_TEST()
 
 FN_TEST(reject_size_overflow)
 {
@@ -208,13 +207,11 @@ FN_TEST(reject_size_overflow)
 		.height = 0x10000,
 		.bpp = 32,
 	};
-	TEST_ERRNO(drmIoctl(card_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create),
-		   EINVAL);
+	ASSERT_ERRNO(drmIoctl(card_fd, DRM_IOCTL_MODE_CREATE_DUMB, &create),
+		     EINVAL);
 }
-END_TEST()
 
-FN_SETUP(close_card)
+FN_AFTER_ALL(close_card)
 {
-	CHECK(close(card_fd));
+	ASSERT_SUCC(close(card_fd));
 }
-END_SETUP()

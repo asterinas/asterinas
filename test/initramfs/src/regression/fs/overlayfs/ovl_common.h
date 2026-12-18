@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/mount_namespace.h"
 #include "../../common/test.h"
 
 #ifndef BASE_DIR
@@ -42,21 +43,22 @@
 /* Creates `path`, aborting the test if it cannot be created. */
 static inline void create_dir(const char *path)
 {
-	CHECK(mkdir(path, 0755));
+	ASSERT_SUCC(mkdir(path, 0755));
 }
 
 /* Creates `path` holding `content`, aborting the test if it cannot be written. */
 static inline void write_file(const char *path, const char *content)
 {
-	int fd = CHECK(open(path, O_WRONLY | O_CREAT, 0644));
+	int fd = ASSERT_SUCC(open(path, O_WRONLY | O_CREAT, 0644));
 
-	CHECK(write(fd, content, strlen(content)));
-	CHECK(close(fd));
+	ASSERT_SUCC(write(fd, content, strlen(content)));
+	ASSERT_SUCC(close(fd));
 }
 
 /* Creates the base, upper, work, lower and merged directories of the tree. */
 static inline void create_overlay_dirs(void)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	create_dir(BASE_DIR);
 	create_dir(UPPER_DIR);
 	create_dir(WORK_DIR);
@@ -68,7 +70,7 @@ static inline void create_overlay_dirs(void)
  * Removes `path`, and everything under it when it is a directory. A path that
  * does not exist is not an error, so a cleanup can name a temp that the test
  * never got around to creating. Returns 0 on success and -1 on failure, which
- * lets a caller write `CHECK(remove_tree(...))`.
+ * lets a caller write `ASSERT_SUCC(remove_tree(...))`.
  */
 static inline int remove_tree(const char *path)
 {
@@ -122,10 +124,10 @@ static inline int remove_tree(const char *path)
  */
 static inline void remove_overlay_dirs(void)
 {
-	CHECK(rmdir(MERGED_DIR));
-	CHECK(remove_tree(WORK_DIR "/work"));
-	CHECK(rmdir(WORK_DIR));
-	CHECK(rmdir(UPPER_DIR));
+	ASSERT_SUCC(rmdir(MERGED_DIR));
+	ASSERT_SUCC(remove_tree(WORK_DIR "/work"));
+	ASSERT_SUCC(rmdir(WORK_DIR));
+	ASSERT_SUCC(rmdir(UPPER_DIR));
 }
 
 /*
@@ -141,7 +143,7 @@ static inline void mount_overlay_with(const char *extra_options)
 		 "lowerdir=%s,upperdir=%s,workdir=%s%s", LOWER_DIR, UPPER_DIR,
 		 WORK_DIR, extra_options);
 
-	CHECK(mount("overlay", MERGED_DIR, "overlay", 0, options));
+	ASSERT_SUCC(mount("overlay", MERGED_DIR, "overlay", 0, options));
 }
 
 /* Mounts the overlay with the default options. */

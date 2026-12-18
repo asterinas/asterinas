@@ -14,7 +14,6 @@ FN_TEST(clock_nanosleep_unknown_flag_bit)
 
 	// The flag (`0xdeadbeef`) is neither 0 nor `TIMER_ABSTIME`.
 	// Linux will ignore unknown flag bits.
-	TEST_SUCC(syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0xdeadbeef,
-			  &req, NULL));
+	ASSERT_SUCC(syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, 0xdeadbeef,
+			    &req, NULL));
 }
-END_TEST()

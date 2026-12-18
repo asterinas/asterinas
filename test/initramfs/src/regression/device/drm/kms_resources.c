@@ -46,119 +46,122 @@ static int id_sets_are_equal(const uint32_t *first, uint32_t first_count,
 	       id_set_contains(first, first_count, second, second_count);
 }
 
-FN_SETUP(load_kms_resources)
+FN_BEFORE_ALL(load_kms_resources)
 {
 	card_fd = open_drm_node_or_skip(DRM_CARD_DEVICE);
 	resources = get_kms_resources_or_skip(card_fd);
-	CHECK_WITH(has_required_resources(), _ret == 0);
+	ASSERT_RES(has_required_resources(), _ret == 0);
 
-	legacy_planes =
-		CHECK_WITH(drmModeGetPlaneResources(card_fd), _ret != NULL);
-	CHECK(drmSetClientCap(card_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1));
-	universal_planes =
-		CHECK_WITH(drmModeGetPlaneResources(card_fd), _ret != NULL);
-	CHECK_WITH(has_universal_planes(), _ret == 0);
+	legacy_planes = drmModeGetPlaneResources(card_fd);
+	ASSERT(legacy_planes != NULL);
+	ASSERT_SUCC(
+		drmSetClientCap(card_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1));
+	universal_planes = drmModeGetPlaneResources(card_fd);
+	ASSERT(universal_planes != NULL);
+	ASSERT_RES(has_universal_planes(), _ret == 0);
 }
-END_SETUP()
 
 FN_TEST(universal_plane_capability)
 {
-	TEST_RES(id_set_contains(universal_planes->planes,
-				 universal_planes->count_planes,
-				 legacy_planes->planes,
-				 legacy_planes->count_planes),
-		 _ret);
+	ASSERT(id_set_contains(
+		universal_planes->planes, universal_planes->count_planes,
+		legacy_planes->planes, legacy_planes->count_planes));
 
-	int default_fd = CHECK(open(DRM_CARD_DEVICE, O_RDWR));
+	int default_fd = ASSERT_SUCC(open(DRM_CARD_DEVICE, O_RDWR));
 	drmModePlaneResPtr default_planes =
-		CHECK_WITH(drmModeGetPlaneResources(default_fd), _ret != NULL);
-	TEST_RES(id_sets_are_equal(
-			 legacy_planes->planes, legacy_planes->count_planes,
-			 default_planes->planes, default_planes->count_planes),
-		 _ret);
+		drmModeGetPlaneResources(default_fd);
+	ASSERT(default_planes != NULL);
+	ASSERT(id_sets_are_equal(
+		legacy_planes->planes, legacy_planes->count_planes,
+		default_planes->planes, default_planes->count_planes));
 	drmModeFreePlaneResources(default_planes);
-	TEST_SUCC(close(default_fd));
+	ASSERT_SUCC(close(default_fd));
 }
-END_TEST()
 
 FN_TEST(resource_topology)
 {
-	drmModeCrtcPtr crtc =
-		TEST_RES(drmModeGetCrtc(card_fd, resources->crtcs[0]),
-			 _ret != NULL && _ret->crtc_id == resources->crtcs[0]);
+	drmModeCrtcPtr crtc = drmModeGetCrtc(card_fd, resources->crtcs[0]);
+	ASSERT(crtc != NULL && crtc->crtc_id == resources->crtcs[0]);
 	drmModeFreeCrtc(crtc);
 
-	drmModeEncoderPtr encoder = TEST_RES(
-		drmModeGetEncoder(card_fd, resources->encoders[0]),
-		_ret != NULL && _ret->encoder_id == resources->encoders[0] &&
-			_ret->possible_crtcs != 0);
+	drmModeEncoderPtr encoder =
+		drmModeGetEncoder(card_fd, resources->encoders[0]);
+	ASSERT(encoder != NULL &&
+	       encoder->encoder_id == resources->encoders[0] &&
+	       encoder->possible_crtcs != 0);
 	drmModeFreeEncoder(encoder);
 
-	drmModeConnectorPtr connector = TEST_RES(
-		drmModeGetConnector(card_fd, resources->connectors[0]),
-		_ret != NULL &&
-			_ret->connector_id == resources->connectors[0] &&
-			_ret->count_encoders > 0 &&
-			drm_id_in_array(resources->encoders,
-					resources->count_encoders,
-					_ret->encoders[0]));
+	drmModeConnectorPtr connector =
+		drmModeGetConnector(card_fd, resources->connectors[0]);
+	ASSERT(connector != NULL &&
+	       connector->connector_id == resources->connectors[0] &&
+	       connector->count_encoders > 0 &&
+	       drm_id_in_array(resources->encoders, resources->count_encoders,
+			       connector->encoders[0]));
 	drmModeFreeConnector(connector);
 
-	drmModePlanePtr plane = TEST_RES(
-		drmModeGetPlane(card_fd, universal_planes->planes[0]),
-		_ret != NULL && _ret->plane_id == universal_planes->planes[0] &&
-			_ret->possible_crtcs != 0 && _ret->count_formats > 0);
+	drmModePlanePtr plane =
+		drmModeGetPlane(card_fd, universal_planes->planes[0]);
+	ASSERT(plane != NULL &&
+	       plane->plane_id == universal_planes->planes[0] &&
+	       plane->possible_crtcs != 0 && plane->count_formats > 0);
 	drmModeFreePlane(plane);
 }
-END_TEST()
 
 FN_TEST(array_pointer_semantics)
 {
 	struct drm_mode_get_plane_res plane_args = { 0 };
 	uint32_t first_plane = 0;
 
-	TEST_RES(ioctl(card_fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &plane_args),
-		 _ret == 0 && plane_args.count_planes ==
-				      universal_planes->count_planes);
+	ASSERT_RES(ioctl(card_fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
+			 &plane_args),
+		   _ret == 0 && plane_args.count_planes ==
+					universal_planes->count_planes);
 
 	uint32_t total_planes = plane_args.count_planes;
 	plane_args.count_planes = 1;
-	TEST_ERRNO(ioctl(card_fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
-			 &plane_args),
-		   EFAULT);
+	ASSERT_ERRNO(ioctl(card_fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
+			   &plane_args),
+		     EFAULT);
 
 	plane_args.plane_id_ptr = (uintptr_t)&first_plane;
-	TEST_RES(ioctl(card_fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &plane_args),
-		 _ret == 0 && plane_args.count_planes == total_planes &&
-			 drm_id_in_array(universal_planes->planes,
-					 universal_planes->count_planes,
-					 first_plane));
+	ASSERT_RES(ioctl(card_fd, DRM_IOCTL_MODE_GETPLANERESOURCES,
+			 &plane_args),
+		   _ret == 0 && plane_args.count_planes == total_planes &&
+			   drm_id_in_array(universal_planes->planes,
+					   universal_planes->count_planes,
+					   first_plane));
 
 	struct drm_mode_card_res resource_args = { 0 };
-	TEST_SUCC(ioctl(card_fd, DRM_IOCTL_MODE_GETRESOURCES, &resource_args));
+	ASSERT_SUCC(
+		ioctl(card_fd, DRM_IOCTL_MODE_GETRESOURCES, &resource_args));
 	resource_args.count_crtcs = 1;
 	resource_args.count_connectors = 0;
 	resource_args.count_encoders = 0;
 	resource_args.count_fbs = 0;
-	TEST_ERRNO(ioctl(card_fd, DRM_IOCTL_MODE_GETRESOURCES, &resource_args),
-		   EFAULT);
+	ASSERT_ERRNO(ioctl(card_fd, DRM_IOCTL_MODE_GETRESOURCES,
+			   &resource_args),
+		     EFAULT);
 }
-END_TEST()
 
 FN_TEST(invalid_object_ids)
 {
-	TEST_ERRNO(drmModeGetCrtc(card_fd, UINT32_MAX), ENOENT);
-	TEST_ERRNO(drmModeGetEncoder(card_fd, UINT32_MAX), ENOENT);
-	TEST_ERRNO(drmModeGetConnector(card_fd, UINT32_MAX), ENOENT);
-	TEST_ERRNO(drmModeGetPlane(card_fd, UINT32_MAX), ENOENT);
+	errno = 0;
+	ASSERT(drmModeGetCrtc(card_fd, UINT32_MAX) == NULL && errno == ENOENT);
+	errno = 0;
+	ASSERT(drmModeGetEncoder(card_fd, UINT32_MAX) == NULL &&
+	       errno == ENOENT);
+	errno = 0;
+	ASSERT(drmModeGetConnector(card_fd, UINT32_MAX) == NULL &&
+	       errno == ENOENT);
+	errno = 0;
+	ASSERT(drmModeGetPlane(card_fd, UINT32_MAX) == NULL && errno == ENOENT);
 }
-END_TEST()
 
-FN_SETUP(release_kms_resources)
+FN_AFTER_ALL(release_kms_resources)
 {
 	drmModeFreePlaneResources(universal_planes);
 	drmModeFreePlaneResources(legacy_planes);
 	drmModeFreeResources(resources);
-	CHECK(close(card_fd));
+	ASSERT_SUCC(close(card_fd));
 }
-END_SETUP()

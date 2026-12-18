@@ -34,28 +34,27 @@ static int readlink_check(int fd, const char *expect_prefix, int check_ino)
 
 FN_TEST(pseudo_dentry)
 {
-	TEST_RES(readlink_check(pipe_1[0], "pipe:[", 1), _ret == 0);
-	TEST_RES(readlink_check(pipe_1[1], "pipe:[", 1), _ret == 0);
+	ASSERT_RES(readlink_check(pipe_1[0], "pipe:[", 1), _ret == 0);
+	ASSERT_RES(readlink_check(pipe_1[1], "pipe:[", 1), _ret == 0);
 
-	TEST_RES(readlink_check(sock[0], "socket:[", 1), _ret == 0);
-	TEST_RES(readlink_check(sock[1], "socket:[", 1), _ret == 0);
+	ASSERT_RES(readlink_check(sock[0], "socket:[", 1), _ret == 0);
+	ASSERT_RES(readlink_check(sock[1], "socket:[", 1), _ret == 0);
 
-	TEST_RES(readlink_check(epoll_fd, "anon_inode:[eventpoll]", 0),
-		 _ret == 0);
-	TEST_RES(readlink_check(event_fd, "anon_inode:[eventfd]", 0),
-		 _ret == 0);
-	TEST_RES(readlink_check(timer_fd, "anon_inode:[timerfd]", 0),
-		 _ret == 0);
-	TEST_RES(readlink_check(signal_fd, "anon_inode:[signalfd]", 0),
-		 _ret == 0);
-	TEST_RES(readlink_check(inotify_fd, "anon_inode:inotify", 0),
-		 _ret == 0);
-	TEST_RES(readlink_check(pid_fd, "anon_inode:[pidfd]", 0), _ret == 0);
+	ASSERT_RES(readlink_check(epoll_fd, "anon_inode:[eventpoll]", 0),
+		   _ret == 0);
+	ASSERT_RES(readlink_check(event_fd, "anon_inode:[eventfd]", 0),
+		   _ret == 0);
+	ASSERT_RES(readlink_check(timer_fd, "anon_inode:[timerfd]", 0),
+		   _ret == 0);
+	ASSERT_RES(readlink_check(signal_fd, "anon_inode:[signalfd]", 0),
+		   _ret == 0);
+	ASSERT_RES(readlink_check(inotify_fd, "anon_inode:inotify", 0),
+		   _ret == 0);
+	ASSERT_RES(readlink_check(pid_fd, "anon_inode:[pidfd]", 0), _ret == 0);
 
-	TEST_RES(readlink_check(mem_fd, "/memfd:test_memfd", 0), _ret == 0);
+	ASSERT_RES(readlink_check(mem_fd, "/memfd:test_memfd", 0), _ret == 0);
 
-	TEST_RES(readlink_check(ns_uts_fd, "uts:[", 1), _ret == 0);
+	ASSERT_RES(readlink_check(ns_uts_fd, "uts:[", 1), _ret == 0);
 }
-END_TEST()
 
 #include "pseudo_file_cleanup.h"

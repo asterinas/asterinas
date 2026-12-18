@@ -4,7 +4,7 @@
 
 FN_TEST(special_fds)
 {
-	int udp_socket = TEST_SUCC(socket(AF_INET, SOCK_DGRAM, 0));
+	int udp_socket = ASSERT_SUCC(socket(AF_INET, SOCK_DGRAM, 0));
 
 	struct fd_fallocate_case {
 		int fd;
@@ -24,15 +24,14 @@ FN_TEST(special_fds)
 
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		if (cases[i].expected_errno == 0) {
-			TEST_SUCC(fallocate(cases[i].fd, 0, 0, 10));
+			ASSERT_SUCC(fallocate(cases[i].fd, 0, 0, 10));
 		} else {
-			TEST_ERRNO(fallocate(cases[i].fd, 0, 0, 10),
-				   cases[i].expected_errno);
+			ASSERT_ERRNO(fallocate(cases[i].fd, 0, 0, 10),
+				     cases[i].expected_errno);
 		}
 	}
 
-	TEST_SUCC(close(udp_socket));
+	ASSERT_SUCC(close(udp_socket));
 }
-END_TEST()
 
 #include "pseudo_file_cleanup.h"
