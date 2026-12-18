@@ -23,6 +23,7 @@ use crate::{
 };
 
 pub(crate) mod mmio;
+mod multiplex;
 pub(crate) mod pci;
 
 /// The transport of virtio device. Virtio device can use this transport to:
@@ -73,13 +74,15 @@ pub(crate) trait VirtioTransport: Sync + Send + Debug {
     /// The max queue size of one virtqueue.
     fn max_queue_size(&self, idx: u16) -> Result<u16, VirtioTransportError>;
 
-    /// Get notify manager of a virtqueue. User should send notification (e.g. write 0 to the pointer)
-    /// after it add buffers into the corresponding virtqueue.
-    fn notify_config(&self, idx: usize) -> ConfigManager<u32>;
+    /// Returns the notification register for the selected queue.
+    fn queue_notifier(&self, index: u16) -> Result<QueueNotifier, VirtioTransportError>;
 
     fn is_legacy_version(&self) -> bool;
 
     // ====================Device interrupt APIs=====================
+
+    /// Installs any callbacks staged during interrupt setup.
+    fn install_interrupt_callbacks(&mut self) {}
 
     /// Registers a callback for queue interrupts.
     ///
@@ -101,7 +104,29 @@ pub(crate) trait VirtioTransport: Sync + Send + Debug {
     ) -> Result<(), VirtioTransportError>;
 }
 
-/// Manage PCI device/notify configuration space (legacy/modern).
+/// Notification writes have different widths on PCI and MMIO transports.
+#[derive(Debug)]
+pub(crate) enum QueueNotifier {
+    Pci(SafePtr<u16, IoMem>),
+    Mmio(SafePtr<u32, IoMem>),
+    LegacyPci(BarAccess, usize),
+}
+
+impl QueueNotifier {
+    pub(crate) fn notify(&self, index: u16) -> ostd::Result<()> {
+        // Order the published available index before ringing the device doorbell.
+        #[cfg(target_arch = "riscv64")]
+        ostd::arch::device::fence_before_io_write();
+
+        match self {
+            Self::Pci(register) => register.write_once(&index),
+            Self::Mmio(register) => register.write_once(&u32::from(index)),
+            Self::LegacyPci(bar, offset) => bar.write_once(*offset, index),
+        }
+    }
+}
+
+/// Accesses a virtio device configuration region.
 #[derive(Debug)]
 pub(crate) struct ConfigManager<T: Pod> {
     modern_space: Option<SafePtr<T, IoMem>>,
@@ -278,8 +303,12 @@ impl DeviceTransport {
     ///
     /// After this call, the wrapper will NOT set `FAILED` on drop.
     pub(crate) fn finish_init(&mut self) {
+        self.inner.install_interrupt_callbacks();
         self.is_completed = true;
         let status = self.inner.read_device_status() | DeviceStatus::DRIVER_OK;
+        // The device can access the initialized queues as soon as it observes DRIVER_OK.
+        #[cfg(target_arch = "riscv64")]
+        ostd::arch::device::fence_before_io_write();
         self.inner.write_device_status(status).unwrap();
     }
 }

@@ -21,6 +21,10 @@ FEATURES ?=
 NO_DEFAULT_FEATURES ?= 0
 COVERAGE ?= 0
 INITRAMFS ?= on
+# Use virtio PCI devices on the RISC-V QEMU virt machine.
+VIRTIO_PCI ?= off
+# Give the first virtio PCI disk one MSI-X vector on x86 Q35.
+VIRTIO_SINGLE_MSIX ?= off
 CMDLINE ?=
 
 # Specify the primary system console (supported: tty0, ttyS0, hvc0).
@@ -166,7 +170,16 @@ ENABLE_REGRESSION_TEST := true
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="INTEL_TDX=$(INTEL_TDX)"
 CARGO_OSDK_BUILD_ARGS += --init-args="/test/run_regression_test.sh"
 else ifeq ($(AUTO_TEST), boot)
-CARGO_OSDK_BUILD_ARGS += --init-args="/test/boot_hello.sh"
+BOOT_TEST_ARGS :=
+ifeq ($(TARGET_ARCH):$(VIRTIO_PCI),riscv64:on)
+ifneq ($(filter riscv "",$(SCHEME)),)
+BOOT_TEST_ARGS += --check-shared-intx
+endif
+endif
+ifeq ($(TARGET_ARCH):$(SCHEME):$(VIRTIO_SINGLE_MSIX),x86_64:"":on)
+BOOT_TEST_ARGS += --check-single-msix
+endif
+CARGO_OSDK_BUILD_ARGS += --init-args="/test/boot_hello.sh $(BOOT_TEST_ARGS)"
 else ifeq ($(AUTO_TEST), vsock)
 ENABLE_REGRESSION_TEST := true
 export VSOCK=on

@@ -32,6 +32,23 @@ cargo osdk test
 
 ## Integration test
 
+### Virtio PCI boot tests
+
+On RISC-V, the QEMU `virt` machine uses the `riscv` scheme. With
+`VIRTIO_PCI=on`, the boot test checks that two disks sharing a PLIC
+interrupt can complete I/O.
+
+```bash
+make run_kernel TARGET_ARCH=riscv64 AUTO_TEST=boot VIRTIO_PCI=on SMP=2
+```
+
+On x86-64 Q35, `VIRTIO_SINGLE_MSIX=on` gives the first virtio disk a
+single MSI-X vector and makes the boot test read from that disk.
+
+```bash
+make run_kernel TARGET_ARCH=x86_64 AUTO_TEST=boot VIRTIO_SINGLE_MSIX=on SMP=2
+```
+
 ### Regression test
 
 The following command builds and runs the regression test in `test/initramfs/src/regression` on Asterinas.

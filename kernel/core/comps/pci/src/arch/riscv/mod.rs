@@ -4,11 +4,16 @@
 
 use core::ops::RangeInclusive;
 
-use fdt_util::AcquireIoMems;
 use ostd::{Error, arch::boot::DEVICE_TREE, io::IoMem, mm::VmIoOnce, warn};
 use spin::Once;
 
-use crate::PciDeviceLocation;
+use crate::{PciDeviceLocation, host_fdt::PciHost};
+
+mod intx;
+
+pub(crate) fn intx_irq(location: &PciDeviceLocation) -> ostd::Result<Option<ostd::irq::IrqLine>> {
+    intx::intx_irq(location)
+}
 
 static PCI_ECAM_CFG_SPACE: Once<IoMem> = Once::new();
 
@@ -58,47 +63,21 @@ pub(crate) fn init() -> Option<RangeInclusive<u8>> {
     //
     // TODO: Support multiple PCIe segment groups instead of assuming only one
     // PCIe segment group is in use.
-    let Some(pci) = DEVICE_TREE
-        .get()
-        .unwrap()
-        .find_compatible(&["pci-host-ecam-generic"])
+    let Some((host, bus_range, io_mem)) = PciHost::find(DEVICE_TREE.get()?, PCI_ECAM_BUS_SHIFT)
     else {
-        warn!("no generic host controller node found in the device tree");
+        warn!("no usable generic PCI host controller found in the device tree");
         return None;
     };
-
-    let bus_range = if let Some(prop) = pci.property("bus-range") {
-        if prop.value.len() != 8 || prop.value[0..3] != [0, 0, 0] || prop.value[4..7] != [0, 0, 0] {
-            warn!(
-                "node should have a `bus-range` property with two bytes, but found `{:?}`",
-                prop.value
-            );
-            return None;
-        }
-        if prop.value[3] != 0 {
-            // TODO: We don't support this case because the base address corresponds to the first
-            // bus. Therefore, an offset must be applied to the bus value in `read32`/`write32`.
-            warn!(
-                "node with a non-zero bus start `{}` is not supported yet",
-                prop.value[3]
-            );
-            return None;
-        }
-        prop.value[3]..=prop.value[7]
-    } else {
-        // "bus-range: Optional property [..] If absent, defaults to <0 255> (i.e. all buses)."
-        0..=255
-    };
-
-    let io_size = (*bus_range.end() as usize + 1) << PCI_ECAM_BUS_SHIFT;
-    let [io_mem] = pci.acquire_io_mems([io_size])?;
-
     PCI_ECAM_CFG_SPACE.call_once(|| io_mem);
+
+    intx::init(&host.node, &bus_range);
+    crate::mmio::init_from_fdt(&host);
 
     Some(bus_range)
 }
 
-pub(crate) const MSIX_DEFAULT_MSG_ADDR: u32 = 0x2400_0000;
+// MSI-X requires an interrupt controller that can receive and deliver MSIs.
+pub(crate) const MSIX_DEFAULT_MSG_ADDR: Option<u32> = None;
 
 pub(crate) fn construct_remappable_msix_address(_remapping_index: u32) -> u32 {
     unimplemented!()

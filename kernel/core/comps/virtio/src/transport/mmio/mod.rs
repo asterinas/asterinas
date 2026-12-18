@@ -11,7 +11,6 @@ mod bus;
 mod device;
 mod driver;
 mod layout;
-mod multiplex;
 
 pub(crate) static VIRTIO_MMIO_DRIVER: Once<Arc<VirtioMmioDriver>> = Once::new();
 

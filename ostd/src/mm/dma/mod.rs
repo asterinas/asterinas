@@ -26,3 +26,19 @@ mod util;
 
 pub use dma_coherent::DmaCoherent;
 pub use dma_stream::{DmaDirection, DmaStream, FromAndToDevice, FromDevice, ToDevice};
+
+/// Orders a load from coherent DMA memory before subsequent loads from that memory.
+#[inline]
+pub fn read_barrier() {
+    // SAFETY: These instructions only order memory accesses.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dmb oshld", options(nostack, preserves_flags));
+    }
+    #[cfg(target_arch = "riscv64")]
+    unsafe {
+        core::arch::asm!("fence ir, ir", options(nostack));
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "loongarch64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+}

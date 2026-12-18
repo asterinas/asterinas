@@ -9,7 +9,6 @@ use ostd::{
     io::IoMem,
     irq::IrqCallbackFunction,
     mm::{HasDaddr, PAGE_SIZE, dma::DmaCoherent},
-    sync::RwLock,
     warn,
 };
 
@@ -19,12 +18,14 @@ use super::{
         common_device::{MmioCommonDevice, VirtioMmioVersion},
     },
     layout::VirtioMmioLayout,
-    multiplex::MultiplexIrq,
 };
 use crate::{
     VirtioDeviceType,
     queue::{AvailRing, Descriptor, UsedRing},
-    transport::{ConfigManager, DeviceStatus, VirtioTransport, VirtioTransportError},
+    transport::{
+        DeviceStatus, QueueNotifier, VirtioTransport, VirtioTransportError,
+        multiplex::{IsrStatus, MultiplexIrq},
+    },
 };
 
 #[derive(Debug)]
@@ -38,7 +39,7 @@ pub(crate) struct VirtioMmioTransport {
     layout: SafePtr<VirtioMmioLayout, IoMem>,
     device: Arc<VirtioMmioDevice>,
     common_device: MmioCommonDevice,
-    multiplex: Arc<RwLock<MultiplexIrq>>,
+    multiplex: MultiplexIrq,
 }
 
 impl MmioDevice for VirtioMmioDevice {
@@ -59,7 +60,7 @@ impl VirtioMmioTransport {
     }
 
     pub(super) fn new(
-        device: MmioCommonDevice,
+        mut device: MmioCommonDevice,
     ) -> Result<Self, (aster_device::common::Error, MmioCommonDevice)> {
         let device_id = device.read_device_id().unwrap();
         let device_type = match u8::try_from(device_id)
@@ -72,7 +73,6 @@ impl VirtioMmioTransport {
                 return Err((aster_device::common::Error::ProbeFailed, device));
             }
         };
-        let irq = device.irq().clone();
         let layout = SafePtr::new(device.io_mem().clone(), 0);
         let (interrupt_ack, interrupt_status) = {
             let interrupt_ack_offset = offset_of!(VirtioMmioLayout, interrupt_ack);
@@ -86,12 +86,20 @@ impl VirtioMmioTransport {
                 interrupt_status.cast::<u32>().restrict::<ReadOp>(),
             )
         };
+        let multiplex = MultiplexIrq::new();
+        let handler_fn = multiplex.handler(move || {
+            let status = interrupt_status.read_once().unwrap();
+            // Acknowledge before dispatch so new interrupts can be signaled.
+            interrupt_ack.write_once(&status).unwrap();
+            IsrStatus::from_bits_truncate(status)
+        });
+        device.irq_mut().on_active(handler_fn);
         let device = Self {
             device_type,
             layout,
             device: Arc::new(VirtioMmioDevice { device_id }),
             common_device: device,
-            multiplex: MultiplexIrq::new(irq, interrupt_ack, interrupt_status),
+            multiplex,
         };
         if device.common_device.read_version().unwrap() == VirtioMmioVersion::Legacy {
             field_ptr!(&device.layout, VirtioMmioLayout, legacy_guest_page_size)
@@ -186,11 +194,12 @@ impl VirtioTransport for VirtioMmioTransport {
         Ok(())
     }
 
-    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
+    fn queue_notifier(&self, _index: u16) -> Result<QueueNotifier, VirtioTransportError> {
         let offset = offset_of!(VirtioMmioLayout, queue_notify);
-        let safe_ptr = Some(SafePtr::new(self.common_device.io_mem().clone(), offset));
-
-        ConfigManager::new(safe_ptr, None)
+        Ok(QueueNotifier::Mmio(SafePtr::new(
+            self.common_device.io_mem().clone(),
+            offset,
+        )))
     }
 
     fn num_queues(&self) -> u16 {
@@ -300,7 +309,7 @@ impl VirtioTransport for VirtioMmioTransport {
                 self.device_type
             );
         }
-        self.multiplex.write().register_queue_callback(func);
+        self.multiplex.register_queue_callback(func);
         Ok(())
     }
 
@@ -308,7 +317,7 @@ impl VirtioTransport for VirtioMmioTransport {
         &mut self,
         func: Box<IrqCallbackFunction>,
     ) -> Result<(), VirtioTransportError> {
-        self.multiplex.write().register_cfg_callback(func);
+        self.multiplex.register_cfg_callback(func);
         Ok(())
     }
 }

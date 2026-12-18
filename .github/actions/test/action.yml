@@ -58,6 +58,12 @@ inputs:
   rootfs_boot:
     description: 'Boot directly from rootfs'
     required: false
+  virtio_pci:
+    description: 'Use PCI for virtio devices on RISC-V'
+    default: 'false'
+  virtio_single_msix:
+    description: 'Run the x86 boot test with a single MSI-X vector on the first virtio disk'
+    default: 'false'
 
   # Conformance Test
   conformance_test_suite:
@@ -270,6 +276,8 @@ runs:
         [[ -n "${{ inputs.boot_protocol }}" ]] && CMD+=" BOOT_PROTOCOL=${{ inputs.boot_protocol }}"
         [[ -n "${{ inputs.mem }}" ]] && CMD+=" MEM=${{ inputs.mem }}"
         [[ "${{ inputs.rootfs_boot }}" == "true" ]] && CMD+=" INITRAMFS=off CMDLINE='root=/dev/vdd rootfstype=ext2 init=/init'"
+        [[ "${{ inputs.virtio_pci }}" == "true" ]] && CMD+=" VIRTIO_PCI=on"
+        [[ "${{ inputs.virtio_single_msix }}" == "true" ]] && CMD+=" VIRTIO_SINGLE_MSIX=on"
         [[ -n "${{ inputs.xfstests_fs_type }}" ]] && CMD+=" XFSTESTS_FS_TYPE=${{ inputs.xfstests_fs_type }}"
         [[ -n "${{ inputs.xfstests_runlist }}" ]] && CMD+=" XFSTESTS_RUNLIST=${{ inputs.xfstests_runlist }}"
         [[ -n "${{ inputs.xfstests_disk_size }}" ]] && CMD+=" XFSTESTS_DISK_SIZE=${{ inputs.xfstests_disk_size }}"

@@ -64,6 +64,11 @@ jobs:
           - test_id: 'boot-release'
             release: true
 
+          - test_id: 'boot-pci-smp2'
+            release: false
+            smp: 2
+            virtio_pci: true
+
           - test_id: 'conformance-release'
             release: true
 
@@ -83,6 +88,7 @@ jobs:
           release: ${{ !contains(matrix.release, 'false') }}
           arch: 'riscv64'
           smp: ${{ matrix.smp }}
+          virtio_pci: ${{ matrix.virtio_pci || 'false' }}
           conformance_test_suite: 'ltp'
           restore_osdk_from_cache: true
           restore_kernel_from_cache: true

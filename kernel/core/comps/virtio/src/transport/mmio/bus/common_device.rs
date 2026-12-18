@@ -52,9 +52,9 @@ impl MmioCommonDevice {
             .map_err(|_| Error::InvalidArgs)
     }
 
-    /// Returns an immutable reference to the IRQ line.
-    pub(in mmio) fn irq(&self) -> &IrqLine {
-        &self.irq
+    /// Returns a mutable reference to the IRQ line.
+    pub(in mmio) fn irq_mut(&mut self) -> &mut IrqLine {
+        &mut self.irq
     }
 }
 

@@ -2,10 +2,19 @@
 
 //! PCI device common definitions or functions.
 
+use alloc::sync::Arc;
+#[cfg(target_arch = "riscv64")]
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use ostd::irq::IrqLine;
+
 use crate::{
     capability::{RawCapabilities, msix::RawCapabilityMsix, vendor::CapabilityVndrData},
-    cfg_space::{AddrLen, Bar, Command, PciBridgeCfgOffset, PciCommonCfgOffset, Status},
+    cfg_space::{
+        Bar, Command, PciBridgeCfgOffset, PciCommonCfgOffset, PciGeneralDeviceCfgOffset, Status,
+    },
     device_info::{PciDeviceId, PciDeviceLocation},
+    mmio,
 };
 
 /// PCI common device.
@@ -18,9 +27,33 @@ pub struct PciCommonDevice {
     header_type: PciHeaderType,
     bar_manager: BarManager,
     capabilities: RawCapabilities,
+    #[cfg(target_arch = "riscv64")]
+    intx_acquired: AtomicBool,
 }
 
 impl PciCommonDevice {
+    #[cfg(target_arch = "riscv64")]
+    pub(super) fn reserve_firmware_bars(
+        location: PciDeviceLocation,
+        reservations: &mut alloc::vec::Vec<core::ops::RangeInclusive<u64>>,
+    ) {
+        let Some(header) =
+            PciHeaderType::try_from_raw(location.read8(PciCommonCfgOffset::HeaderType as u16))
+        else {
+            return;
+        };
+        let offset = PciCommonCfgOffset::Command as u16;
+        let command = location.read16(offset);
+        // Write zero to the Status half of the dword to leave its W1C bits alone.
+        location.write32(offset, u32::from(command & !Command::MEMORY_SPACE.bits()));
+        reservations.extend(
+            BarManager::slots(header.device_type(), location)
+                .filter_map(Result::ok)
+                .filter_map(|(index, raw)| Bar::firmware_memory_range(&location, index, raw)),
+        );
+        // Enumeration restores decoding after it has validated and assigned all BARs.
+    }
+
     /// Returns the PCI device ID.
     pub fn device_id(&self) -> &PciDeviceId {
         &self.device_id
@@ -53,8 +86,56 @@ impl PciCommonDevice {
 
     /// Writes the PCI command.
     pub fn write_command(&self, command: Command) {
-        self.location
-            .write16(PciCommonCfgOffset::Command as u16, command.bits())
+        // Status shares this dword and has write-one-to-clear bits.
+        self.location.write32(
+            PciCommonCfgOffset::Command as u16,
+            u32::from(command.bits()),
+        );
+    }
+
+    /// Enables legacy PCI INTx interrupts.
+    fn enable_intx_interrupt(&self) {
+        self.write_command(self.read_command() & !Command::INTERRUPT_DISABLE)
+    }
+
+    /// Disables legacy PCI INTx interrupts.
+    fn disable_intx_interrupt(&self) {
+        self.write_command(self.read_command() | Command::INTERRUPT_DISABLE)
+    }
+
+    /// Acquires the device's INTx interrupt with delivery masked.
+    ///
+    /// Returns `Ok(None)` if the device has no routable INTx pin.
+    pub(crate) fn acquire_intx(
+        device: &Arc<crate::bus::PciDevice>,
+    ) -> ostd::Result<Option<PciIntx>> {
+        #[cfg(target_arch = "riscv64")]
+        {
+            let Some(line) = crate::arch::intx_irq(&device.location)? else {
+                return Ok(None);
+            };
+            if device.intx_acquired.swap(true, Ordering::Acquire) {
+                return Err(ostd::Error::AccessDenied);
+            }
+            device.disable_intx_interrupt();
+            if let Some(msix) = device.raw_msix_capability()
+                && let Err(error) = msix.disable_for_intx(device)
+            {
+                device.intx_acquired.store(false, Ordering::Release);
+                return Err(error);
+            }
+            device.capabilities.disable_msi(device);
+            Ok(Some(PciIntx {
+                device: Arc::clone(device),
+                line: Some(line),
+            }))
+        }
+
+        #[cfg(not(target_arch = "riscv64"))]
+        {
+            let _ = device;
+            Ok(None)
+        }
     }
 
     /// Reads the PCI status.
@@ -101,6 +182,8 @@ impl PciCommonDevice {
             header_type,
             bar_manager,
             capabilities,
+            #[cfg(target_arch = "riscv64")]
+            intx_acquired: AtomicBool::new(false),
         };
 
         // While setting up the BARs, we need to ensure that
@@ -108,12 +191,55 @@ impl PciCommonDevice {
         // Register before sizing a Base Address register."
         let command_val = device.read_command() | Command::BUS_MASTER;
         device.write_command(command_val - (Command::MEMORY_SPACE | Command::IO_SPACE));
-        device.bar_manager = BarManager::new(device.header_type.device_type(), location);
+        match BarManager::new(device.header_type.device_type(), location) {
+            Ok(bar_manager) => device.bar_manager = bar_manager,
+            Err((index, error)) => {
+                device.write_command(
+                    command_val - (Command::MEMORY_SPACE | Command::IO_SPACE | Command::BUS_MASTER),
+                );
+                ostd::warn!(
+                    "PCI {:?}: cannot set up memory BAR {}: {:?}",
+                    location,
+                    index,
+                    error
+                );
+                return None;
+            }
+        }
         device.write_command(command_val | (Command::MEMORY_SPACE | Command::IO_SPACE));
 
         device.capabilities = RawCapabilities::parse(&device);
 
         Some(device)
+    }
+}
+
+/// Owns a PCI function's INTx activation and its registered IRQ callback.
+pub struct PciIntx {
+    device: Arc<crate::bus::PciDevice>,
+    line: Option<IrqLine>,
+}
+
+impl PciIntx {
+    /// Registers the handler before unmasking INTx at the device.
+    pub fn on_active(
+        &mut self,
+        callback: impl Fn(&ostd::arch::trap::TrapFrame) + Send + Sync + 'static,
+    ) {
+        self.line.as_mut().unwrap().on_active(callback);
+        self.device.enable_intx_interrupt();
+    }
+}
+
+impl Drop for PciIntx {
+    fn drop(&mut self) {
+        self.device.disable_intx_interrupt();
+        // Drop this handle's callbacks before another owner can acquire the function.
+        #[cfg(target_arch = "riscv64")]
+        {
+            drop(self.line.take());
+            self.device.intx_acquired.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -192,38 +318,72 @@ pub struct BarManager {
 impl BarManager {
     /// Gains access to the BAR space and returns `None` if that BAR is absent.
     pub fn bar(&self, idx: u8) -> Option<&Bar> {
-        self.bars[idx as usize].as_ref()
+        self.bars.get(usize::from(idx))?.as_ref()
     }
 
     /// Parses the BAR space by PCI device location.
-    fn new(device_type: PciDeviceType, location: PciDeviceLocation) -> Self {
-        let mut bars = [None, None, None, None, None, None];
+    fn new(
+        device_type: PciDeviceType,
+        location: PciDeviceLocation,
+    ) -> Result<Self, (u8, ostd::Error)> {
+        let manager =
+            mmio::allocate_bars(|allocation| Self::plan(device_type, location, allocation))?;
+        for (index, bar) in manager.bars.iter().enumerate() {
+            if let Some(Bar::Memory(bar)) = bar {
+                bar.program(&location, index as u8);
+            }
+        }
+        Ok(manager)
+    }
 
-        // Determine the maximum number of BARs based on the device type.
+    fn plan(
+        device_type: PciDeviceType,
+        location: PciDeviceLocation,
+        allocation: &mut mmio::BarAllocation<'_>,
+    ) -> Result<Self, (u8, ostd::Error)> {
+        let mut bars = [None, None, None, None, None, None];
+        for slot in Self::slots(device_type, location) {
+            let (index, raw) = match slot {
+                Ok(slot) => slot,
+                Err(index) if cfg!(target_arch = "riscv64") => {
+                    return Err((index, ostd::Error::InvalidArgs));
+                }
+                Err(_) => continue,
+            };
+            match Bar::new(location, index, raw, allocation) {
+                Ok(bar) => bars[index as usize] = bar,
+                Err(error) if cfg!(target_arch = "riscv64") && Bar::is_memory(raw) => {
+                    return Err((index, error));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(Self { bars })
+    }
+
+    fn slots(
+        device_type: PciDeviceType,
+        location: PciDeviceLocation,
+    ) -> impl Iterator<Item = Result<(u8, u32), u8>> {
         let max = match device_type {
             PciDeviceType::GeneralDevice => 6,
             PciDeviceType::PciToPciBridge(_, _, _) => 2,
             PciDeviceType::PciToCardbusBridge => 0,
         };
-        let mut idx = 0;
-        while idx < max {
-            let mut idx_step = 1;
-            let Ok(bar) = Bar::new(location, idx) else {
-                idx += idx_step;
-                continue;
-            };
-
-            if let Bar::Memory(memory_bar) = &bar
-                && memory_bar.address_length() == AddrLen::Bits64
-            {
-                // 64-bit BAR occupies two BAR slots.
-                idx_step += 1;
+        let mut index = 0;
+        core::iter::from_fn(move || {
+            if index >= max {
+                return None;
             }
-
-            bars[idx as usize] = Some(bar);
-            idx += idx_step;
-        }
-
-        Self { bars }
+            let offset = PciGeneralDeviceCfgOffset::Bar0 as u16 + u16::from(index) * 4;
+            let raw = location.read32(offset);
+            let slot = index;
+            index += Bar::slot_width(raw);
+            Some(if index <= max {
+                Ok((slot, raw))
+            } else {
+                Err(slot)
+            })
+        })
     }
 }

@@ -15,7 +15,7 @@ use aster_util::mem_obj_slice::Slice;
 use device_id::{DeviceId, MinorId};
 use ostd::{
     arch::trap::TrapFrame,
-    debug, info,
+    info,
     mm::{PAGE_SIZE, VmIo, dma::DmaStream},
     sync::SpinLock,
 };
@@ -124,7 +124,11 @@ impl aster_block::BlockDevice for BlockDevice {
     fn metadata(&self) -> BlockDeviceMeta {
         BlockDeviceMeta {
             max_nr_segments_per_bio: self.queue.max_nr_segments_per_bio(),
-            nr_sectors: self.device.config_manager.capacity_sectors(),
+            nr_sectors: self
+                .device
+                .config_manager
+                .capacity_sectors()
+                .unwrap_or(self.device.initial_capacity_sectors),
         }
     }
 
@@ -144,6 +148,7 @@ impl aster_block::BlockDevice for BlockDevice {
 #[derive(Debug)]
 struct DeviceInner {
     config_manager: ConfigManager<VirtioBlockConfig>,
+    initial_capacity_sectors: usize,
     features: BlockFeatures,
     queue: SpinLock<VirtQueue>,
     transport: SpinLock<DeviceTransport>,
@@ -160,14 +165,13 @@ impl DeviceInner {
     fn init(mut device_transport: DeviceTransport) -> Result<Arc<Self>, VirtioDeviceError> {
         let config_manager = VirtioBlockConfig::new_manager(device_transport.as_ref());
 
-        let config = config_manager.read_config();
-        debug!("virio_blk_config = {:?}", config);
+        let initial_capacity_sectors = config_manager.capacity_sectors()?;
 
         let features =
             BlockFeatures::negotiated_with_device(device_transport.read_device_features());
 
         let block_size = if features.contains(BlockFeatures::BLK_SIZE) {
-            config_manager.block_size()
+            config_manager.block_size()?
         } else {
             // Fall back to standard sector size SECTOR_SIZE (512 bytes)
             // Reference:
@@ -202,6 +206,7 @@ impl DeviceInner {
 
         let device = Arc::new(Self {
             config_manager,
+            initial_capacity_sectors,
             features,
             queue: SpinLock::new(queue),
             transport: SpinLock::new(device_transport),
@@ -211,14 +216,18 @@ impl DeviceInner {
             submitted_requests: SpinLock::new(BTreeMap::new()),
         });
 
-        let cloned_device = device.clone();
+        let weak_device = Arc::downgrade(&device);
         let handle_irq = move |_: &TrapFrame| {
-            cloned_device.handle_irq();
+            if let Some(device) = weak_device.upgrade() {
+                device.handle_irq();
+            }
         };
 
-        let cloned_device = device.clone();
+        let weak_device = Arc::downgrade(&device);
         let handle_config_change = move |_: &TrapFrame| {
-            cloned_device.handle_config_change();
+            if let Some(device) = weak_device.upgrade() {
+                device.handle_config_change();
+            }
         };
 
         {

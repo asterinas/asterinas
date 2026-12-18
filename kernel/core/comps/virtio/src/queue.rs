@@ -13,13 +13,16 @@ use aster_util::{field_ptr, safe_ptr::SafePtr};
 use bitflags::bitflags;
 use ostd::{
     debug,
-    mm::{HasPaddr, PodOnce, Split, dma::DmaCoherent},
+    mm::{
+        HasPaddr, PodOnce, Split,
+        dma::{DmaCoherent, read_barrier},
+    },
 };
 
 use crate::{
     dma_buf::DmaBuf,
     transport::{
-        ConfigManager, VirtioTransport, VirtioTransportError, pci::legacy::VirtioPciLegacyTransport,
+        QueueNotifier, VirtioTransport, VirtioTransportError, pci::legacy::VirtioPciLegacyTransport,
     },
 };
 
@@ -35,10 +38,10 @@ pub(crate) struct VirtQueue {
     /// Used ring
     used: SafePtr<UsedRing, Arc<DmaCoherent>>,
     /// Notify configuration manager
-    notify_config: ConfigManager<u32>,
+    notifier: QueueNotifier,
 
     /// The index of the queue.
-    queue_idx: u32,
+    queue_idx: u16,
     /// The size of the queue as seen by the device.
     ///
     /// This is the number of slots in the available and used rings. It can be larger than the
@@ -184,6 +187,10 @@ impl VirtQueue {
         debug!("queue_driver start paddr: {:x?}", avail_ring_ptr.paddr());
         debug!("queue_device start paddr: {:x?}", used_ring_ptr.paddr());
 
+        let notifier = transport
+            .queue_notifier(idx)
+            .map_err(CreationError::Transport)?;
+
         transport
             .set_queue(
                 idx,
@@ -215,8 +222,6 @@ impl VirtQueue {
             descs.push(new_desc);
         }
 
-        let notify_config = transport.notify_config(idx as usize);
-
         field_ptr!(&avail_ring_ptr, AvailRing, flags)
             .write_once(&AvailFlags::empty())
             .unwrap();
@@ -225,8 +230,8 @@ impl VirtQueue {
             descs,
             avail: avail_ring_ptr,
             used: used_ring_ptr,
-            notify_config,
-            queue_idx: idx as u32,
+            notifier,
+            queue_idx: idx,
             device_queue_size,
             num_used: 0,
             free_head: Some(0),
@@ -419,6 +424,8 @@ impl VirtQueue {
             if !self.can_pop() {
                 return Err(PopUsedError::NotReady);
             }
+            // The device publishes completion data before advancing used.idx.
+            read_barrier();
 
             let last_used_slot = self.last_used_idx & (self.device_queue_size - 1);
             let element_ptr = {
@@ -496,15 +503,7 @@ impl VirtQueue {
 
     /// Notifies the device that there are available elements.
     pub(crate) fn notify(&mut self) {
-        if self.notify_config.is_modern() {
-            self.notify_config
-                .write_once::<u32>(0, self.queue_idx)
-                .unwrap();
-        } else {
-            self.notify_config
-                .write_once::<u16>(0, self.queue_idx as u16)
-                .unwrap();
-        }
+        self.notifier.notify(self.queue_idx).unwrap();
     }
 
     /// Disables registered callbacks.

@@ -22,6 +22,8 @@ pub mod vendor;
 /// Raw PCI Capabilities.
 #[derive(Debug, Default)]
 pub(super) struct RawCapabilities {
+    #[cfg(target_arch = "riscv64")]
+    msi_ptr: Option<u16>,
     msix: Option<RawCapabilityMsix>,
     vndr: Vec<RawCapabilityVndr>,
 }
@@ -74,7 +76,8 @@ enum CapabilityType {
 
 impl RawCapabilities {
     /// The top of the capability position.
-    const CAPABILITY_TOP: u16 = 0xFC;
+    const CAPABILITY_END: u16 = 0x100;
+    const CAPABILITY_START: u16 = 0x40;
 
     /// Parses the capabilities of the PCI device.
     pub(super) fn parse(dev: &PciCommonDevice) -> Self {
@@ -91,28 +94,33 @@ impl RawCapabilities {
 
         // Read all capability pointers so that it is easy for us to get the length of each
         // capability.
-        while cap_ptr > 0 {
+        while cap_ptr >= Self::CAPABILITY_START && !cap_ptr_vec.contains(&cap_ptr) {
             cap_ptr_vec.push(cap_ptr);
             cap_ptr = (dev.location().read8(cap_ptr + 1) as u16).align_down(align_of::<u32>() as _);
         }
-        cap_ptr_vec.sort();
-
-        // Push the top position so that we can calculate the length of the last capability.
-        cap_ptr_vec.push(Self::CAPABILITY_TOP);
 
         let mut caps = Self::default();
-
-        let length = cap_ptr_vec.len();
-        for i in 0..length - 1 {
-            let cap_ptr = cap_ptr_vec[i];
-            let next_ptr = cap_ptr_vec[i + 1];
+        for &cap_ptr in &cap_ptr_vec {
+            // The linked list describes preference order, which can differ from
+            // the layout used to bound accesses to each capability.
+            let end = cap_ptr_vec
+                .iter()
+                .copied()
+                .filter(|&next| next > cap_ptr)
+                .min()
+                .unwrap_or(Self::CAPABILITY_END);
+            let length = end - cap_ptr;
             let raw_cap_type = dev.location().read8(cap_ptr);
 
             let Ok(cap_type) = CapabilityType::try_from(raw_cap_type) else {
                 continue;
             };
             match cap_type {
-                CapabilityType::Msix => {
+                #[cfg(target_arch = "riscv64")]
+                CapabilityType::Msi if length >= 4 && caps.msi_ptr.is_none() => {
+                    caps.msi_ptr = Some(cap_ptr);
+                }
+                CapabilityType::Msix if length >= 12 => {
                     // "More than one MSI-X Capability structure per Function is prohibited."
                     if caps.msix.is_some() {
                         ostd::warn!(
@@ -124,14 +132,27 @@ impl RawCapabilities {
                     caps.msix = Some(RawCapabilityMsix::parse(dev, cap_ptr));
                 }
                 CapabilityType::Vndr => {
-                    caps.vndr
-                        .push(RawCapabilityVndr::new(cap_ptr, next_ptr - cap_ptr));
+                    caps.vndr.push(RawCapabilityVndr::new(cap_ptr, length));
                 }
                 _ => {}
             }
         }
 
         caps
+    }
+
+    #[cfg(target_arch = "riscv64")]
+    pub(super) fn disable_msi(&self, device: &PciCommonDevice) {
+        if let Some(ptr) = self.msi_ptr {
+            const MESSAGE_CONTROL: u16 = 2;
+            const MSI_ENABLE: u16 = 1;
+            let offset = ptr + MESSAGE_CONTROL;
+            let location = device.location();
+            let control = location.read16(offset);
+            if control & MSI_ENABLE != 0 {
+                location.write16(offset, control & !MSI_ENABLE);
+            }
+        }
     }
 
     /// Returns the raw MSI-X capability, if present.
