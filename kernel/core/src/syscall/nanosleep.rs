@@ -84,7 +84,9 @@ fn do_clock_nanosleep(
             ClockId::CLOCK_THREAD_CPUTIME_ID
             | ClockId::CLOCK_MONOTONIC_RAW
             | ClockId::CLOCK_REALTIME_COARSE
-            | ClockId::CLOCK_MONOTONIC_COARSE => {
+            | ClockId::CLOCK_MONOTONIC_COARSE
+            | ClockId::CLOCK_REALTIME_ALARM
+            | ClockId::CLOCK_BOOTTIME_ALARM => {
                 return Err(errno!(EOPNOTSUPP, "unsupported clock ID"));
             }
         }
