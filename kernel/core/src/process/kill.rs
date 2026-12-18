@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     prelude::*,
-    process::{credentials::capabilities::CapSet, posix_thread::PosixThread},
+    process::{ResourceType, credentials::capabilities::CapSet, posix_thread::PosixThread},
     security::lsm::hooks as lsm_hooks,
     thread::Tid,
 };
@@ -28,6 +28,7 @@ pub(crate) fn kill(pid: Pid, signal: Option<Box<dyn Signal>>, ctx: &Context) -> 
 
         if !ctx.posix_thread.has_signal_blocked(signal.num()) {
             // Killing the current thread does not raise any permission issues.
+            check_sigpending_limit(ctx.posix_thread, signal.as_ref())?;
             ctx.posix_thread.enqueue_signal(signal);
             return Ok(());
         }
@@ -117,6 +118,7 @@ pub(crate) fn tgkill(
     if let Some(signal) = signal {
         // We've checked the permission issues above.
         // FIXME: We should take some lock while checking the permission to avoid race conditions.
+        check_sigpending_limit(target_posix_thread, signal.as_ref())?;
         target_posix_thread.enqueue_signal(signal);
     }
 
@@ -155,7 +157,37 @@ fn kill_process(process: &Process, signal: Option<Box<dyn Signal>>, ctx: &Contex
     check_signal_perm(target_main_thread.as_posix_thread().unwrap(), ctx, signum)?;
 
     if let Some(signal) = signal {
+        check_sigpending_limit(
+            target_main_thread.as_posix_thread().unwrap(),
+            signal.as_ref(),
+        )?;
         process.enqueue_signal(signal);
+    }
+
+    Ok(())
+}
+
+/// Checks that queueing `signal` for `target` stays within `RLIMIT_SIGPENDING`.
+///
+/// Only queued signals (real-time signals) are accounted. Linux reports
+/// `EAGAIN` once the number of pending signals of the target reaches its
+/// `RLIMIT_SIGPENDING`.
+fn check_sigpending_limit(target: &PosixThread, signal: &dyn Signal) -> Result<()> {
+    if signal.num().is_std() {
+        return Ok(());
+    }
+
+    let process = target.process();
+    let limit = process
+        .resource_limits()
+        .get_rlimit(ResourceType::RLIMIT_SIGPENDING)
+        .get_cur();
+    let pending = target.sig_queues().count() + process.sig_queues().count();
+    if pending as u64 >= limit {
+        return Err(errno!(
+            EAGAIN,
+            "the number of pending signals reaches RLIMIT_SIGPENDING"
+        ));
     }
 
     Ok(())
