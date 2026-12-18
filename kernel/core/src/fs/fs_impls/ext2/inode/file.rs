@@ -127,11 +127,9 @@ impl Inode {
         }
 
         let old_size = inner.file_size();
-        if new_size == old_size {
-            return Ok(());
-        }
-
-        if new_size < old_size {
+        if new_size <= old_size {
+            // Shrink even if the size is unchanged to free blocks preallocated
+            // beyond EOF by `FALLOC_FL_KEEP_SIZE`.
             inner.shrink(new_size)?;
         } else {
             inner.expand(&fs, new_size)?;

@@ -114,3 +114,22 @@ FN_TEST(fallocate_keep_size_within)
 	TEST_SUCC(unlink(path));
 }
 END_TEST()
+
+FN_TEST(fallocate_keep_size_truncate)
+{
+	const char *path = BASE_DIR "/keep_size_truncate";
+	struct stat st;
+
+	int fd = TEST_SUCC(open(path, O_CREAT | O_RDWR, 0644));
+	TEST_SUCC(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, BLOCK_SIZE * 2));
+	TEST_RES(fstat(fd, &st), st.st_size == 0 && st.st_blocks > 0);
+
+	// Truncating to the current size still frees the blocks preallocated
+	// beyond EOF.
+	TEST_SUCC(ftruncate(fd, 0));
+	TEST_RES(fstat(fd, &st), st.st_size == 0 && st.st_blocks == 0);
+
+	TEST_SUCC(close(fd));
+	TEST_SUCC(unlink(path));
+}
+END_TEST()
