@@ -327,7 +327,19 @@ impl Socket for UnixStreamSocket {
 
     fn connect(&self, socket_addr: SocketAddr) -> Result<()> {
         let remote_addr = UnixSocketAddr::try_from(socket_addr)?.connect()?;
-        let backlog = get_backlog(&remote_addr)?;
+        let backlog = match get_backlog(&remote_addr) {
+            Ok(backlog) => backlog,
+            Err(err) => {
+                // A datagram socket bound to the address is a socket of a
+                // different type, which Linux reports as `EPROTOTYPE`.
+                if err.error() == Errno::ECONNREFUSED
+                    && crate::net::socket::unix::datagram::is_bound_at(&remote_addr)
+                {
+                    return Err(errno!(EPROTOTYPE, "the remote socket is a datagram socket"));
+                }
+                return Err(err);
+            }
+        };
 
         if self.is_nonblocking() {
             self.try_connect(&backlog)

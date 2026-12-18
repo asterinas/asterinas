@@ -43,6 +43,11 @@ struct Message {
     src: UnixSocketAddr,
 }
 
+/// Returns whether a datagram socket is bound to the address.
+pub(in crate::net::socket::unix) fn is_bound_at(addr: &UnixSocketAddrKey) -> bool {
+    QUEUE_TABLE.get_queue(addr).is_some()
+}
+
 impl MessageQueue {
     /// Looks up a message queue bound to the specific address in the global table.
     pub(super) fn lookup_bound(addr: &UnixSocketAddrKey) -> Result<Arc<MessageQueue>> {
