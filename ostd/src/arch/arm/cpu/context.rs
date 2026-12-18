@@ -152,7 +152,7 @@ impl CpuTrap {
         const ESR_WNR: usize = 1 << 6;
 
         // EC, bits[31:26]: The Exception class field.
-        let exception = match esr_el1 >> 26 {
+        let exception = match (esr_el1 >> 26) & 0x3f {
             0b000001 => CpuException::WfiInstruction,
             0b000111 => CpuException::FpuInstruction,
             0b001110 => CpuException::IllegalState,
