@@ -12,7 +12,7 @@ use crate::{
     context::current_userspace,
     prelude::*,
     process::{
-        TermStatus,
+        Process, TermStatus,
         exit::{drop_after, exit_process},
         pid_table,
         signal::{constants::SIGKILL, signals::kernel::KernelSignal},
@@ -61,6 +61,8 @@ fn exit_internal(
     let posix_process = posix_thread.process();
 
     let is_last_thread = {
+        // Lock order: children -> tasks -> child's parent -> thread child PIDs.
+        let children = posix_process.children().lock();
         let mut tasks = posix_process.tasks().lock();
         let has_exited_group = tasks.has_exited_group();
         let in_evecve = tasks.in_execve();
@@ -85,6 +87,8 @@ fn exit_internal(
         }
         current_thread.exit();
 
+        // remove_exited wakes execve, which must see all adopted children.
+        Process::reparent_thread_children(children.as_ref().unwrap(), &tasks, current_thread);
         tasks.remove_exited(&current_task)
     };
 

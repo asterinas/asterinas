@@ -31,6 +31,7 @@ use crate::{
 
 mod auxv;
 mod cgroup;
+mod children;
 mod cmdline;
 mod comm;
 mod environ;
@@ -104,6 +105,12 @@ impl TidDirOps {
         Some((thread, process))
     }
 
+    const THREAD_ONLY_ENTRIES: &'static [StaticEntryWithOps<TidDirOps>] = &[(
+        "children",
+        InodeType::File,
+        children::ChildrenFileOps::new_inode,
+    )];
+
     const STATIC_ENTRIES: &'static [StaticEntryWithOps<TidDirOps>] = &[
         ("auxv", InodeType::File, AuxvFileOps::new_inode),
         ("cgroup", InodeType::File, CgroupFileOps::new_inode),
@@ -145,6 +152,13 @@ impl ProcDirOps for TidDirOps {
             return Err(errno!(ENOENT, "the thread or the process does not exist"));
         };
 
+        if let Some(child) =
+            lookup_child_from_table(name, Self::THREAD_ONLY_ENTRIES, |new_inode_fn| {
+                new_inode_fn(self, this_dir.this_weak().clone())
+            })
+        {
+            return Ok(child);
+        }
         self.lookup_static_child(this_dir.this_weak().clone(), name)
     }
 
@@ -156,7 +170,10 @@ impl ProcDirOps for TidDirOps {
             return Err(errno!(ENOENT, "the thread or the process does not exist"));
         };
 
-        visit_listed_entries(offset, self.static_listed_entries(), visit_fn)
+        let entries = self
+            .static_listed_entries()
+            .chain(listed_entries_from_table(Self::THREAD_ONLY_ENTRIES));
+        visit_listed_entries(offset, entries, visit_fn)
     }
 
     fn revalidation_policy(&self) -> RevalidationPolicy {
