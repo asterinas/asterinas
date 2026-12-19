@@ -3,10 +3,13 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <limits.h>
 #include <linux/futex.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -17,9 +20,10 @@
 
 #include "../../common/test.h"
 
-#define EXEC_CHILD_ENV "ROBUST_LIST_EXEC_CHILD"
+#define EXEC_CHILD_ENV "ROBUST_LIST_EXEC_OLD_HEAD"
 #define UNMAPPED_SENTINEL \
 	((struct robust_list_head *)(uintptr_t)0xdeadbeef0000ULL)
+#define KERNEL_BAD_ADDR ((uintptr_t)0xffff800000000000ULL)
 
 static pid_t raw_gettid(void)
 {
@@ -29,6 +33,12 @@ static pid_t raw_gettid(void)
 static long sys_set_robust_list(struct robust_list_head *head, size_t len)
 {
 	return syscall(SYS_set_robust_list, head, len);
+}
+
+static long sys_get_robust_list(int pid, struct robust_list_head **head_ptr,
+				size_t *len_ptr)
+{
+	return syscall(SYS_get_robust_list, pid, head_ptr, len_ptr);
 }
 
 static long sys_futex(uint32_t *uaddr, int op, uint32_t val,
@@ -46,8 +56,22 @@ static void init_empty_head(struct robust_list_head *head)
 
 FN_SETUP(exec_child_check)
 {
-	if (getenv(EXEC_CHILD_ENV))
-		_exit(EXIT_SUCCESS);
+	const char *old_head_env = getenv(EXEC_CHILD_ENV);
+	if (!old_head_env)
+		return;
+
+	uintptr_t old_head = (uintptr_t)strtoull(old_head_env, NULL, 16);
+	struct robust_list_head *head = UNMAPPED_SENTINEL;
+	size_t len = 0;
+
+	// glibc registers its own TLS `robust_list_head` before constructors
+	// run, so check that the old pre-exec head is gone here; the parent
+	// checks `shared->tid_entry.futex_word` (`FUTEX_OWNER_DIED`) to verify
+	// that robust list cleanup ran during `execve`.
+	CHECK_WITH(sys_get_robust_list(0, &head, &len),
+		   _ret == 0 && len == sizeof(*head) &&
+			   (uintptr_t)head != old_head);
+	_exit(EXIT_SUCCESS);
 }
 END_SETUP()
 
@@ -358,8 +382,11 @@ static void exec_with_robust_futex(struct shared_exec_robust *shared,
 	CHECK_WITH(sys_set_robust_list(&shared->head, sizeof(shared->head)),
 		   _ret == 0);
 
+	char env_buf[64];
+	snprintf(env_buf, sizeof(env_buf), EXEC_CHILD_ENV "=%lx",
+		 (unsigned long)(uintptr_t)&shared->head);
 	char *const argv[] = { "robust_list", NULL };
-	char *const envp[] = { EXEC_CHILD_ENV "=1", NULL };
+	char *const envp[] = { env_buf, NULL };
 	CHECK(execve("/proc/self/exe", argv, envp));
 }
 
@@ -433,5 +460,433 @@ FN_TEST(execve_wakes_robust_list)
 #endif
 
 	TEST_SUCC(munmap(shared, sizeof(*shared)));
+}
+END_TEST()
+
+FN_TEST(set_and_get_basic)
+{
+	struct robust_list_head *orig_head = NULL;
+	size_t orig_len = 0;
+	CHECK_WITH(sys_get_robust_list(0, &orig_head, &orig_len),
+		   _ret == 0 && orig_len == sizeof(*orig_head));
+
+	struct robust_list_head head;
+	init_empty_head(&head);
+
+	struct robust_list_head *out_head = UNMAPPED_SENTINEL;
+	size_t out_len = 0;
+
+	// Storing NULL must succeed and be readable back.
+	TEST_RES(sys_set_robust_list(NULL, sizeof(head)), _ret == 0);
+	TEST_RES(sys_get_robust_list(0, &out_head, &out_len),
+		 _ret == 0 && out_head == NULL && out_len == sizeof(head));
+
+	// Round-trip via pid=0 and pid=gettid().
+	TEST_RES(sys_set_robust_list(&head, sizeof(head)), _ret == 0);
+	out_head = NULL;
+	out_len = 0;
+	TEST_RES(sys_get_robust_list(0, &out_head, &out_len),
+		 _ret == 0 && out_head == &head && out_len == sizeof(head));
+
+	out_head = NULL;
+	out_len = 0;
+	TEST_RES(sys_get_robust_list(raw_gettid(), &out_head, &out_len),
+		 _ret == 0 && out_head == &head && out_len == sizeof(head));
+
+	// Unmapped pointer is accepted without dereferencing and returned
+	// verbatim.
+	TEST_RES(sys_set_robust_list(UNMAPPED_SENTINEL, sizeof(head)),
+		 _ret == 0);
+	out_head = NULL;
+	out_len = 0;
+	TEST_RES(sys_get_robust_list(0, &out_head, &out_len),
+		 _ret == 0 && out_head == UNMAPPED_SENTINEL &&
+			 out_len == sizeof(head));
+
+	// Upper 32 bits of the pid register are ignored (32-bit int
+	// truncation).
+	out_head = NULL;
+	out_len = 0;
+	TEST_RES(syscall(SYS_get_robust_list, (unsigned long)0x100000000ULL,
+			 &out_head, &out_len),
+		 _ret == 0 && out_head == UNMAPPED_SENTINEL &&
+			 out_len == sizeof(head));
+
+	// Invalid lengths fail with EINVAL and do not alter the stored pointer.
+	TEST_ERRNO(sys_set_robust_list(&head, 0), EINVAL);
+	TEST_ERRNO(sys_set_robust_list(&head, sizeof(head) - 1), EINVAL);
+	TEST_ERRNO(sys_set_robust_list(&head, sizeof(head) + 1), EINVAL);
+	TEST_ERRNO(sys_set_robust_list(&head, (size_t)-1), EINVAL);
+
+	out_head = NULL;
+	out_len = 0;
+	TEST_RES(sys_get_robust_list(0, &out_head, &out_len),
+		 _ret == 0 && out_head == UNMAPPED_SENTINEL &&
+			 out_len == sizeof(head));
+
+	CHECK_WITH(sys_set_robust_list(orig_head, sizeof(*orig_head)),
+		   _ret == 0);
+}
+END_TEST()
+
+struct sibling_thread_ctx {
+	pthread_barrier_t ready;
+	pthread_barrier_t done;
+	pid_t main_tid;
+	struct robust_list_head *main_head;
+	pid_t worker_tid;
+	struct robust_list_head worker_head;
+	int worker_ok;
+};
+
+static void *sibling_thread_fn(void *arg)
+{
+	struct sibling_thread_ctx *ctx = arg;
+	struct robust_list_head *orig_head = NULL;
+	size_t orig_len = 0;
+
+	init_empty_head(&ctx->worker_head);
+	ctx->worker_tid = raw_gettid();
+
+	CHECK_WITH(sys_get_robust_list(0, &orig_head, &orig_len),
+		   _ret == 0 && orig_len == sizeof(*orig_head));
+	CHECK_WITH(sys_set_robust_list(&ctx->worker_head,
+				       sizeof(ctx->worker_head)),
+		   _ret == 0);
+
+	pthread_barrier_wait(&ctx->ready);
+
+	struct robust_list_head *seen = NULL;
+	size_t len = 0;
+	if (sys_get_robust_list(ctx->main_tid, &seen, &len) == 0 &&
+	    seen == ctx->main_head && len == sizeof(*seen))
+		ctx->worker_ok = 1;
+
+	pthread_barrier_wait(&ctx->done);
+
+	CHECK_WITH(sys_set_robust_list(orig_head, sizeof(*orig_head)),
+		   _ret == 0);
+	return NULL;
+}
+
+// Polls `get_robust_list` until an exiting non-main thread's TID is unhashed.
+// `pthread_join` returns as soon as `clear_child_tid` is woken, before TID
+// removal completes on both Linux and Asterinas. Any transient success must
+// already observe a cleared NULL head because robust list cleanup runs first.
+static long wait_for_thread_esrch(pid_t tid, struct robust_list_head **head_ptr,
+				  size_t *len_ptr, int *cleared_ok)
+{
+	long ret = 0;
+
+	*cleared_ok = 1;
+	for (int i = 0; i < 1000; i++) {
+		*head_ptr = UNMAPPED_SENTINEL;
+		*len_ptr = 0;
+		errno = 0;
+		ret = sys_get_robust_list(tid, head_ptr, len_ptr);
+		if (ret != 0)
+			return ret;
+		if (*head_ptr != NULL || *len_ptr != sizeof(**head_ptr))
+			*cleared_ok = 0;
+		usleep(1000);
+	}
+
+	errno = 0;
+	return ret;
+}
+
+FN_TEST(pthread_isolation_and_cross_thread_read)
+{
+	struct robust_list_head *orig_head = NULL;
+	size_t orig_len = 0;
+	CHECK_WITH(sys_get_robust_list(0, &orig_head, &orig_len),
+		   _ret == 0 && orig_len == sizeof(*orig_head));
+
+	struct robust_list_head main_head;
+	init_empty_head(&main_head);
+	CHECK_WITH(sys_set_robust_list(&main_head, sizeof(main_head)),
+		   _ret == 0);
+
+	struct sibling_thread_ctx ctx = { 0 };
+	ctx.main_tid = raw_gettid();
+	ctx.main_head = &main_head;
+	TEST_SUCC(pthread_barrier_init(&ctx.ready, NULL, 2));
+	TEST_SUCC(pthread_barrier_init(&ctx.done, NULL, 2));
+
+	pthread_t th;
+	TEST_SUCC(pthread_create(&th, NULL, sibling_thread_fn, &ctx));
+	TEST_SUCC(pthread_barrier_wait(&ctx.ready));
+
+	struct robust_list_head *out_head = NULL;
+	size_t out_len = 0;
+	TEST_RES(sys_get_robust_list(ctx.worker_tid, &out_head, &out_len),
+		 _ret == 0 && out_head == &ctx.worker_head &&
+			 out_len == sizeof(ctx.worker_head));
+
+	TEST_SUCC(pthread_barrier_wait(&ctx.done));
+	TEST_SUCC(pthread_join(th, NULL));
+	TEST_RES(ctx.worker_ok, _ret == 1);
+
+	// After a non-main thread exits, poll until its TID is removed and
+	// yields ESRCH, verifying that any transient read already sees NULL.
+	int cleared_ok = 1;
+	TEST_ERRNO(wait_for_thread_esrch(ctx.worker_tid, &out_head, &out_len,
+					 &cleared_ok),
+		   ESRCH);
+	TEST_RES(cleared_ok, _ret == 1);
+
+	TEST_SUCC(pthread_barrier_destroy(&ctx.ready));
+	TEST_SUCC(pthread_barrier_destroy(&ctx.done));
+	CHECK_WITH(sys_set_robust_list(orig_head, sizeof(*orig_head)),
+		   _ret == 0);
+}
+END_TEST()
+
+FN_TEST(fork_isolation_and_cross_process_read)
+{
+	struct robust_list_head *orig_head = NULL;
+	size_t orig_len = 0;
+	CHECK_WITH(sys_get_robust_list(0, &orig_head, &orig_len),
+		   _ret == 0 && orig_len == sizeof(*orig_head));
+
+	struct robust_list_head parent_head;
+	init_empty_head(&parent_head);
+	CHECK_WITH(sys_set_robust_list(&parent_head, sizeof(parent_head)),
+		   _ret == 0);
+
+	// Use raw clone(SIGCHLD) so libc's fork wrapper does not register a new
+	// robust list before we inspect the kernel's post-fork state.
+	pid_t raw_child = CHECK(syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0));
+	if (raw_child == 0) {
+		struct robust_list_head *h = UNMAPPED_SENTINEL;
+		size_t l = 0;
+		if (sys_get_robust_list(0, &h, &l) != 0 || h != NULL ||
+		    l != sizeof(*h))
+			_exit(1);
+		_exit(0);
+	}
+	int status = 0;
+	TEST_RES(waitpid(raw_child, &status, 0),
+		 _ret == raw_child && WIFEXITED(status) &&
+			 WEXITSTATUS(status) == 0);
+
+	// Verify bidirectional same-UID cross-process reads.
+	int p2c[2], c2p[2];
+	TEST_SUCC(pipe(p2c));
+	TEST_SUCC(pipe(c2p));
+
+	pid_t parent_pid = getpid();
+	pid_t child = CHECK(fork());
+	if (child == 0) {
+		close(p2c[1]);
+		close(c2p[0]);
+
+		struct robust_list_head child_head;
+		init_empty_head(&child_head);
+		CHECK_WITH(sys_set_robust_list(&child_head, sizeof(child_head)),
+			   _ret == 0);
+
+		struct robust_list_head *seen = NULL;
+		size_t len = 0;
+		CHECK_WITH(sys_get_robust_list(parent_pid, &seen, &len),
+			   _ret == 0 && seen == &parent_head &&
+				   len == sizeof(parent_head));
+
+		uintptr_t addr = (uintptr_t)&child_head;
+		CHECK_WITH(write(c2p[1], &addr, sizeof(addr)),
+			   _ret == (ssize_t)sizeof(addr));
+
+		char go = 0;
+		CHECK_WITH(read(p2c[0], &go, 1), _ret == 1);
+		_exit(0);
+	}
+
+	close(p2c[0]);
+	close(c2p[1]);
+
+	uintptr_t child_addr = 0;
+	CHECK_WITH(read(c2p[0], &child_addr, sizeof(child_addr)),
+		   _ret == (ssize_t)sizeof(child_addr));
+
+	struct robust_list_head *out_head = NULL;
+	size_t out_len = 0;
+	TEST_RES(sys_get_robust_list(child, &out_head, &out_len),
+		 _ret == 0 && (uintptr_t)out_head == child_addr &&
+			 out_len == sizeof(*out_head));
+
+	char go = 1;
+	CHECK_WITH(write(p2c[1], &go, 1), _ret == 1);
+	close(p2c[1]);
+	close(c2p[0]);
+
+	TEST_RES(waitpid(child, &status, 0), _ret == child &&
+						     WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+
+	CHECK_WITH(sys_set_robust_list(orig_head, sizeof(*orig_head)),
+		   _ret == 0);
+}
+END_TEST()
+
+FN_TEST(permission_checks)
+{
+	SKIP_TEST_IF(geteuid() != 0);
+
+	int p2c[2], c2p[2];
+	TEST_SUCC(pipe(p2c));
+	TEST_SUCC(pipe(c2p));
+
+	pid_t child = CHECK(fork());
+	if (child == 0) {
+		close(p2c[1]);
+		close(c2p[0]);
+
+		struct robust_list_head child_head;
+		init_empty_head(&child_head);
+		CHECK_WITH(sys_set_robust_list(&child_head, sizeof(child_head)),
+			   _ret == 0);
+
+		CHECK(setgid(1000));
+		CHECK(setuid(1000));
+
+		// Unprivileged thread cannot read init's robust list.
+		struct robust_list_head *h = NULL;
+		size_t l = 0;
+		if (sys_get_robust_list(1, &h, &l) != -1 || errno != EPERM)
+			_exit(1);
+
+		// EPERM must precede EFAULT on invalid output pointers.
+		if (sys_get_robust_list(1, NULL, NULL) != -1 || errno != EPERM)
+			_exit(2);
+
+		uintptr_t addr = (uintptr_t)&child_head;
+		CHECK_WITH(write(c2p[1], &addr, sizeof(addr)),
+			   _ret == (ssize_t)sizeof(addr));
+
+		char go = 0;
+		CHECK_WITH(read(p2c[0], &go, 1), _ret == 1);
+		_exit(0);
+	}
+
+	close(p2c[0]);
+	close(c2p[1]);
+
+	uintptr_t child_addr = 0;
+	CHECK_WITH(read(c2p[0], &child_addr, sizeof(child_addr)),
+		   _ret == (ssize_t)sizeof(child_addr));
+
+	// Root (with CAP_SYS_PTRACE) can inspect an unprivileged child's list.
+	struct robust_list_head *out_head = NULL;
+	size_t out_len = 0;
+	TEST_RES(sys_get_robust_list(child, &out_head, &out_len),
+		 _ret == 0 && (uintptr_t)out_head == child_addr &&
+			 out_len == sizeof(*out_head));
+
+	char go = 1;
+	CHECK_WITH(write(p2c[1], &go, 1), _ret == 1);
+	close(p2c[1]);
+	close(c2p[0]);
+
+	int status = 0;
+	TEST_RES(waitpid(child, &status, 0), _ret == child &&
+						     WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+}
+END_TEST()
+
+FN_TEST(esrch_and_zombie_lifecycle)
+{
+	struct robust_list_head *out_head = UNMAPPED_SENTINEL;
+	size_t out_len = 0;
+
+	// Negative and unused PIDs return ESRCH (not EINVAL), before EFAULT.
+	TEST_ERRNO(sys_get_robust_list(-1, &out_head, &out_len), ESRCH);
+	TEST_ERRNO(sys_get_robust_list(INT_MIN, &out_head, &out_len), ESRCH);
+	TEST_ERRNO(sys_get_robust_list(INT_MAX, &out_head, &out_len), ESRCH);
+	TEST_ERRNO(sys_get_robust_list(-1, NULL, NULL), ESRCH);
+	TEST_ERRNO(sys_get_robust_list(INT_MIN, NULL, NULL), ESRCH);
+	TEST_ERRNO(sys_get_robust_list(INT_MAX, NULL, NULL), ESRCH);
+
+	// A zombie main thread remains queryable with head=NULL until reaped.
+	pid_t child = CHECK(fork());
+	if (child == 0) {
+		struct robust_list_head child_head;
+		init_empty_head(&child_head);
+		CHECK_WITH(sys_set_robust_list(&child_head, sizeof(child_head)),
+			   _ret == 0);
+		_exit(0);
+	}
+
+	siginfo_t info = { 0 };
+	TEST_SUCC(waitid(P_PID, child, &info, WNOWAIT | WEXITED));
+
+	out_head = UNMAPPED_SENTINEL;
+	out_len = 0;
+	TEST_RES(sys_get_robust_list(child, &out_head, &out_len),
+		 _ret == 0 && out_head == NULL && out_len == sizeof(*out_head));
+
+	int status = 0;
+	TEST_RES(waitpid(child, &status, 0), _ret == child &&
+						     WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+
+	// Once reaped, the same PID returns ESRCH.
+	TEST_ERRNO(sys_get_robust_list(child, &out_head, &out_len), ESRCH);
+}
+END_TEST()
+
+FN_TEST(efault_and_write_order)
+{
+	long page_size = CHECK(sysconf(_SC_PAGESIZE));
+
+	void *prot_none = TEST_RES(mmap(NULL, page_size, PROT_NONE,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+				   _ret != MAP_FAILED);
+	void *prot_read = TEST_RES(mmap(NULL, page_size, PROT_READ,
+					MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+				   _ret != MAP_FAILED);
+	void *unmapped = TEST_RES(mmap(NULL, page_size, PROT_READ | PROT_WRITE,
+				       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+				  _ret != MAP_FAILED);
+	TEST_SUCC(munmap(unmapped, page_size));
+
+	uintptr_t bad_addrs[] = {
+		0,
+		(uintptr_t)prot_none,
+		(uintptr_t)prot_read,
+		(uintptr_t)unmapped,
+		KERNEL_BAD_ADDR,
+	};
+
+	for (size_t i = 0; i < sizeof(bad_addrs) / sizeof(bad_addrs[0]); i++) {
+		struct robust_list_head *head_out =
+			(struct robust_list_head *)(uintptr_t)0x1234;
+		TEST_ERRNO(sys_get_robust_list(0, &head_out,
+					       (size_t *)bad_addrs[i]),
+			   EFAULT);
+		// `len_ptr` faults first, so `head_out` must remain untouched.
+		TEST_RES((uintptr_t)head_out, _ret == 0x1234);
+
+		size_t len_out = 0x1234;
+		TEST_ERRNO(sys_get_robust_list(
+				   0, (struct robust_list_head **)bad_addrs[i],
+				   &len_out),
+			   EFAULT);
+		// `len_ptr` is written before `head_ptr` faults.
+		TEST_RES(len_out, _ret == sizeof(struct robust_list_head));
+	}
+
+	// Freshly mapped demand-paged writable page succeeds.
+	void *fresh = TEST_RES(mmap(NULL, page_size, PROT_READ | PROT_WRITE,
+				    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0),
+			       _ret != MAP_FAILED);
+	struct robust_list_head **fresh_head = fresh;
+	size_t *fresh_len = (size_t *)((char *)fresh + 64);
+	TEST_RES(sys_get_robust_list(0, fresh_head, fresh_len),
+		 _ret == 0 && *fresh_len == sizeof(struct robust_list_head));
+
+	TEST_SUCC(munmap(fresh, page_size));
+	TEST_SUCC(munmap(prot_read, page_size));
+	TEST_SUCC(munmap(prot_none, page_size));
 }
 END_TEST()

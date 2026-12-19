@@ -343,6 +343,11 @@ impl PosixThread {
         self.exit_code.load(Ordering::Relaxed)
     }
 
+    /// Returns the user-space pointer to the thread's robust futex list head, or `0` if unset.
+    pub(crate) fn robust_list(&self) -> Vaddr {
+        self.robust_list.load(Ordering::Acquire)
+    }
+
     /// Sets the user-space pointer to the thread's robust futex list head.
     pub(crate) fn set_robust_list(&self, head_ptr: Vaddr) {
         self.robust_list.store(head_ptr, Ordering::Release);
