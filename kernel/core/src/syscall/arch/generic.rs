@@ -168,6 +168,7 @@ macro_rules! import_generic_syscall_entries {
             timerfd_create::sys_timerfd_create,
             timerfd_gettime::sys_timerfd_gettime,
             timerfd_settime::sys_timerfd_settime,
+            times::sys_times,
             truncate::{sys_ftruncate, sys_truncate},
             umask::sys_umask,
             umount::sys_umount,
@@ -245,6 +246,7 @@ macro_rules! define_syscalls_with_generic_syscall_table {
             SYS_PIVOT_ROOT = 41              => sys_pivot_root(args[..2]);
             SYS_STATFS = 43                  => sys_statfs(args[..2]);
             SYS_FSTATFS = 44                 => sys_fstatfs(args[..2]);
+            SYS_TIMES = 153                  => sys_times(args[..1]);
             SYS_TRUNCATE = 45                => sys_truncate(args[..2]);
             SYS_FTRUNCATE = 46               => sys_ftruncate(args[..2]);
             SYS_FALLOCATE = 47               => sys_fallocate(args[..4]);
