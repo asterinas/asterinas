@@ -55,7 +55,12 @@ XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test.img
 XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch.img
 XFSTESTS_FS_TYPE ?= ext2
 XFSTESTS_DISK_SIZE ?= 12G
+EROFS_TEST_IMAGE := $(BUILD_DIR)/erofs_test.img
+EROFS_SCRATCH_IMAGE := $(BUILD_DIR)/erofs_scratch.img
+EROFS_MATERIALS_IMAGE := $(BUILD_DIR)/erofs_materials.img
+EROFS_DISK_SIZE ?= 1G
 include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
+include $(CUR_DIR)/src/conformance/erofs_tests/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
 ifeq ($(BENCHMARK), none)
@@ -97,6 +102,8 @@ ifeq ($(TARGET_ARCH), loongarch64)
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE)
 else ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
+else ifeq ($(EROFS_NEEDS_BLOCK_DEVICES), true)
+data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) erofs-disk-images
 else
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
 endif
@@ -160,6 +167,7 @@ x86_64_pkgs:
 		-A conformance.ltp \
 		-A conformance.pjdfstest \
 		-A conformance.xfstests \
+		-A conformance.erofs \
 		-A regression.package
 
 # Prebuild riscv64 packages
@@ -248,6 +256,24 @@ $(XFSTESTS_SCRATCH_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@truncate -s $(XFSTESTS_DISK_SIZE) $@
 	@$(XFSTESTS_MKFS) $@
+
+.PHONY: erofs-disk-images
+erofs-disk-images:
+	@mkdir -p $(BUILD_DIR)
+	@nix-build nix -A conformance.erofsHost --out-link $(BUILD_DIR)/erofs-host-tools $(NIX_QUIET)
+	@$(BUILD_DIR)/erofs-host-tools/erofs/prepare.sh "$(EROFS_MATERIALS_IMAGE)" "$(CONFORMANCE_TEST_SELECTOR)"
+	@set -e; \
+	size_file=$$(mktemp "$(BUILD_DIR)/.erofs-disk-size.XXXXXX"); \
+	trap 'rm -f "$$size_file"' EXIT; \
+	truncate -s $(EROFS_DISK_SIZE) "$$size_file"; \
+	size_bytes=$$(stat -c %s "$$size_file"); \
+	rm -f "$$size_file"; \
+	trap - EXIT; \
+	for image in $(EROFS_TEST_IMAGE) $(EROFS_SCRATCH_IMAGE); do \
+		if [ ! -f "$$image" ] || [ "$$(stat -c %s "$$image")" -ne "$$size_bytes" ]; then \
+			truncate -s $(EROFS_DISK_SIZE) "$$image"; \
+		fi; \
+	done
 
 .PHONY: format
 format:
