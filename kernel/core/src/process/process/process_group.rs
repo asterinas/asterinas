@@ -3,7 +3,10 @@
 use alloc::collections::btree_map::Values;
 
 use super::{BOOTSTRAP_PGID, BOOTSTRAP_SID, Pgid, Pid, Process, Session};
-use crate::{prelude::*, process::signal::signals::Signal};
+use crate::{
+    prelude::*,
+    process::{pid_table::PidTable, signal::signals::Signal},
+};
 
 /// A process group.
 ///
@@ -64,6 +67,32 @@ impl ProcessGroup {
     /// Returns the session to which the process group belongs.
     pub(crate) fn session(&self) -> &Arc<Session> {
         &self.session
+    }
+
+    /// Returns whether the process group is orphaned.
+    ///
+    /// A group is orphaned if no live member has a parent outside the group
+    /// but in the same session (POSIX.1-2024, XBD 3.247).
+    pub(super) fn is_orphaned(&self, pid_table: &PidTable) -> bool {
+        // The PID table lock stabilizes membership, parent links and zombie
+        // status until the stop is recorded. Release the group lock before
+        // querying parent sessions to respect the lock order of setpgid().
+        let outside_parents: Vec<_> = {
+            let inner = self.inner.lock();
+            inner
+                .processes
+                .values()
+                .filter_map(Weak::upgrade)
+                .filter(|member| !member.status().is_zombie())
+                .map(|member| member.parent().pid())
+                .filter(|pid| !inner.processes.contains_key(pid))
+                .collect()
+        };
+
+        !outside_parents
+            .into_iter()
+            .filter_map(|pid| pid_table.get_process(pid))
+            .any(|parent| parent.sid() == self.session.sid())
     }
 
     /// Acquires a lock on the process group.

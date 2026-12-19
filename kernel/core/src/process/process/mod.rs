@@ -14,6 +14,7 @@ use super::{
     process_vm::ProcessVmarGuard,
     rlimit::ResourceLimits,
     signal::{
+        constants,
         sig_disposition::SigDispositions,
         sig_num::{AtomicSigNum, SigNum},
         signals::Signal,
@@ -689,9 +690,22 @@ impl Process {
         &self.status
     }
 
-    /// Stops the process.
+    /// Applies the default action of a stop signal.
     pub(crate) fn stop(&self, sig_num: SigNum) {
-        if self.status.stop_status().stop(sig_num) {
+        // Only SIGSTOP can stop a member of an orphaned process group.
+        let pid_table = (sig_num != constants::SIGSTOP).then(pid_table::pid_table_mut);
+        if let Some(table) = &pid_table {
+            let group = self.process_group.lock().clone().unwrap();
+            if group.is_orphaned(table) {
+                return;
+            }
+        }
+
+        // Keep the PID table locked until the stop is recorded so the group
+        // cannot become orphaned between the check and the stop.
+        let stopped = self.status.stop_status().stop(sig_num);
+        drop(pid_table);
+        if stopped {
             self.wake_up_parent();
         }
     }

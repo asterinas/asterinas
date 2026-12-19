@@ -33,7 +33,11 @@ pub(super) fn exit_process(current_process: &Process) {
     //
     // This must happen after `move_children_to_reaper_process`. See the comments in
     // `find_reaper_process` for details.
-    current_process.status().set_zombie();
+    {
+        // Serialize changes to the set of live members with Process::stop.
+        let _pid_table = pid_table::pid_table_mut();
+        current_process.status().set_zombie();
+    }
 
     current_process.pidfile_pollee.notify(IoEvents::IN);
 
@@ -134,7 +138,7 @@ fn move_process_children(
     current_process: &Process,
     reaper_process: &Arc<Process>,
 ) -> Result<BTreeMap<Pid, Arc<Process>>, ()> {
-    // Lock order: children of process -> parent of process
+    // Lock order: children of process -> PID table -> parent of process
     let mut reaper_process_children = reaper_process.children().lock();
     let Some(reaper_process_children) = reaper_process_children.as_mut() else {
         // The reaper process has exited, and it is not the init process
@@ -148,6 +152,12 @@ fn move_process_children(
     let mut current_children = current_process.children().lock();
     let children = current_children.take().unwrap();
 
+    if children.is_empty() {
+        return Ok(children);
+    }
+
+    // Keep parent links stable while Process::stop checks for an orphaned group.
+    let _pid_table = pid_table::pid_table_mut();
     for child_process in children.values() {
         let mut parent = child_process.parent.lock();
         reaper_process_children.insert(child_process.pid(), child_process.clone());
