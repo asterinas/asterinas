@@ -421,7 +421,7 @@ struct FFpuContext {
 #[padding_struct]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod)]
-struct DFpuContext {
+pub struct DFpuContext {
     f: [u64; 32],
     fcsr: u32,
 }
