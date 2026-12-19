@@ -641,6 +641,21 @@ impl ExfatInodeInner {
         Ok(())
     }
 
+    fn update_ctime(&mut self) -> Result<()> {
+        self.ctime = DosTimestamp::now()?;
+        Ok(())
+    }
+
+    fn update_mtime_and_ctime(&mut self) -> Result<()> {
+        let now = DosTimestamp::now()?;
+        self.mtime = now;
+        self.ctime = now;
+        Ok(())
+    }
+
+    /// Updates all three timestamps of a directory after an entry is removed.
+    ///
+    /// Linux exFAT also updates `atime` in this case.
     fn update_atime_mtime_and_ctime(&mut self) -> Result<()> {
         let now = DosTimestamp::now()?;
         self.atime = now;
@@ -761,7 +776,7 @@ impl ExfatInode {
         {
             let mut inner = inner.upgrade();
 
-            inner.update_atime_mtime_and_ctime()?;
+            inner.update_mtime_and_ctime()?;
             inner.size = new_size;
         }
 
@@ -844,7 +859,7 @@ impl ExfatInode {
 
         {
             let mut inner = inner.upgrade();
-            inner.update_atime_mtime_and_ctime()?;
+            inner.update_mtime_and_ctime()?;
             inner.size = new_size;
 
             // Evict pages that may have been brought in by concurrent readahead.
@@ -1497,6 +1512,7 @@ impl Inode for ExfatInode {
             inner.page_cache.resize(new_size, file_size)?;
         }
         inner.resize(new_size, &fs_guard)?;
+        inner.update_mtime_and_ctime()?;
 
         // Sync this inode since size has changed.
         if inner.is_sync() {
@@ -1546,7 +1562,7 @@ impl Inode for ExfatInode {
 
     fn set_mode(&self, _self_dentry: &Dentry, mode: InodeMode) -> Result<()> {
         //Pass through
-        Ok(())
+        self.inner.write().update_ctime()
     }
 
     fn atime(&self) -> Duration {
@@ -1581,7 +1597,7 @@ impl Inode for ExfatInode {
 
     fn set_owner(&self, _self_dentry: &Dentry, uid: Uid) -> Result<()> {
         // Pass through.
-        Ok(())
+        self.inner.write().update_ctime()
     }
 
     fn group(&self) -> Result<Gid> {
@@ -1592,7 +1608,7 @@ impl Inode for ExfatInode {
 
     fn set_group(&self, _self_dentry: &Dentry, gid: Gid) -> Result<()> {
         // Pass through.
-        Ok(())
+        self.inner.write().update_ctime()
     }
 
     fn fs(&self) -> Arc<dyn FileSystem> {
@@ -1626,7 +1642,7 @@ impl Inode for ExfatInode {
         let result = self.add_entry(name, type_, mode, &fs_guard)?;
         let _ = fs.insert_inode(result.clone());
 
-        self.inner.write().update_atime_mtime_and_ctime()?;
+        self.inner.write().update_mtime_and_ctime()?;
 
         let inner = self.inner.read();
 
@@ -1707,21 +1723,14 @@ impl Inode for ExfatInode {
     }
 
     fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        // FIXME: Readdir should be immutable instead of mutable, but there will be no performance issues due to the global fs lock.
-        let inner = self.inner.upread();
+        let inner = self.inner.read();
         if !inner.inode_type.is_directory() {
             return Err(errno!(ENOTDIR));
         }
 
-        let inode = {
-            let fs = inner.fs();
-            let fs_guard = fs.lock();
-            inner.lookup_by_name(name, true, &fs_guard)?
-        };
-
-        inner.upgrade().update_atime()?;
-
-        Ok(inode)
+        let fs = inner.fs();
+        let fs_guard = fs.lock();
+        Ok(inner.lookup_by_name(name, true, &fs_guard)?)
     }
 
     fn rename(
@@ -1787,8 +1796,8 @@ impl Inode for ExfatInode {
             new_dir_inode.delete_inode(&exist_inode, true, &fs_guard)?;
         }
         // Update the times.
-        self.inner.write().update_atime_mtime_and_ctime()?;
-        new_dir_inode.inner.write().update_atime_mtime_and_ctime()?;
+        self.inner.write().update_mtime_and_ctime()?;
+        new_dir_inode.inner.write().update_mtime_and_ctime()?;
         // Sync
         if self.inner.read().is_sync() || new_dir_inode.inner.read().is_sync() {
             // TODO: what if fs crashed between syncing?

@@ -45,6 +45,11 @@ const YEAR_RANGE: Range<usize> = 9..16;
 
 const EXFAT_TIME_ZONE_VALID: u8 = 1 << 7;
 
+/// The earliest time exFAT can store: 1980-01-01 00:00:00 UTC.
+const EXFAT_MIN_TIMESTAMP_SECS: u64 = 315_532_800;
+/// The latest time exFAT can store: 2107-12-31 23:59:59 UTC.
+const EXFAT_MAX_TIMESTAMP_SECS: u64 = 4_354_819_199;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct DosTimestamp {
     // Timestamp at the precision of double seconds.
@@ -82,6 +87,15 @@ impl DosTimestamp {
 
     pub(crate) fn from_duration(duration: Duration) -> Result<Self> {
         // FIXME:UTC offset information is missing.
+
+        // Clamp times that exFAT cannot represent, as Linux does.
+        let duration = if duration.as_secs() < EXFAT_MIN_TIMESTAMP_SECS {
+            Duration::from_secs(EXFAT_MIN_TIMESTAMP_SECS)
+        } else if duration.as_secs() > EXFAT_MAX_TIMESTAMP_SECS {
+            Duration::from_secs(EXFAT_MAX_TIMESTAMP_SECS)
+        } else {
+            duration
+        };
 
         let date_time_result =
             OffsetDateTime::from_unix_timestamp_nanos(duration.as_nanos() as i128);
