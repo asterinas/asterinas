@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use aster_rights::{ReadDupOp, ReadOp, ReadWriteOp};
 use aster_util::fixed_str::FixedCStr;
@@ -45,6 +45,7 @@ pub(crate) use exit::{do_exit, do_exit_group};
 pub(crate) use personality::Personality;
 pub use posix_thread_ext::AsPosixThread;
 pub(crate) use robust_list::RobustListHead;
+pub(in crate::process) use robust_list::wake_robust_list;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use thread_local::SuppUserContext;
 pub(crate) use thread_local::{AsThreadLocal, FileTableRefMut, ThreadLocal};
@@ -108,6 +109,9 @@ pub struct PosixThread {
 
     /// The personality value for this thread.
     personality: AtomicU32,
+
+    /// User-space pointer to the thread's robust futex list head, or `0` if unset.
+    robust_list: AtomicUsize,
 }
 
 impl PosixThread {
@@ -337,6 +341,21 @@ impl PosixThread {
     /// Returns the exit code of this thread.
     pub(crate) fn exit_code(&self) -> ExitCode {
         self.exit_code.load(Ordering::Relaxed)
+    }
+
+    /// Returns the user-space pointer to the thread's robust futex list head, or `0` if unset.
+    pub(crate) fn robust_list(&self) -> Vaddr {
+        self.robust_list.load(Ordering::Acquire)
+    }
+
+    /// Sets the user-space pointer to the thread's robust futex list head.
+    pub(crate) fn set_robust_list(&self, head_ptr: Vaddr) {
+        self.robust_list.store(head_ptr, Ordering::Release);
+    }
+
+    /// Atomically takes and clears the user-space pointer to the thread's robust futex list head.
+    pub(super) fn take_robust_list(&self) -> Vaddr {
+        self.robust_list.swap(0, Ordering::AcqRel)
     }
 }
 
