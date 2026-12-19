@@ -5,6 +5,7 @@
 set -e
 
 ./futex/futex_requeue
+./futex/robust_list
 
 ./pipe/pipe_err
 ./pipe/process_pipe_available
