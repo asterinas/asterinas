@@ -218,3 +218,25 @@ FN_TEST(move_mount_empty_path_nonempty_from_path)
 	TEST_SUCC(rmdir(dst));
 }
 END_TEST()
+
+FN_TEST(umount_rejects_child_after_detaching_parent)
+{
+	const char *parent = "/tmp/umount_parent";
+	const char *child = "/tmp/umount_parent/child";
+
+	TEST_SUCC(unshare(CLONE_NEWNS));
+	ensure_dir(parent);
+	TEST_SUCC(mount("tmpfs", parent, "tmpfs", 0, NULL));
+	ensure_dir(child);
+	TEST_SUCC(mount("tmpfs", child, "tmpfs", 0, NULL));
+
+	// The working directory keeps the child mount alive after the
+	// parent is detached, but the child can no longer be unmounted.
+	TEST_SUCC(chdir(child));
+	TEST_SUCC(umount2(parent, MNT_DETACH));
+	TEST(umount("."), EINVAL, _ret == -1);
+
+	TEST_SUCC(chdir("/"));
+	TEST_SUCC(rmdir(parent));
+}
+END_TEST()
