@@ -617,7 +617,12 @@ impl InodeInner {
     /// Grows the directory by one data block.
     fn grow_dir_block(&mut self, fs: &Ext2) -> Result<DirSlotInfo> {
         let old_size = self.file_size();
-        let new_size = old_size + BLOCK_SIZE;
+        if !old_size.is_multiple_of(BLOCK_SIZE) {
+            return Err(errno!(EUCLEAN, "unaligned directory size"));
+        }
+        let new_size = old_size
+            .checked_add(BLOCK_SIZE)
+            .ok_or_else(|| errno!(EFBIG, "directory size overflow"))?;
         self.prepare_write(fs, old_size, new_size)?;
         self.set_file_size(new_size);
 
