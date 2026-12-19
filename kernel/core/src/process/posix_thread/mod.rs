@@ -255,12 +255,28 @@ impl PosixThread {
         }
     }
 
+    /// Check under the process task lock before applying process-wide effects.
+    pub(super) fn has_exited(&self) -> bool {
+        use crate::thread::AsThread;
+
+        self.task
+            .upgrade()
+            .is_none_or(|task| task.as_thread().unwrap().is_exited())
+    }
+
     /// Enqueues a thread-directed signal.
     ///
     /// This method does not perform permission checks on user signals.
     /// Therefore, unless the caller can ensure that there are no permission issues,
     /// this method should be used to enqueue kernel signals or fault signals.
     pub(crate) fn enqueue_signal(&self, signal: Box<dyn Signal>) {
+        if signal.num().is_job_control() {
+            if let Some(process) = self.weak_process().upgrade() {
+                process.enqueue_job_control_signal(signal, Some(self));
+            }
+            return;
+        }
+
         self.sig_queues.enqueue(signal);
         self.wake_signalled_waker();
     }
