@@ -21,6 +21,7 @@ fchmod02
 fchmod03
 fchmod05
 fchmodat01
+fchmodat2_01
 fchown05
 fchownat01
 fchownat02
