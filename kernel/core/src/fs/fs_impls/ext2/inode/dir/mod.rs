@@ -140,6 +140,9 @@ impl Inode {
         // The VFS dentry layer has already validated that `name` is absent.
         let fs = self.fs()?;
         let mut parent_inner = self.inner.write();
+        if type_ == InodeType::Dir && parent_inner.link_count() >= MAX_LINK_COUNT {
+            return Err(errno!(EMLINK, "too many subdirectories"));
+        }
         let slot = match parent_inner.find_dir_slot(name.len())? {
             Some(slot) => slot,
             None => parent_inner.grow_dir_block(&fs)?,
@@ -259,7 +262,7 @@ impl Inode {
         let mut guards = MultiInodeInnerGuards::lock(&lock_targets);
 
         // Step 3: validate invariants under lock.
-        self.validate_rename_invariants(&guards, old_inode, replaced_inode)?;
+        self.validate_rename_invariants(&guards, new_dir_inode, old_inode, replaced_inode)?;
 
         // Step 4: apply directory mutations and metadata updates.
         self.apply_dir_mutations(
@@ -277,9 +280,17 @@ impl Inode {
     fn validate_rename_invariants(
         &self,
         guards: &MultiInodeInnerGuards,
+        new_dir_inode: &Inode,
         old_inode: &Inode,
         replaced_inode: Option<&Inode>,
     ) -> Result<()> {
+        if self.ino != new_dir_inode.ino
+            && old_inode.type_ == InodeType::Dir
+            && replaced_inode.is_none()
+            && guards.inner(new_dir_inode.ino()).link_count() >= MAX_LINK_COUNT
+        {
+            return Err(errno!(EMLINK, "too many subdirectories"));
+        }
         // Step 3.1: sanity-check that the moved directory's `..` still
         // points to the source parent. A mismatch indicates on-disk
         // corruption; bail out before we silently write a wrong `..` update.
@@ -787,6 +798,59 @@ mod test {
         inode::test::read_raw_inode_from_disk,
         test_utils::{assert_errno, create_file, default_fixture},
     };
+
+    #[ktest]
+    fn mkdir_respects_parent_link_limit() {
+        let (f, root) = default_fixture();
+        let perm = FilePerm::from_bits_truncate(0o755);
+
+        // Each subdirectory adds a `..` link to its parent.
+        root.inner.write().set_link_count(MAX_LINK_COUNT - 1);
+        root.create("last", InodeType::Dir, perm).unwrap();
+        assert_eq!(root.link_count(), MAX_LINK_COUNT);
+
+        let free_inodes = f.ext2.super_block().free_inodes_count();
+        assert_errno!(root.create("extra", InodeType::Dir, perm), Errno::EMLINK);
+        assert_errno!(root.lookup("extra"), Errno::ENOENT);
+        assert_eq!(f.ext2.super_block().free_inodes_count(), free_inodes);
+        assert_eq!(root.link_count(), MAX_LINK_COUNT);
+
+        // A regular file does not add a link to its parent.
+        create_file(&root, "file");
+        assert_eq!(root.link_count(), MAX_LINK_COUNT);
+        f.ext2.sync_all().unwrap();
+    }
+
+    #[ktest]
+    fn rename_respects_destination_link_limit() {
+        let (f, root) = default_fixture();
+        let perm = FilePerm::from_bits_truncate(0o755);
+        let src = root.create("src", InodeType::Dir, perm).unwrap();
+        let dst = root.create("dst", InodeType::Dir, perm).unwrap();
+        let existing = dst.create("existing", InodeType::Dir, perm).unwrap();
+        dst.inner.write().set_link_count(MAX_LINK_COUNT);
+
+        let root_links = root.link_count();
+        assert_errno!(root.rename("src", &src, &dst, "new", None), Errno::EMLINK);
+        assert_eq!(root.lookup("src").unwrap().ino(), src.ino());
+        assert_eq!(src.lookup("..").unwrap().ino(), root.ino());
+        assert_errno!(dst.lookup("new"), Errno::ENOENT);
+        assert_eq!(root.link_count(), root_links);
+        assert_eq!(dst.link_count(), MAX_LINK_COUNT);
+
+        // Neither a rename within dst nor replacing an empty directory adds a link.
+        dst.rename("existing", &existing, &dst, "new", None)
+            .unwrap();
+        assert_eq!(dst.lookup("new").unwrap().ino(), existing.ino());
+        assert_eq!(dst.link_count(), MAX_LINK_COUNT);
+
+        root.rename("src", &src, &dst, "new", Some(&existing))
+            .unwrap();
+        assert_eq!(dst.lookup("new").unwrap().ino(), src.ino());
+        assert_eq!(dst.link_count(), MAX_LINK_COUNT);
+        drop(existing);
+        f.ext2.sync_all().unwrap();
+    }
 
     #[ktest]
     fn unlink_last_link_deallocates_on_drop() {
