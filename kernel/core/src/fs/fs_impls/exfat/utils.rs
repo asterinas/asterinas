@@ -59,8 +59,8 @@ impl DosTimestamp {
     pub(crate) fn now() -> Result<Self> {
         #[cfg(not(ktest))]
         {
-            use crate::time::clocks::RealTimeClock;
-            DosTimestamp::from_duration(RealTimeClock::get().read_time())
+            use crate::time::clocks::RealTimeCoarseClock;
+            DosTimestamp::from_duration(RealTimeCoarseClock::get().read_time())
         }
 
         // When ktesting, the time module has not been initialized yet, return a fake value instead.

@@ -19,6 +19,7 @@ use super::{
 use crate::{
     fs::{
         ext4::{prelude::*, utils},
+        utils::InodeTimes,
         vfs::inode::FallocMode,
     },
     vm::page_cache::Readahead,
@@ -42,7 +43,7 @@ impl Inode {
 
         let read_len = self.inner.read().read_at(offset, writer, readahead)?;
         if read_len > 0 {
-            self.inner.write().set_atime(utils::now());
+            self.times.set_atime(utils::now());
         }
         Ok(read_len)
     }
@@ -60,7 +61,9 @@ impl Inode {
 
         let fs = self.fs()?;
         let mut inner = self.inner.write();
-        inner.write_at(&fs, offset, reader)
+        let written = inner.write_at(&fs, offset, reader)?;
+        self.times.set_mtime_ctime(utils::now());
+        Ok(written)
     }
 
     /// Direct-I/O read path.
@@ -81,7 +84,7 @@ impl Inode {
         let fs = self.fs()?;
         let read_len = self.inner.read().read_direct_at(&fs, offset, writer)?;
         if read_len > 0 {
-            self.inner.write().set_atime(utils::now());
+            self.times.set_atime(utils::now());
         }
         Ok(read_len)
     }
@@ -104,7 +107,9 @@ impl Inode {
 
         let fs = self.fs()?;
         let mut inner = self.inner.write();
-        inner.write_direct_at(&fs, offset, reader)
+        let written = inner.write_direct_at(&fs, offset, reader)?;
+        self.times.set_mtime_ctime(utils::now());
+        Ok(written)
     }
 
     /// Truncates or extends the file to `new_size` bytes.
@@ -135,11 +140,11 @@ impl Inode {
         }
 
         if new_size < old_size {
-            inner.shrink(&fs, new_size)?;
+            inner.shrink(&fs, new_size, &self.times)?;
         } else {
             inner.expand(&fs, new_size)?;
         }
-        inner.set_mtime_ctime(utils::now());
+        self.times.set_mtime_ctime(utils::now());
         Ok(())
     }
 
@@ -184,8 +189,8 @@ impl Inode {
             }
         }
 
-        let mut inner = DropGuard::dismiss(inner);
-        inner.set_mtime_ctime(utils::now());
+        let _ = DropGuard::dismiss(inner);
+        self.times.set_mtime_ctime(utils::now());
         Ok(())
     }
 }
@@ -279,7 +284,6 @@ impl InodeInner {
         this.page_cache().write(offset, reader)?;
 
         let this = DropGuard::dismiss(this);
-        this.set_mtime_ctime(utils::now());
         if end > old_size {
             this.set_file_size(end);
         }
@@ -350,7 +354,6 @@ impl InodeInner {
         let this = DropGuard::dismiss(this);
         evict_result?;
 
-        this.set_mtime_ctime(utils::now());
         if end > this.file_size() {
             this.set_file_size(end);
         }
@@ -485,7 +488,7 @@ impl InodeInner {
         Ok(())
     }
 
-    fn shrink(&mut self, fs: &Ext4, new_size: usize) -> Result<()> {
+    fn shrink(&mut self, fs: &Ext4, new_size: usize, times: &InodeTimes) -> Result<()> {
         let old_size = self.desc.size as usize;
 
         let mapping = self.block_manager()?.clone();
@@ -499,7 +502,7 @@ impl InodeInner {
         // inode size, page-cache bounds and timestamps consistent before
         // reporting that cleanup still needs filesystem retry.
         self.set_file_size(new_size);
-        self.set_mtime_ctime(utils::now());
+        times.set_mtime_ctime(utils::now());
         cleanup_result
     }
 

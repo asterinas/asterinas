@@ -42,7 +42,7 @@ impl Inode {
         }
         let mut inner = self.inner.write();
         inner.payload = super::InodePayload::Device { device_id };
-        inner.set_ctime(utils::now());
+        self.times.set_ctime(utils::now());
         Ok(())
     }
 
@@ -66,9 +66,9 @@ impl Inode {
             size: inner.file_size(),
             optimal_block_size: BLOCK_SIZE,
             nr_sectors_allocated: block_meta.sector_count as usize,
-            last_access_at: inner.atime(),
-            last_modify_at: inner.mtime(),
-            last_meta_change_at: inner.ctime(),
+            last_access_at: self.times.atime(),
+            last_modify_at: self.times.mtime(),
+            last_meta_change_at: self.times.ctime(),
             type_: self.type_,
             mode: inner.mode(),
             nr_hard_links: inner.link_count() as usize,
@@ -95,7 +95,7 @@ impl Inode {
     pub(in ext4) fn set_mode(&self, mode: InodeMode) -> Result<()> {
         let mut inner = self.inner.write();
         inner.set_mode(mode);
-        inner.set_ctime(utils::now());
+        self.times.set_ctime(utils::now());
         Ok(())
     }
 
@@ -108,7 +108,7 @@ impl Inode {
     pub(in ext4) fn set_uid(&self, uid: u32) -> Result<()> {
         let mut inner = self.inner.write();
         inner.set_uid(uid);
-        inner.set_ctime(utils::now());
+        self.times.set_ctime(utils::now());
         Ok(())
     }
 
@@ -121,38 +121,38 @@ impl Inode {
     pub(in ext4) fn set_gid(&self, gid: u32) -> Result<()> {
         let mut inner = self.inner.write();
         inner.set_gid(gid);
-        inner.set_ctime(utils::now());
+        self.times.set_ctime(utils::now());
         Ok(())
     }
 
     /// Returns the last access time.
     pub(in ext4) fn atime(&self) -> Duration {
-        self.inner.read().atime()
+        self.times.atime()
     }
 
     /// Sets the last access time.
     pub(in ext4) fn set_atime(&self, time: Duration) {
-        self.inner.write().set_atime(time);
+        self.times.set_atime(time);
     }
 
     /// Returns the last data modification time.
     pub(in ext4) fn mtime(&self) -> Duration {
-        self.inner.read().mtime()
+        self.times.mtime()
     }
 
     /// Sets the last data modification time.
     pub(in ext4) fn set_mtime(&self, time: Duration) {
-        self.inner.write().set_mtime(time);
+        self.times.set_mtime(time);
     }
 
     /// Returns the last metadata change time.
     pub(in ext4) fn ctime(&self) -> Duration {
-        self.inner.read().ctime()
+        self.times.ctime()
     }
 
     /// Sets the last metadata change time.
     pub(in ext4) fn set_ctime(&self, time: Duration) {
-        self.inner.write().set_ctime(time);
+        self.times.set_ctime(time);
     }
 
     /// Reads one extended-attribute value and writes it to `value_writer`.
@@ -196,7 +196,7 @@ impl Inode {
 
         let mut inner = self.inner.write();
         inner.set_file_acl(new_bid);
-        inner.set_ctime(utils::now());
+        self.times.set_ctime(utils::now());
         Ok(())
     }
 
@@ -211,7 +211,7 @@ impl Inode {
 
         let mut inner = self.inner.write();
         inner.set_file_acl(new_bid);
-        inner.set_ctime(utils::now());
+        self.times.set_ctime(utils::now());
         Ok(())
     }
 }
