@@ -422,7 +422,7 @@ pub(crate) fn handle_syscall(ctx: &Context, user_ctx: &mut UserContext) {
     let mut syscall_number = read_syscall_number(ctx, user_ctx);
     let mut has_traced = false;
 
-    loop {
+    while ctx.posix_thread.is_seccomp_enabled() {
         let policy = ctx.posix_thread.seccomp_snapshot();
         let data = SeccompData::from_context(user_ctx, syscall_number as i32);
         let evaluation = policy.evaluate(&data);

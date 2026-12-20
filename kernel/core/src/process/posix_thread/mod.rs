@@ -99,7 +99,7 @@ pub struct PosixThread {
     default_timer_slack_ns: AtomicU64,
 
     /// The effective per-thread syscall filtering policy.
-    seccomp: Mutex<ThreadSeccompState>,
+    seccomp: ThreadSeccompState,
 
     // Ptrace
     /// Status of being traced.
@@ -115,26 +115,26 @@ pub struct PosixThread {
 }
 
 impl PosixThread {
+    pub(crate) fn is_seccomp_enabled(&self) -> bool {
+        self.seccomp.is_enabled()
+    }
+
     pub(crate) fn seccomp_snapshot(&self) -> SeccompState {
-        self.seccomp.lock().snapshot()
+        self.seccomp.snapshot()
     }
 
     /// Returns the mode and filter count from the same seccomp policy.
     pub(crate) fn seccomp_status(&self) -> (u32, usize) {
-        self.seccomp.lock().status()
+        self.seccomp.status()
     }
 
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn is_seccomp_strict(&self) -> bool {
-        self.seccomp.lock().is_strict()
+        self.seccomp.is_strict()
     }
 
     pub(crate) fn set_seccomp(&self, state: SeccompState) {
-        // Attach before detaching the old policy so a retained listener never
-        // temporarily loses its last user during append or TSYNC.
-        let state = ThreadSeccompState::new(state);
-        let previous = core::mem::replace(&mut *self.seccomp.lock(), state);
-        drop(previous);
+        self.seccomp.replace(state);
     }
 
     /// Inherits a thread's seccomp policy and its monotonic privilege restriction.

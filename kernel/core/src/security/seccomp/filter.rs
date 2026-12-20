@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use super::{
     abi::{
         MODE_FILTER, MODE_STRICT, RET_ACTION_FULL, RET_ALLOW, RET_DATA, RET_ERRNO, RET_KILL_THREAD,
@@ -24,38 +26,78 @@ pub(crate) struct SeccompState {
     policy: Policy,
 }
 
-/// A policy attached to a thread, distinct from a temporary evaluation snapshot.
+/// The policy and its lock-free mode checks on syscall and user entry.
 pub(crate) struct ThreadSeccompState {
-    state: SeccompState,
+    entry_mode: AtomicU32,
+    policy: Mutex<AttachedPolicy>,
 }
 
 impl ThreadSeccompState {
     pub(crate) fn new(state: SeccompState) -> Self {
+        Self {
+            entry_mode: AtomicU32::new(state.entry_mode()),
+            policy: Mutex::new(AttachedPolicy::new(state)),
+        }
+    }
+
+    /// A disabled read is the syscall's policy snapshot. If TSYNC publishes a
+    /// filter concurrently, this call may precede it just like a locked snapshot.
+    /// Once enabled, always take the lock to see the current chain head.
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.entry_mode.load(Ordering::Acquire) != 0
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn is_strict(&self) -> bool {
+        self.entry_mode.load(Ordering::Acquire) == MODE_STRICT
+    }
+
+    pub(crate) fn snapshot(&self) -> SeccompState {
+        self.policy.lock().state.clone()
+    }
+
+    pub(crate) fn status(&self) -> (u32, usize) {
+        let policy = self.policy.lock();
+        (policy.state.mode(), policy.state.filter_count())
+    }
+
+    pub(crate) fn replace(&self, state: SeccompState) {
+        // Attach before detaching so a retained listener never loses its last user.
+        let next = AttachedPolicy::new(state);
+        let previous = {
+            let mut policy = self.policy.lock();
+            let previous = core::mem::replace(&mut *policy, next);
+            // Publish under the same lock so competing updates cannot reorder.
+            self.entry_mode
+                .store(policy.state.entry_mode(), Ordering::Release);
+            previous
+        };
+        drop(previous);
+    }
+
+    pub(crate) fn mark_dead(&self) {
+        let mut policy = self.policy.lock();
+        policy.state.mark_dead();
+        self.entry_mode
+            .store(policy.state.entry_mode(), Ordering::Release);
+    }
+}
+
+/// A thread attachment counts as a listener user, unlike an evaluation snapshot.
+struct AttachedPolicy {
+    state: SeccompState,
+}
+
+impl AttachedPolicy {
+    fn new(state: SeccompState) -> Self {
         if let Some(listener) = state.latest_listener() {
             listener.attach_thread();
         }
         Self { state }
     }
-
-    pub(crate) fn snapshot(&self) -> SeccompState {
-        self.state.clone()
-    }
-
-    pub(crate) fn status(&self) -> (u32, usize) {
-        (self.state.mode(), self.state.filter_count())
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    pub(crate) fn is_strict(&self) -> bool {
-        self.state.is_strict()
-    }
-
-    pub(crate) fn mark_dead(&mut self) {
-        self.state.mark_dead();
-    }
 }
 
-impl Drop for ThreadSeccompState {
+impl Drop for AttachedPolicy {
     fn drop(&mut self) {
         if let Some(listener) = self.state.latest_listener() {
             listener.detach_thread();
@@ -133,6 +175,16 @@ pub(crate) enum SeccompDecision {
 }
 
 impl SeccompState {
+    // Exited threads retain their last mode for procfs, but must never bypass
+    // the termination check in evaluate(), even if that mode was disabled.
+    fn entry_mode(&self) -> u32 {
+        if self.is_terminated() {
+            MODE_DEAD
+        } else {
+            self.mode()
+        }
+    }
+
     pub(crate) fn mode(&self) -> u32 {
         match self.policy {
             Policy::Disabled => 0,

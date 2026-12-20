@@ -228,7 +228,7 @@ impl PosixThreadBuilder {
                     ns_proxy: Mutex::new(Some(ns_proxy.clone())),
                     timer_slack_ns: AtomicU64::new(default_timer_slack_ns),
                     default_timer_slack_ns: AtomicU64::new(default_timer_slack_ns),
-                    seccomp: Mutex::new(ThreadSeccompState::new(SeccompState::default())),
+                    seccomp: ThreadSeccompState::new(SeccompState::default()),
                     tracee_status: Once::new(),
                     tracees: Once::new(),
                     exit_code: AtomicU32::new(0),

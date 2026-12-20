@@ -151,6 +151,43 @@ fn strict_threads_are_ineligible_for_filter_sync() {
 }
 
 #[ktest]
+fn only_live_disabled_threads_skip_seccomp() {
+    let disabled = SeccompState::default();
+    let thread = ThreadSeccompState::new(disabled.clone());
+    assert!(!thread.is_enabled());
+
+    let filter = disabled
+        .append(program(RET_ERRNO | 13), FilterLogging::Default)
+        .unwrap();
+    thread.replace(filter);
+    assert!(thread.is_enabled());
+    let child = ThreadSeccompState::new(thread.snapshot());
+    assert!(child.is_enabled());
+    thread.mark_dead();
+    assert!(thread.is_enabled());
+    assert_eq!(child.status(), (MODE_FILTER, 1));
+
+    // Procfs retains the previous mode even though entry must fail closed.
+    let exiting = ThreadSeccompState::new(disabled.clone());
+    exiting.replace(disabled.exited());
+    assert_eq!(exiting.status(), (0, 0));
+    assert!(exiting.is_enabled());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[ktest]
+fn strict_entry_check_tracks_policy_changes() {
+    let thread = ThreadSeccompState::new(SeccompState::default());
+    assert!(!thread.is_strict());
+    thread.replace(thread.snapshot().to_strict().unwrap());
+    assert!(thread.is_enabled());
+    assert!(thread.is_strict());
+    thread.mark_dead();
+    assert!(thread.is_enabled());
+    assert!(!thread.is_strict());
+}
+
+#[ktest]
 fn inherited_strict_policy_retains_its_mode_and_restrictions() {
     let original = SeccompState::default().to_strict().unwrap();
     let inherited = original.clone();

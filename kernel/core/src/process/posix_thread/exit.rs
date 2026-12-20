@@ -57,7 +57,7 @@ fn do_seccomp_exit(signal: SigNum, scope: ExitScope, ctx: &Context, user_ctx: &m
     {
         // Publish the dead mode before the ptrace exit stop and serialize it with TSYNC.
         let _tasks = ctx.process.tasks().lock();
-        ctx.posix_thread.seccomp.lock().mark_dead();
+        ctx.posix_thread.seccomp.mark_dead();
     }
     exit_internal(TermStatus::Killed(signal), scope, ctx, user_ctx);
 }
