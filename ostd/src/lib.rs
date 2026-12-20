@@ -158,7 +158,8 @@ fn invoke_ffi_init_funcs() {
     let call_len = (__einit_array as *const () as usize - __sinit_array as *const () as usize) / 8;
     for i in 0..call_len {
         unsafe {
-            let function = (__sinit_array as *const () as usize + 8 * i) as *const fn();
+            let function =
+                (__sinit_array as *const () as usize + 8 * i) as *const unsafe extern "C" fn();
             (*function)();
         }
     }
