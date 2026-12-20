@@ -43,12 +43,35 @@ pub(super) fn sys_clone3(
         "clone args addr = 0x{:x}, size = 0x{:x}",
         clong_args_addr, size
     );
-    if size != size_of::<Clone3Args>() {
-        return Err(errno!(EINVAL, "invalid size"));
+
+    const CLONE_ARGS_SIZE_VER0: usize = 64;
+    if size < CLONE_ARGS_SIZE_VER0 {
+        return Err(errno!(EINVAL, "the size is too small"));
+    }
+    if size > PAGE_SIZE {
+        return Err(errno!(E2BIG, "the size is too large"));
     }
 
     let clone_args = {
-        let args: Clone3Args = ctx.user_space().read_val(clong_args_addr)?;
+        let user_space = ctx.user_space();
+
+        // Fields that the given size does not cover are zero, as with Linux's
+        // `copy_struct_from_user()`.
+        let mut buf = [0u8; size_of::<Clone3Args>()];
+        let base_len = size.min(size_of::<Clone3Args>());
+        user_space.read_bytes(clong_args_addr, &mut buf[..base_len])?;
+
+        // A size larger than the argument struct is allowed if the extra bytes are
+        // readable and zero.
+        if size > buf.len() {
+            let mut extra = vec![0u8; size - buf.len()];
+            user_space.read_bytes(clong_args_addr + buf.len(), &mut extra)?;
+            if extra.iter().any(|byte| *byte != 0) {
+                return Err(errno!(EINVAL, "the extra bytes are not zero"));
+            }
+        }
+
+        let args = Clone3Args::from_bytes(&buf);
         debug!("clone3 args = {:x?}", args);
         CloneArgs::try_from(args)?
     };
