@@ -3,7 +3,7 @@
 use core::time::Duration;
 
 use int_to_c_enum::TryFromInt;
-use ostd::mm::VmIo;
+use ostd::{mm::VmIo, timer::TIMER_FREQ};
 
 use super::SyscallReturn;
 use crate::{
@@ -47,6 +47,8 @@ pub(crate) enum ClockId {
     CLOCK_REALTIME_COARSE = 5,
     CLOCK_MONOTONIC_COARSE = 6,
     CLOCK_BOOTTIME = 7,
+    CLOCK_REALTIME_ALARM = 8,
+    CLOCK_BOOTTIME_ALARM = 9,
 }
 
 /// The information decoded from a dynamic clock ID.
@@ -103,16 +105,50 @@ pub(super) enum DynamicClockType {
 /// Reads the time of a clock specified by the input clock ID.
 ///
 /// If the clock ID does not support, this function will return `Err`.
+pub(super) fn sys_clock_getres(
+    clockid: clockid_t,
+    timespec_addr: Vaddr,
+    ctx: &Context,
+) -> Result<SyscallReturn> {
+    debug!("clockid = {:?}", clockid);
+
+    // Resolving the clock also validates the ID: an unknown ID, or one naming an
+    // absent process or thread, must be rejected with `EINVAL`.
+    read_clock(clockid, ctx)?;
+
+    let resolution = if matches!(
+        ClockId::try_from(clockid),
+        Ok(ClockId::CLOCK_REALTIME_COARSE | ClockId::CLOCK_MONOTONIC_COARSE)
+    ) {
+        // The coarse clocks are refreshed once per system timer tick.
+        Duration::from_nanos(1_000_000_000 / TIMER_FREQ)
+    } else {
+        Duration::from_nanos(1)
+    };
+
+    // `res` is allowed to be NULL.
+    if timespec_addr != 0 {
+        let timespec = timespec_t::from(resolution);
+        ctx.user_space().write_val(timespec_addr, &timespec)?;
+    }
+
+    Ok(SyscallReturn::Return(0))
+}
+
 fn read_clock(clockid: clockid_t, ctx: &Context) -> Result<Duration> {
     if clockid >= 0 {
         let clock_id = ClockId::try_from(clockid)?;
         match clock_id {
-            ClockId::CLOCK_REALTIME => Ok(RealTimeClock::get().read_time()),
+            ClockId::CLOCK_REALTIME | ClockId::CLOCK_REALTIME_ALARM => {
+                Ok(RealTimeClock::get().read_time())
+            }
             ClockId::CLOCK_MONOTONIC => Ok(MonotonicClock::get().read_time()),
             ClockId::CLOCK_MONOTONIC_RAW => Ok(MonotonicRawClock::get().read_time()),
             ClockId::CLOCK_REALTIME_COARSE => Ok(RealTimeCoarseClock::get().read_time()),
             ClockId::CLOCK_MONOTONIC_COARSE => Ok(MonotonicCoarseClock::get().read_time()),
-            ClockId::CLOCK_BOOTTIME => Ok(BootTimeClock::get().read_time()),
+            ClockId::CLOCK_BOOTTIME | ClockId::CLOCK_BOOTTIME_ALARM => {
+                Ok(BootTimeClock::get().read_time())
+            }
             ClockId::CLOCK_PROCESS_CPUTIME_ID => Ok(ctx.process.prof_clock().read_time()),
             ClockId::CLOCK_THREAD_CPUTIME_ID => Ok(ctx.posix_thread.prof_clock().read_time()),
         }
