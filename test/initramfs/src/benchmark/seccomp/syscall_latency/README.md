@@ -11,7 +11,16 @@ The syscall benchmark measures two costs separately.
 Run in a fresh guest without inherited filters.
 The synthetic policy is for timing only.
 
-## Measurements on x86-64
+## Fast path retest on x86-64
+
+With seccomp disabled, `2868dfa5a` reduced `getppid` latency
+from 140.4 to 112.6 ns relative to its parent `fa0cfc7b6`
+(a 19.5% paired reduction).
+With the same 64-instruction argument filter, latency fell by 6.3%.
+See the [fast path results](fast-path.md) for the 12-round syscall comparison,
+the six-round workload study and the paired data.
+
+## Earlier measurements on x86-64
 
 With a single 64-instruction argument filter on Asterinas,
 the median paired increase was **51.3 ns per call (+31.1%)**.
