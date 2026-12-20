@@ -12,7 +12,7 @@ use crate::{
     events::IoEvents,
     fs::{
         file::{
-            AccessMode, CreationFlags, FileCommon, FileLike, StatusFlags,
+            AccessMode, CreationFlags, FileCommon, FileLike, InodeHandle, StatusFlags,
             file_table::{FdFlags, FileDesc, get_file_fast},
         },
         pseudofs::AnonInodeFs,
@@ -73,6 +73,13 @@ impl EpollFile {
         let mut file_table = thread_local.borrow_file_table_mut();
         let file = get_file_fast!(&mut file_table, fd).into_owned();
         drop(file_table);
+
+        // Reference: <https://elixir.bootlin.com/linux/v7.3.4/source/fs/eventpoll.c#L2650-L2652>.
+        if let Some(inode_handle) = file.downcast_ref::<InodeHandle>()
+            && inode_handle.path().type_().is_directory()
+        {
+            return Err(errno!(EPERM, "the epoll target cannot be a directory"));
+        }
 
         // A deadlock can occur if an epoll file becomes ready, wakes up other epoll files, and then
         // loops back to itself. So we must reject all such loops in advance.
