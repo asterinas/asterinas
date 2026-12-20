@@ -35,7 +35,7 @@ use crate::{
     },
     prelude::*,
     process::{
-        Pid,
+        Pid, Process,
         pid_table::{self, PidEntryType},
     },
 };
@@ -54,6 +54,17 @@ mod template;
 mod thread_self;
 mod uptime;
 mod version;
+
+/// Returns whether the inode is a `/proc/<pid>` directory.
+pub(crate) fn is_pid_dir_inode(inode: &Arc<dyn Inode>) -> bool {
+    inode.downcast_ref::<ProcDir<PidDirOps>>().is_some()
+}
+
+/// Returns the process of a `/proc/<pid>` directory inode, if it is still alive.
+pub(crate) fn process_of_pid_dir_inode(inode: &Arc<dyn Inode>) -> Option<Arc<Process>> {
+    let pid_dir = inode.downcast_ref::<ProcDir<PidDirOps>>()?;
+    pid_dir.inner().pid_entry().process_of_thread()
+}
 
 pub(super) fn init() {
     crate::fs::vfs::registry::register(&ProcFsType).unwrap();
