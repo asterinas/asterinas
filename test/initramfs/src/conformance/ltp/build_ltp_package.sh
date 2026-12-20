@@ -101,6 +101,11 @@ while read -r syscall binary params; do
     if grep -qxF "$syscall" "$SELECTED_TESTS"; then
         if [ -f "$LTP_PREBUILT_DIR/testcases/bin/$binary" ]; then
             cp -f "$LTP_PREBUILT_DIR/testcases/bin/$binary" "$TARGET_DIR/testcases/bin"
+            # Some testcases exec a companion binary that is installed next to
+            # them, named `<binary>_child`.
+            if [ -f "$LTP_PREBUILT_DIR/testcases/bin/${binary}_child" ]; then
+                cp -f "$LTP_PREBUILT_DIR/testcases/bin/${binary}_child" "$TARGET_DIR/testcases/bin"
+            fi
             echo "$syscall $binary $params" >> "$TARGET_DIR/runtest/syscalls"
         else
             echo "Warning: $binary not found (skipping)"

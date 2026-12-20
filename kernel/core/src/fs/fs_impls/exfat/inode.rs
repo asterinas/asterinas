@@ -656,6 +656,7 @@ impl ExfatInode {
         offset: usize,
         writer: &mut VmWriter,
         readahead: Option<&Readahead>,
+        status_flags: StatusFlags,
     ) -> Result<usize> {
         let inner = self.inner.upread();
         if inner.inode_type.is_directory() {
@@ -671,12 +672,19 @@ impl ExfatInode {
             .page_cache
             .read_buffered_with_len(read_off, writer, read_len, readahead)?;
 
-        inner.upgrade().update_atime()?;
+        if !status_flags.contains(StatusFlags::O_NOATIME) {
+            inner.upgrade().update_atime()?;
+        }
         Ok(read_len)
     }
 
     // The offset and the length of buffer must be multiples of the block size.
-    fn read_direct_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
+    fn read_direct_at(
+        &self,
+        offset: usize,
+        writer: &mut VmWriter,
+        status_flags: StatusFlags,
+    ) -> Result<usize> {
         let inner = self.inner.upread();
         if inner.inode_type.is_directory() {
             return Err(errno!(EISDIR));
@@ -722,7 +730,9 @@ impl ExfatInode {
             }
         }
 
-        inner.upgrade().update_atime()?;
+        if !status_flags.contains(StatusFlags::O_NOATIME) {
+            inner.upgrade().update_atime()?;
+        }
         Ok(read_len)
     }
 
@@ -1378,9 +1388,9 @@ impl FileOps for ExfatInode {
         status_flags: StatusFlags,
     ) -> Result<usize> {
         if status_flags.contains(StatusFlags::O_DIRECT) {
-            self.read_direct_at(offset, writer)
+            self.read_direct_at(offset, writer, status_flags)
         } else {
-            self.read_at(offset, writer, None)
+            self.read_at(offset, writer, None, status_flags)
         }
     }
 
@@ -1392,9 +1402,9 @@ impl FileOps for ExfatInode {
         readahead: &Readahead,
     ) -> Result<usize> {
         if status_flags.contains(StatusFlags::O_DIRECT) {
-            self.read_direct_at(offset, writer)
+            self.read_direct_at(offset, writer, status_flags)
         } else {
-            self.read_at(offset, writer, Some(readahead))
+            self.read_at(offset, writer, Some(readahead), status_flags)
         }
     }
 

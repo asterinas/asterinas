@@ -47,6 +47,7 @@ mknod06
 mknod08
 mmap09
 open07
+open12
 open15
 pipeio_1
 pipeio_2
