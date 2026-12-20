@@ -10,7 +10,8 @@ use crate::{
     fs::{
         devpts::Ptmx,
         file::{
-            CreationFlags, InodeMode, OpenArgs, PerOpenFileOps, SettableStatusFlags, StatusFlags,
+            AccessMode, CreationFlags, InodeMode, OpenArgs, PerOpenFileOps, SettableStatusFlags,
+            StatusFlags,
             file_table::{FdFlags, FileTableInsert},
         },
         vfs::{inode::FileOps, path::Path},
@@ -181,10 +182,14 @@ impl PerOpenFileOps for PtyMaster {
             }
             cmd @ OpenPtySlave => {
                 let flags = cmd.get();
-                let open_args = OpenArgs::from_flags_and_mode(flags, InodeMode::empty())?;
-                let fd_flags = if CreationFlags::from_bits_truncate(flags)
-                    .contains(CreationFlags::O_CLOEXEC)
-                {
+                let creation_flags = CreationFlags::from_open_flags(flags)?;
+                let open_args = OpenArgs::new(
+                    creation_flags,
+                    StatusFlags::from_bits_truncate(flags),
+                    AccessMode::from_u32(flags)?,
+                    InodeMode::empty(),
+                )?;
+                let fd_flags = if creation_flags.contains(CreationFlags::O_CLOEXEC) {
                     FdFlags::CLOEXEC
                 } else {
                     FdFlags::empty()
