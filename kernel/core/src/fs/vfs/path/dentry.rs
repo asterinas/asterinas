@@ -288,6 +288,30 @@ impl Dentry {
     /// Gets the parent `Dentry`.
     ///
     /// Returns `None` if it is a root or pseudo `Dentry`.
+    /// Returns whether this dentry is still linked in its parent directory.
+    ///
+    /// A dentry that has been unlinked is no longer present in the children
+    /// cache of its parent directory.
+    pub(in crate::fs) fn is_linked(&self) -> bool {
+        if !matches!(self.name_and_parent, NameAndParent::Real(_)) {
+            return true;
+        }
+        let Some(parent) = self.parent() else {
+            return true;
+        };
+        let Some(dir_state) = parent.dir_state.as_ref() else {
+            return true;
+        };
+
+        let name = self.name();
+        let this = self.this();
+        let children = dir_state.children.read();
+        matches!(
+            children.find(&name),
+            Some(CachedDentry::Positive { dentry }) if Arc::ptr_eq(&dentry, &this)
+        )
+    }
+
     pub(in crate::fs) fn parent(&self) -> Option<Arc<Self>> {
         self.name_and_parent.parent()
     }
