@@ -9,6 +9,7 @@ chmod06
 chmod08
 chown05
 chroot04
+connect03
 creat03
 dup05
 dup203

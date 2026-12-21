@@ -142,7 +142,7 @@ confstr01
 
 # connect01
 # connect02
-# connect03
+connect03
 
 creat01
 creat03
