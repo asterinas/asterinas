@@ -20,17 +20,23 @@ pub(super) fn sys_capget(
     let user_space = ctx.user_space();
     let cap_user_header = user_space.read_val::<CUserCapHeader>(cap_user_header_addr)?;
 
-    if cap_user_header.version != LINUX_CAPABILITY_VERSION_3 {
-        // Write the supported version back to userspace.
-        user_space.write_val(cap_user_header_addr, &LINUX_CAPABILITY_VERSION_3)?;
-        // If the data pointer is null, return success per Linux behavior.
-        if cap_user_data_addr == 0 {
-            return Ok(SyscallReturn::Return(0));
+    // Linux accepts all three versions: version 1 has 32-bit capability sets
+    // (one data word), while versions 2 and 3 have 64-bit sets (two words).
+    const LINUX_CAPABILITY_VERSION_1: u32 = 0x1998_0330;
+    const LINUX_CAPABILITY_VERSION_2: u32 = 0x2007_1026;
+
+    let num_data_words = match cap_user_header.version {
+        LINUX_CAPABILITY_VERSION_1 => 1,
+        LINUX_CAPABILITY_VERSION_2 | LINUX_CAPABILITY_VERSION_3 => 2,
+        _ => {
+            // Write the supported version back to userspace.
+            user_space.write_val(cap_user_header_addr, &LINUX_CAPABILITY_VERSION_3)?;
+            // If the data pointer is null, return success per Linux behavior.
+            if cap_user_data_addr == 0 {
+                return Ok(SyscallReturn::Return(0));
+            }
+            return Err(errno!(EINVAL, "unsupported capability version"));
         }
-        return Err(errno!(
-            EINVAL,
-            "capability versions other than v3 are not supported"
-        ));
     };
 
     if cap_user_data_addr == 0 {
@@ -70,7 +76,9 @@ pub(super) fn sys_capget(
     };
 
     user_space.write_val(cap_user_data_addr, &caps_lo)?;
-    user_space.write_val(cap_user_data_addr + size_of::<CUserCapData>(), &caps_hi)?;
+    if num_data_words == 2 {
+        user_space.write_val(cap_user_data_addr + size_of::<CUserCapData>(), &caps_hi)?;
+    }
 
     Ok(SyscallReturn::Return(0))
 }
