@@ -23,6 +23,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use aster_block::bio::BioCompleteFn;
 use device_id::DeviceId;
+use spin::Once;
 
 use super::{
     block_group::{BlockGroup, RawBlockGroup},
@@ -33,7 +34,10 @@ use super::{
 use crate::{
     fs::{
         ext2::utils,
-        vfs::file_system::{AtomicFsFlags, FsEventSubscriberStats, FsFlags},
+        vfs::{
+            file_system::{AtomicFsFlags, FsEventSubscriberStats, FsFlags},
+            inode::Inode as VfsInode,
+        },
     },
     process::{Gid, UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread},
     security::lsm::hooks as lsm_hooks,
@@ -59,6 +63,8 @@ pub(crate) struct Ext2 {
     super_block: RwMutex<Dirty<SuperBlock>>,
     /// Block group descriptors and caches.
     block_groups: Vec<BlockGroup>,
+    /// Initialized before a successful mount is published to the VFS.
+    root_inode: Once<Arc<dyn VfsInode>>,
     /// Inodes per group.
     nr_inodes_per_group: u32,
     /// Group descriptor table segment.
@@ -182,6 +188,7 @@ impl Ext2 {
             fs_error_record,
             super_block: RwMutex::new(Dirty::new(super_block)),
             block_groups,
+            root_inode: Once::new(),
             nr_inodes_per_group,
             group_descriptors_segment,
             mount_options,
@@ -191,6 +198,8 @@ impl Ext2 {
             self_ref: weak_self.clone(),
         });
 
+        let root = ext2.read_inode(ROOT_INO)?;
+        ext2.root_inode.call_once(|| root);
         Ok(ext2)
     }
 
@@ -247,9 +256,12 @@ impl Ext2 {
         &self.fs_event_subscriber_stats
     }
 
-    /// Returns the root inode.
-    pub(super) fn root_inode(&self) -> Result<Arc<Inode>> {
-        self.read_inode(ROOT_INO)
+    /// Returns the root inode loaded at mount time.
+    pub(super) fn root_inode(&self) -> Arc<dyn VfsInode> {
+        self.root_inode
+            .get()
+            .expect("Ext2::open loads the root inode")
+            .clone()
     }
 
     /// Reads an inode via per-block-group inode cache.
@@ -724,6 +736,25 @@ mod test {
             .link_count(link_count)
             .dtime(dtime)
             .build()
+    }
+
+    #[ktest]
+    fn open_propagates_root_inode_read_error() {
+        clocks::init_for_ktest();
+        let fixture = Ext2FixtureBuilder::new(1, 256).build().unwrap();
+        let inode_table = Bid::new(fixture.descs[0].inode_table_bid.into());
+        let mut disk = fixture.disk;
+        drop(fixture.ext2);
+
+        Arc::get_mut(&mut disk).unwrap().failed_read_sector = Some(inode_table.into());
+        assert_errno!(Ext2::open(disk.clone(), FsFlags::empty(), None), Errno::EIO);
+
+        Arc::get_mut(&mut disk).unwrap().failed_read_sector = None;
+        let fs = Ext2::open(disk, FsFlags::empty(), None).unwrap();
+        assert_eq!(
+            FileSystemTrait::root_inode(fs.as_ref()).ino(),
+            u64::from(ROOT_INO)
+        );
     }
 
     #[ktest]
