@@ -6,6 +6,7 @@ mod context;
 mod csr;
 mod exit;
 pub(crate) mod guest_mode;
+pub(crate) mod memory;
 mod timer;
 
 pub use context::{
