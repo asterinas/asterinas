@@ -2,7 +2,10 @@
 
 use super::SyscallReturn;
 use crate::{
-    fs::file::file_table::{RawFileDesc, get_file_fast},
+    fs::file::{
+        InodeType,
+        file_table::{RawFileDesc, get_file_fast},
+    },
     prelude::*,
 };
 
@@ -33,7 +36,12 @@ pub(super) fn sys_fadvise64(
     );
 
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let _file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
+    let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
+
+    // A FIFO has no page cache to advise on, so Linux reports `ESPIPE`.
+    if file.path().type_() == InodeType::NamedPipe {
+        return Err(errno!(ESPIPE, "the file is a FIFO file"));
+    }
 
     match behavior {
         FadviseBehavior::Normal => {
