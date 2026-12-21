@@ -7,12 +7,13 @@ use core::{
 };
 
 use aster_input::{
+    class::InputClassDevice,
     event_type_codes::{EventTypes, SynEvent},
     input_dev::InputEvent,
 };
 use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 
-use super::EvdevDevice;
+use super::{EvdevDevice, EvdevEndpoint};
 use crate::{
     dispatch_ioctl,
     events::IoEvents,
@@ -119,8 +120,8 @@ impl TryFrom<ClockId> for EvdevClock {
 pub(super) struct EvdevFile {
     /// Inner data (shared with the device).
     inner: Arc<EvdevFileInner>,
-    /// Weak reference to the evdev device that owns this evdev file.
-    evdev: Weak<EvdevDevice>,
+    /// The `eventM` class device that owns this file's producer.
+    evdev: Weak<InputClassDevice>,
 }
 
 /// An opened evdev file's inner data (shared with its [`EvdevDevice`]).
@@ -212,7 +213,7 @@ impl EvdevFileInner {
 impl EvdevFile {
     pub(super) fn new(
         buffer_size: usize,
-        evdev: Weak<EvdevDevice>,
+        evdev: Weak<InputClassDevice>,
     ) -> (Self, RbProducer<EvdevEvent>) {
         let (producer, consumer) = RingBuffer::new(buffer_size).split();
 
@@ -274,9 +275,10 @@ impl EvdevFile {
         }
     }
 
-    fn upgrade_device(&self) -> Result<Arc<EvdevDevice>> {
+    fn upgrade_device(&self) -> Result<EvdevEndpoint> {
         self.evdev
             .upgrade()
+            .map(EvdevEndpoint)
             .ok_or_else(|| errno!(ENODEV, "the evdev device has been disconnected"))
     }
 
@@ -316,7 +318,7 @@ fn write_bytes_and_zeros_to_userspace(writer: &mut VmWriter, bytes: &[u8]) -> Re
     Ok(())
 }
 
-fn handle_get_bit(evdev: &Arc<EvdevDevice>, event_type: u8, writer: &mut VmWriter) -> Result<()> {
+fn handle_get_bit(evdev: &EvdevDevice, event_type: u8, writer: &mut VmWriter) -> Result<()> {
     let capability = evdev.device.backend().capability();
 
     match event_type as u16 {
@@ -515,7 +517,7 @@ impl PerOpenFileOps for EvdevFile {
 
 impl Drop for EvdevFile {
     fn drop(&mut self) {
-        if let Some(evdev) = self.evdev.upgrade() {
+        if let Ok(evdev) = self.upgrade_device() {
             evdev.detach_closed_file(&self.inner);
         }
     }

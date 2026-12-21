@@ -276,6 +276,7 @@ name = "aster-input"
 version = "0.1.0"
 dependencies = [
  "aster-device",
+ "aster-systree",
  "bitflags 2.13.0",
  "bitvec",
  "component",

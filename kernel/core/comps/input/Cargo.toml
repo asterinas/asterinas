@@ -7,6 +7,7 @@ edition.workspace = true
 
 [dependencies]
 aster-device.workspace = true
+aster-systree.workspace = true
 component.workspace = true
 bitflags.workspace = true
 bitvec.workspace = true

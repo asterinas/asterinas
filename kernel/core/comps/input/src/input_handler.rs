@@ -49,7 +49,7 @@ pub trait InputHandlerClass: Send + Sync + Any + Debug {
 ///
 /// [`InputHandlerClass`]: crate::InputHandlerClass
 /// [`InputHandlerClass::connect`]: crate::InputHandlerClass::connect
-pub trait InputHandler: Send + Sync + Debug {
+pub trait InputHandler: Send + Sync + Any + Debug {
     /// Handles multiple input events from the device.
     fn handle_events(&self, events: &[InputEvent]);
 }
