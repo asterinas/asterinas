@@ -185,9 +185,13 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./ramfs/readdir
 
 ./rename/permission
+./rename/removed_target_dir
 ./rename/same_inode
 TEST_TMPDIR=/tmp ./rename/replaced_link_count
 TEST_TMPDIR=/ext2 ./rename/replaced_link_count
+
+TEST_TMPDIR=/tmp ./rmdir/create_in_removed_dir
+TEST_TMPDIR=/ext2 ./rmdir/create_in_removed_dir
 
 ./statx/btime
 
