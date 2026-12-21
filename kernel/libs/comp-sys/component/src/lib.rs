@@ -180,19 +180,25 @@ fn match_and_call(
         str = str.replace('\\', "/");
         // relative/path/to/comps/pci
         // There are two cases, one in the test folder and one in the src folder.
-        // There may be multiple directories within the folder.
-        // There we assume it will not have such directories: 'comp1/src/comp2/src/lib.rs' so that we can split by tests or src string
-        if str.contains("src/") {
-            str = str
-                .trim_end_matches(str.get(str.find("src/").unwrap()..str.len()).unwrap())
-                .to_string();
-        } else if str.contains("tests/") {
-            str = str
-                .trim_end_matches(str.get(str.find("tests/").unwrap()..str.len()).unwrap())
-                .to_string();
-        } else {
-            panic!("The path of {} cannot recognized by component system", str);
-        }
+        //
+        // Use rfind, not find: an earlier directory in the absolute path may also be
+        // named src (e.g. a checkout at HOME/src/asterinas). Cutting at the first
+        // occurrence silently yielded a bogus component key (the path up to HOME) and
+        // every component lookup failed with NotIncludeAllComponent.
+        let cut = str
+            .rfind("/src/")
+            .or_else(|| str.rfind("/tests/"))
+            .or_else(|| {
+                if str.starts_with("src/") || str.starts_with("tests/") {
+                    Some(0)
+                } else {
+                    None
+                }
+            });
+        let Some(cut) = cut else {
+            panic!("The path of {} cannot be recognized by component system", str);
+        };
+        str.truncate(cut);
         let str = str.trim_end_matches('/').to_owned();
 
         let mut info = components
