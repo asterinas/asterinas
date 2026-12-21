@@ -275,6 +275,7 @@ dependencies = [
 name = "aster-input"
 version = "0.1.0"
 dependencies = [
+ "aster-device",
  "bitflags 2.13.0",
  "bitvec",
  "component",

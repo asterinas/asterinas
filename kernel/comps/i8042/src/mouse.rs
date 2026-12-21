@@ -3,6 +3,7 @@
 //! The i8042 mouse driver.
 
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
@@ -21,7 +22,7 @@ use ostd::sync::{LocalIrqDisabled, SpinLock};
 use crate::{
     controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
-    serio::{PortKind, SerioBus, SerioBusDevice, SerioPort},
+    serio::{PortKind, SerioBus, SerioBusDevice},
 };
 
 /// Mouse packet state machine.
@@ -61,7 +62,7 @@ impl Driver<SerioBus> for PsmouseDriver {
     }
 }
 
-fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
+fn init(port: &Arc<SerioBusDevice>) -> Result<(), I8042ControllerError> {
     let mut commands = CommandCtx::new(port);
 
     let device_id = commands
@@ -84,8 +85,8 @@ fn init(port: &SerioPort) -> Result<(), I8042ControllerError> {
     commands.enable_data_reporting()?;
 
     // Create and register the i8042 mouse device.
-    let mouse_device = Arc::new(I8042Mouse::new());
-    let registered_device = aster_input::register_device(mouse_device);
+    let registered_device = aster_input::register_device(port.clone(), Box::new(I8042Mouse::new()))
+        .map_err(|_| I8042ControllerError::InputRegistrationFailed)?;
 
     // Configure the mouse's type based on its device ID.
     PACKET_STATE.lock().set_mouse_type(mouse_type);

@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use core::{any::Any, fmt::Debug};
 
-use crate::{InputDevice, input_dev::InputEvent, unregister_handler_class};
+use crate::{class::InputClassDevice, input_dev::InputEvent, unregister_handler_class};
 
 /// Errors that can occur when connecting to an input device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,14 +31,14 @@ pub trait InputHandlerClass: Send + Sync + Any + Debug {
     /// Returns the class name of the handler class.
     fn name(&self) -> &str;
 
-    /// Tries to connect to the input device.
-    ///
-    /// On success, this method will return `Ok()` with a new input handler.
-    /// Otherwise, it will return `Err(ConnectError)`.
-    fn connect(&self, dev: Arc<dyn InputDevice>) -> Result<Arc<dyn InputHandler>, ConnectError>;
+    /// Connects to an `inputN` source and returns a handler for its events.
+    fn connect(
+        &self,
+        source: &Arc<InputClassDevice>,
+    ) -> Result<Arc<dyn InputHandler>, ConnectError>;
 
-    /// Disconnects from a device.
-    fn disconnect(&self, dev: &Arc<dyn InputDevice>);
+    /// Disconnects from the input source.
+    fn disconnect(&self, source: &Arc<InputClassDevice>);
 }
 
 /// A trait that represents an individual input handler instance for a specific device.

@@ -317,7 +317,7 @@ fn write_bytes_and_zeros_to_userspace(writer: &mut VmWriter, bytes: &[u8]) -> Re
 }
 
 fn handle_get_bit(evdev: &Arc<EvdevDevice>, event_type: u8, writer: &mut VmWriter) -> Result<()> {
-    let capability = evdev.device.capability();
+    let capability = evdev.device.backend().capability();
 
     match event_type as u16 {
         0 => {
@@ -431,7 +431,7 @@ impl PerOpenFileOps for EvdevFile {
             }
             cmd @ GetInputId => {
                 let evdev = self.upgrade_device()?;
-                let input_id = evdev.device.id();
+                let input_id = evdev.device.backend().id();
                 cmd.write(&input_id)?;
             }
             cmd @ SetClockId => {
@@ -442,20 +442,23 @@ impl PerOpenFileOps for EvdevFile {
             }
             cmd @ GetDeviceName => {
                 let evdev = self.upgrade_device()?;
+                let name = evdev.device.backend().name();
                 cmd.with_writer(|mut writer| {
-                    write_bytes_and_zeros_to_userspace(&mut writer, evdev.device.name().as_bytes())
+                    write_bytes_and_zeros_to_userspace(&mut writer, name.as_bytes())
                 })?;
             }
             cmd @ GetDevicePhys => {
                 let evdev = self.upgrade_device()?;
+                let phys = evdev.device.backend().phys();
                 cmd.with_writer(|mut writer| {
-                    write_bytes_and_zeros_to_userspace(&mut writer, evdev.device.phys().as_bytes())
+                    write_bytes_and_zeros_to_userspace(&mut writer, phys.as_bytes())
                 })?;
             }
             cmd @ GetDeviceUniq => {
                 let evdev = self.upgrade_device()?;
+                let uniq = evdev.device.backend().uniq();
                 cmd.with_writer(|mut writer| {
-                    write_bytes_and_zeros_to_userspace(&mut writer, evdev.device.uniq().as_bytes())
+                    write_bytes_and_zeros_to_userspace(&mut writer, uniq.as_bytes())
                 })?;
             }
             cmd @ GetEventBits => {

@@ -16,8 +16,9 @@ use core::{
 };
 
 use aster_input::{
+    class::InputClassDevice,
     event_type_codes::SynEvent,
-    input_dev::{InputDevice, InputEvent},
+    input_dev::InputEvent,
     input_handler::{ConnectError, InputHandler, InputHandlerClass},
 };
 use device_id::{DeviceId, MajorId, MinorId};
@@ -48,7 +49,7 @@ static EVDEV_DEVICES: Mutex<BTreeMap<MinorId, Arc<EvdevDevice>>> = Mutex::new(BT
 
 struct EvdevDevice {
     /// Input device associated with this evdev.
-    device: Arc<dyn InputDevice>,
+    device: Arc<InputClassDevice>,
     /// List of opened evdev files with their producers.
     ///
     /// # Deadlock Prevention
@@ -63,7 +64,7 @@ struct EvdevDevice {
 
 impl Debug for EvdevDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let device_name = self.device.name();
+        let device_name = self.device.backend().name();
         let opened_count = self.opened_files.disable_irq().lock().len();
         let id_minor = self.id.minor();
         f.debug_struct("EvdevDevice")
@@ -75,7 +76,7 @@ impl Debug for EvdevDevice {
 }
 
 impl EvdevDevice {
-    pub(self) fn new(minor: u32, device: Arc<dyn InputDevice>) -> Self {
+    pub(self) fn new(minor: u32, device: Arc<InputClassDevice>) -> Self {
         let major = MajorId::new(EVDEV_MAJOR_ID);
         let minor_id = MinorId::new(minor);
 
@@ -87,7 +88,7 @@ impl EvdevDevice {
     }
 
     /// Checks if this evdev device is associated with the given input device.
-    pub(self) fn matches_input_device(&self, input_device: &Arc<dyn InputDevice>) -> bool {
+    pub(self) fn matches_input_device(&self, input_device: &Arc<InputClassDevice>) -> bool {
         Arc::ptr_eq(&self.device, input_device)
     }
 
@@ -162,7 +163,7 @@ impl EvdevDevice {
                     // the device drivers from breaking the invariant of the packet count.
                     ostd::warn!(
                         "Received dropped event from evdev device '{}'",
-                        self.device.name()
+                        self.device.backend().name()
                     );
                     continue;
                 }
@@ -229,7 +230,7 @@ impl InputHandlerClass for EvdevHandlerClass {
         "evdev"
     }
 
-    fn connect(&self, dev: Arc<dyn InputDevice>) -> Result<Arc<dyn InputHandler>, ConnectError> {
+    fn connect(&self, dev: &Arc<InputClassDevice>) -> Result<Arc<dyn InputHandler>, ConnectError> {
         // Allocate a new minor number.
         let minor = EVDEV_MINOR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let minor_id = MinorId::new(minor);
@@ -247,9 +248,9 @@ impl InputHandlerClass for EvdevHandlerClass {
         Ok(evdev as _)
     }
 
-    fn disconnect(&self, dev: &Arc<dyn InputDevice>) {
+    fn disconnect(&self, dev: &Arc<InputClassDevice>) {
         let mut devices = EVDEV_DEVICES.lock();
-        let device_name = dev.name();
+        let device_name = dev.backend().name();
 
         // Find the device by checking if it matches the input device.
         let mut found_minor = None;

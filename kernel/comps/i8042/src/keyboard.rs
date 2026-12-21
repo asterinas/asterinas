@@ -3,6 +3,7 @@
 //! The i8042 keyboard driver.
 
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     sync::Arc,
 };
@@ -20,7 +21,7 @@ use aster_input::{
 use crate::{
     controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
-    serio::{PortConfig, PortKind, SerioBus, SerioBusDevice, SerioPort, TranslationMode},
+    serio::{PortConfig, PortKind, SerioBus, SerioBusDevice, TranslationMode},
 };
 
 pub(super) struct AtkbdDriver;
@@ -61,7 +62,7 @@ impl Driver<SerioBus> for AtkbdDriver {
     }
 }
 
-fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042ControllerError> {
+fn init(port: &Arc<SerioBusDevice>, mode: TranslationMode) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
     const DEVICE_ID_REGULAR_KEYBOARD: u8 = 0xAB;
 
@@ -97,8 +98,9 @@ fn init(port: &SerioPort, mode: TranslationMode) -> Result<(), I8042ControllerEr
     }
 
     // Create and register the i8042 keyboard device.
-    let keyboard_device = Arc::new(I8042Keyboard::new());
-    let registered_device = aster_input::register_device(keyboard_device);
+    let registered_device =
+        aster_input::register_device(port.clone(), Box::new(I8042Keyboard::new()))
+            .map_err(|_| I8042ControllerError::InputRegistrationFailed)?;
 
     commands.set_input_handler(move |data| handle_keyboard_input(&registered_device, mode, data));
     Ok(())
