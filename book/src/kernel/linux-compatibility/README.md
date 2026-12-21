@@ -391,6 +391,10 @@ Here is the list of supported symbols in vDSO:
 * `__vdso_clock_gettime`
 * `__vdso_gettimeofday`
 * `__vdso_time`
+* `__vdso_getcpu` (x86-64 and RISC-V)
+
+The bundled ARM64 vDSO does not export `__vdso_getcpu`,
+so changes to the x86-64 implementation do not affect `sched_getcpu()` on ARM64.
 
 ## Boot protocols
 
