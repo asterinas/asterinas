@@ -96,6 +96,10 @@ impl Default for CCtrlFlags {
 
 impl CCtrlFlags {
     const BAUD_MASK: u32 = 0x0000100f;
+
+    fn bits(&self) -> u32 {
+        self.0
+    }
     const INPUT_BAUD_SHIFT: u32 = 16;
     const SIZE_MASK: u32 = 0x00000030;
     const READ_BIT: u32 = 0x00000080;
@@ -428,6 +432,47 @@ impl CTermiosSpeeds {
         let input = termios.c_cflags.input_speed(raw_speeds, output);
 
         Self { input, output }
+    }
+}
+
+/// The legacy termios; `struct termio` in Linux.
+///
+/// It holds the same flags as [`CTermios`] in 16-bit fields and the first
+/// `NCC` control characters. The trailing byte is the padding that the C
+/// layout of `struct termio` has.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.18/source/include/uapi/asm-generic/termios.h>
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod)]
+pub(crate) struct CTermio {
+    c_iflags: u16,
+    c_oflags: u16,
+    c_cflags: u16,
+    c_lflags: u16,
+    c_line: CCtrlChar,
+    c_cc: [CCtrlChar; Self::NUM_CTRL_CHARS],
+    _padding: u8,
+}
+
+impl CTermio {
+    /// The number of control characters in `struct termio` (`NCC`).
+    const NUM_CTRL_CHARS: usize = 8;
+}
+
+impl From<&CTermios> for CTermio {
+    fn from(termios: &CTermios) -> Self {
+        let mut c_cc = [0u8; Self::NUM_CTRL_CHARS];
+        c_cc.copy_from_slice(&termios.c_cc[..Self::NUM_CTRL_CHARS]);
+
+        Self {
+            c_iflags: termios.c_iflags.bits() as u16,
+            c_oflags: termios.c_oflags.bits() as u16,
+            c_cflags: termios.c_cflags.bits() as u16,
+            c_lflags: termios.c_lflags.bits() as u16,
+            c_line: termios.c_line,
+            c_cc,
+            _padding: 0,
+        }
     }
 }
 
