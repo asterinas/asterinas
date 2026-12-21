@@ -208,7 +208,7 @@ if [ "$1" = "tdx" ]; then
         -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
         $ROOTFS_TDX_DEVICE_ARGS \
         -device virtio-net-pci,netdev=net01,disable-legacy=on,disable-modern=off$VIRTIO_NET_FEATURES \
-        -device virtio-keyboard-pci,disable-legacy=on,disable-modern=off \
+        -device virtio-keyboard-pci,bus=pcie.0,addr=0xd,disable-legacy=on,disable-modern=off \
         $NETDEV_ARGS \
         $QEMU_OPT_ARG_DUMP_PACKETS \
         -chardev stdio,id=mux,mux=on,logfile=qemu.log \
@@ -301,6 +301,7 @@ else
         -device virtio-serial-pci,bus=pcie.0,addr=0x3,disable-legacy=on,disable-modern=off$IOMMU_DEV_EXTRA \
         -drive if=none,format=raw,id=nvme0n1,file=./test/initramfs/build/nvme0n1.img \
         -device nvme,bus=pcie.0,addr=0x4,drive=nvme0n1,serial=nvme0n1 \
+        -device virtio-keyboard-pci,bus=pcie.0,addr=0xd,disable-legacy=on,disable-modern=off$IOMMU_DEV_EXTRA \
         $CONSOLE_ARGS \
         $IOMMU_EXTRA_ARGS \
     "
