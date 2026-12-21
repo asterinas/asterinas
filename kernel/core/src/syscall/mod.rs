@@ -59,6 +59,7 @@ mod fsync;
 mod futex;
 mod get_ioprio;
 mod get_priority;
+mod get_robust_list;
 mod getcpu;
 mod getcwd;
 mod getdents64;

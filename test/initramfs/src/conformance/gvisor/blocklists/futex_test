@@ -1,5 +1,3 @@
-RobustFutexTest.*
-
 SharedPrivate/PrivateAndSharedFutexTest.PIBasic/*
 SharedPrivate/PrivateAndSharedFutexTest.PIConcurrency/0
 SharedPrivate/PrivateAndSharedFutexTest.PIConcurrency/1
