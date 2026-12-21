@@ -2,8 +2,11 @@
 
 //! Verified seccomp classic BPF programs and their interpreter.
 
+mod cache;
 mod interpreter;
 mod verifier;
+
+pub(super) use cache::AllowCache;
 
 use crate::prelude::*;
 
@@ -26,6 +29,20 @@ struct Instruction {
     jt: u8,
     jf: u8,
     k: u32,
+}
+
+impl Instruction {
+    /// Both the interpreter and the allow cache must take the same branch.
+    fn branch_offset(&self, accumulator: u32, operand: u32) -> usize {
+        let condition = match self.op {
+            Opcode::JeqK | Opcode::JeqX => accumulator == operand,
+            Opcode::JgtK | Opcode::JgtX => accumulator > operand,
+            Opcode::JgeK | Opcode::JgeX => accumulator >= operand,
+            Opcode::JsetK | Opcode::JsetX => accumulator & operand != 0,
+            _ => unreachable!(),
+        };
+        usize::from(if condition { self.jt } else { self.jf })
+    }
 }
 
 // Only the encodings accepted by Linux's seccomp_check_filter are represented.

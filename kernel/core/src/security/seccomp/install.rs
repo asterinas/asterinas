@@ -4,8 +4,8 @@ use ostd::mm::VmIo;
 
 use super::{
     abi::{SockFilter, SockFprog},
-    cbpf::{MAX_INSNS, VerifiedProgram},
-    filter::FilterLogging,
+    cbpf::MAX_INSNS,
+    filter::{FilterLogging, PreparedFilter},
     listener::{ListenerFile, NotificationWaitMode},
 };
 use crate::{
@@ -96,7 +96,8 @@ pub(super) fn install_filter(ctx: &Context, flags: u32, fprog_addr: Vaddr) -> Re
         },
     );
     user_space.read_bytes(fprog.filter as Vaddr, raw.as_mut_bytes())?;
-    let program = VerifiedProgram::new(raw)?;
+    // Analyze only the new program before acquiring either process lock.
+    let filter = PreparedFilter::new(raw)?;
 
     // Reserve before policy validation, but do not expose the file until all
     // threads have received the new policy. Failure releases the reservation.
@@ -133,7 +134,7 @@ pub(super) fn install_filter(ctx: &Context, flags: u32, fprog_addr: Vaddr) -> Re
         FilterLogging::Default
     };
     let new_state = old_state.append_with_listener(
-        program,
+        filter,
         logging,
         listener.as_ref().map(|(_, file)| file.listener().clone()),
     )?;

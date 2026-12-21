@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#[cfg(ktest)]
+mod cache_test;
+
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::{
     abi::{
         MODE_FILTER, MODE_STRICT, RET_ACTION_FULL, RET_ALLOW, RET_DATA, RET_ERRNO, RET_KILL_THREAD,
-        RET_LOG, RET_TRACE, RET_TRAP, RET_USER_NOTIF, SeccompData,
+        RET_LOG, RET_TRACE, RET_TRAP, RET_USER_NOTIF, SeccompData, SockFilter,
     },
-    cbpf::VerifiedProgram,
+    cbpf::{AllowCache, VerifiedProgram},
     listener::{Listener, UserNotification},
 };
 use crate::prelude::*;
@@ -118,8 +121,27 @@ enum Policy {
     },
 }
 
+/// A verified program paired with its own proof before taking process locks.
+pub(super) struct PreparedFilter {
+    program: VerifiedProgram,
+    allow_cache: AllowCache,
+}
+
+impl PreparedFilter {
+    pub(super) fn new(raw: Vec<SockFilter>) -> Result<Self> {
+        let program = VerifiedProgram::new(raw)?;
+        let allow_cache = AllowCache::new(&program);
+        Ok(Self {
+            program,
+            allow_cache,
+        })
+    }
+}
+
 struct FilterNode {
     program: VerifiedProgram,
+    // Covers the entire immutable chain reachable from this node.
+    allow_cache: AllowCache,
     previous: Option<Arc<FilterNode>>,
     path_insns: usize,
     logging: FilterLogging,
@@ -142,6 +164,11 @@ pub(crate) struct SeccompEvaluation {
 }
 
 impl SeccompEvaluation {
+    const ALLOW: Self = Self {
+        decision: SeccompDecision::Allow,
+        logged_action: None,
+    };
+
     pub(crate) fn decision(&self) -> &SeccompDecision {
         &self.decision
     }
@@ -287,13 +314,13 @@ impl SeccompState {
     }
 
     #[cfg(ktest)]
-    pub(super) fn append(&self, program: VerifiedProgram, logging: FilterLogging) -> Result<Self> {
-        self.append_with_listener(program, logging, None)
+    pub(super) fn append(&self, filter: PreparedFilter, logging: FilterLogging) -> Result<Self> {
+        self.append_with_listener(filter, logging, None)
     }
 
     pub(super) fn append_with_listener(
         &self,
-        program: VerifiedProgram,
+        filter: PreparedFilter,
         logging: FilterLogging,
         listener: Option<Arc<Listener>>,
     ) -> Result<Self> {
@@ -312,6 +339,10 @@ impl SeccompState {
         if listener.is_some() && previous_listener.is_some_and(|listener| listener.is_open()) {
             return_errno_with_message!(Errno::EBUSY, "a seccomp listener is already attached");
         }
+        let PreparedFilter {
+            program,
+            mut allow_cache,
+        } = filter;
         let path_insns = program.len()
             + self
                 .head()
@@ -320,9 +351,15 @@ impl SeccompState {
             return_errno_with_message!(Errno::ENOMEM, "seccomp filter chain is too long");
         }
 
+        // Combine with the current head under the task-set lock. Inherited
+        // heads and in-flight snapshots keep their original bits.
+        if let Some(previous) = self.head() {
+            allow_cache.intersect(&previous.allow_cache);
+        }
         let latest_listener = listener.as_ref().or(previous_listener).cloned();
         let head = Arc::try_new(FilterNode {
             program,
+            allow_cache,
             previous: self.head().cloned(),
             path_insns,
             logging,
@@ -337,27 +374,28 @@ impl SeccompState {
     }
 
     pub(crate) fn evaluate(&self, data: &SeccompData) -> SeccompEvaluation {
-        if self.is_terminated() {
-            return SeccompEvaluation {
+        match &self.policy {
+            Policy::Dead(_) | Policy::Exited { .. } => SeccompEvaluation {
                 decision: SeccompDecision::KillProcess,
                 logged_action: None,
-            };
-        }
-        if self.is_strict() {
-            return if crate::syscall::strict_seccomp_allows(data.syscall_number()) {
-                SeccompEvaluation {
-                    decision: SeccompDecision::Allow,
-                    logged_action: None,
-                }
-            } else {
+            },
+            Policy::Strict if !crate::syscall::strict_seccomp_allows(data.syscall_number()) => {
                 SeccompEvaluation {
                     decision: SeccompDecision::StrictViolation,
                     logged_action: Some(RET_KILL_THREAD),
                 }
-            };
+            }
+            Policy::Disabled | Policy::Strict => SeccompEvaluation::ALLOW,
+            Policy::Filter(head) if head.allow_cache.allows(data) => SeccompEvaluation::ALLOW,
+            Policy::Filter(head) => head.evaluate_chain(data),
         }
+    }
+}
+
+impl FilterNode {
+    fn evaluate_chain(&self, data: &SeccompData) -> SeccompEvaluation {
         let mut winner = (RET_ALLOW, None);
-        let mut node = self.head().map(Arc::as_ref);
+        let mut node = Some(self);
         while let Some(filter) = node {
             let current = filter.program.run(data);
             // Linux compares signed actions so KILL_PROCESS precedes KILL_THREAD.
@@ -376,7 +414,7 @@ impl SeccompState {
             .is_some_and(|filter| filter.logging == FilterLogging::Requested)
             .then_some(action);
         let (decision, logged_action) = match action {
-            RET_ALLOW => (SeccompDecision::Allow, None),
+            RET_ALLOW => return SeccompEvaluation::ALLOW,
             RET_LOG => (SeccompDecision::Allow, Some(action)),
             RET_ERRNO => (
                 SeccompDecision::Errno((result & RET_DATA).min(MAX_ERRNO)),

@@ -68,14 +68,7 @@ impl VerifiedProgram {
                 | Opcode::JgeX
                 | Opcode::JsetK
                 | Opcode::JsetX => {
-                    let condition = match insn.op {
-                        Opcode::JeqK | Opcode::JeqX => accumulator == operand,
-                        Opcode::JgtK | Opcode::JgtX => accumulator > operand,
-                        Opcode::JgeK | Opcode::JgeX => accumulator >= operand,
-                        Opcode::JsetK | Opcode::JsetX => accumulator & operand != 0,
-                        _ => unreachable!(),
-                    };
-                    pc += if condition { insn.jt } else { insn.jf } as usize;
+                    pc += insn.branch_offset(accumulator, operand);
                 }
                 Opcode::RetK => return insn.k,
                 Opcode::RetA => return accumulator,

@@ -3,8 +3,9 @@
 //! Per-thread Linux seccomp modes and filters.
 //!
 //! Installation copies and validates a cBPF program before publishing an immutable
-//! filter chain. Syscall entry evaluates a stable snapshot, and fork/clone share
-//! that chain while retaining independent per-thread heads.
+//! filter chain. Each head caches native syscall numbers that every filter
+//! unconditionally allows. Syscall entry checks this proof on the same snapshot
+//! used for interpretation. Fork, clone and TSYNC share the head and its cache.
 
 macro_rules! __log_prefix {
     () => {

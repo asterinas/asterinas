@@ -88,6 +88,19 @@ pub(super) struct SeccompNotifAddFd {
 }
 
 impl SeccompData {
+    // AUDIT_ARCH_* describes the syscall ABI, rather than a userspace argument.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) const NATIVE_ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "riscv64")]
+    pub(super) const NATIVE_ARCH: u32 = 0xc000_00f3;
+    #[cfg(target_arch = "loongarch64")]
+    pub(super) const NATIVE_ARCH: u32 = 0xc000_0102;
+    #[cfg(target_arch = "aarch64")]
+    pub(super) const NATIVE_ARCH: u32 = 0xc000_00b7;
+
+    pub(super) const NR_OFFSET: u32 = core::mem::offset_of!(Self, nr) as u32;
+    pub(super) const ARCH_OFFSET: u32 = core::mem::offset_of!(Self, arch) as u32;
+
     pub(super) fn syscall_number(&self) -> i32 {
         self.nr
     }
@@ -113,21 +126,19 @@ impl SeccompData {
     }
 
     pub(crate) fn from_context(user_ctx: &UserContext, syscall_number: i32) -> Self {
-        // AUDIT_ARCH_* describes the syscall ABI, rather than a userspace argument.
-        #[cfg(target_arch = "x86_64")]
-        const AUDIT_ARCH: u32 = 0xc000_003e;
-        #[cfg(target_arch = "riscv64")]
-        const AUDIT_ARCH: u32 = 0xc000_00f3;
-        #[cfg(target_arch = "loongarch64")]
-        const AUDIT_ARCH: u32 = 0xc000_0102;
-        #[cfg(target_arch = "aarch64")]
-        const AUDIT_ARCH: u32 = 0xc000_00b7;
+        Self::new(
+            syscall_number,
+            user_ctx.instruction_pointer() as u64,
+            user_ctx.syscall_args().map(|arg| arg as u64),
+        )
+    }
 
+    pub(super) fn new(nr: i32, instruction_pointer: u64, args: [u64; 6]) -> Self {
         Self {
-            nr: syscall_number,
-            arch: AUDIT_ARCH,
-            instruction_pointer: user_ctx.instruction_pointer() as u64,
-            args: user_ctx.syscall_args().map(|arg| arg as u64),
+            nr,
+            arch: Self::NATIVE_ARCH,
+            instruction_pointer,
+            args,
         }
     }
 

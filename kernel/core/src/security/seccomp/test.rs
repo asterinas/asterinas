@@ -2,11 +2,11 @@
 
 use ostd::prelude::*;
 
-use super::{abi::*, cbpf::VerifiedProgram, filter::*};
+use super::{abi::*, filter::*};
 use crate::prelude::*;
 
-fn program(action: u32) -> VerifiedProgram {
-    VerifiedProgram::new(vec![SockFilter {
+fn program(action: u32) -> PreparedFilter {
+    PreparedFilter::new(vec![SockFilter {
         code: 0x06, // BPF_RET | BPF_K
         jt: 0,
         jf: 0,
@@ -107,10 +107,14 @@ fn maximum_depth_chain_is_bounded_and_can_be_released() {
     assert_eq!(error.error(), Errno::ENOMEM);
     let inherited = policy.clone();
     drop(policy);
-    assert!(matches!(
-        inherited.evaluate(&SeccompData::new_zeroed()).decision(),
-        SeccompDecision::Allow
-    ));
+    // Exercise both a cache hit and a full walk of the longest valid chain.
+    for nr in [0, 512] {
+        let data = SeccompData::new(nr, 0, [0; 6]);
+        assert!(matches!(
+            inherited.evaluate(&data).decision(),
+            SeccompDecision::Allow
+        ));
+    }
     drop(inherited);
 }
 
@@ -246,7 +250,7 @@ fn terminated_policies_cannot_be_reactivated() {
             Errno::EINVAL
         );
         assert!(matches!(
-            policy.evaluate(&SeccompData::new_zeroed()).decision(),
+            policy.evaluate(&SeccompData::new(0, 0, [0; 6])).decision(),
             SeccompDecision::KillProcess
         ));
     }
