@@ -7,6 +7,9 @@
 
 extern crate alloc;
 
+use alloc::{string::ToString, sync::Arc};
+
+use aster_console::AnyConsoleDevice;
 use component::{ComponentInitError, init_component};
 
 // Set this crate's log prefix for `ostd::log`.
@@ -23,9 +26,22 @@ macro_rules! __log_prefix {
 mod arch;
 
 mod console;
+mod serial;
 
 #[init_component]
 fn init() -> Result<(), ComponentInitError> {
     arch::init();
     Ok(())
+}
+
+/// Publishes the UART console to the kernel logger and registers it as `/dev/ttyS0`.
+pub(crate) fn register_uart_console(console: Arc<dyn AnyConsoleDevice>) {
+    aster_console::register_device(
+        aster_console::UART_CONSOLE_NAME.to_string(),
+        console.clone(),
+    );
+
+    if let Err(error) = serial::register(console) {
+        ostd::warn!("failed to register the serial TTY: {:?}", error);
+    }
 }
