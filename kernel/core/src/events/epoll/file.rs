@@ -25,6 +25,16 @@ use crate::{
     util::ioctl::RawIoctl,
 };
 
+/// The maximum nesting level of epoll files allowed by Linux.
+///
+/// Linux defines `EP_MAX_NESTS` as four in `fs/eventpoll.c`, which allows at
+/// most five nested epoll levels including the outermost one.
+const EP_MAX_NESTING_LEVELS: usize = 5;
+
+/// Serializes additions of nested epoll files so that concurrent operations
+/// cannot introduce a loop or an overly deep chain.
+static NESTING_LOCK: Mutex<()> = Mutex::new(());
+
 /// A file-like object that provides epoll API.
 ///
 /// Conceptually, we maintain two lists: one consists of all interesting files,
@@ -76,8 +86,6 @@ impl EpollFile {
 
         // A deadlock can occur if an epoll file becomes ready, wakes up other epoll files, and then
         // loops back to itself. So we must reject all such loops in advance.
-        //
-        // FIXME: A complete loop detection mechanism needs to be implemented here.
         if core::ptr::addr_eq(self, file.as_ref()) {
             return Err(errno!(
                 EINVAL,
@@ -87,13 +95,40 @@ impl EpollFile {
 
         match *cmd {
             EpollCtl::Add(fd, ep_event, ep_flags) => {
-                self.add_interest(fd, file, ep_event, ep_flags)
+                if let Some(target_epoll) = file.downcast_ref::<EpollFile>() {
+                    let _guard = NESTING_LOCK.lock();
+                    self.check_nesting(target_epoll)?;
+                    self.add_interest(fd, file, ep_event, ep_flags)
+                } else {
+                    self.add_interest(fd, file, ep_event, ep_flags)
+                }
             }
             EpollCtl::Del(fd) => self.del_interest(fd, Arc::downgrade(&file).into()),
             EpollCtl::Mod(fd, ep_event, ep_flags) => {
                 self.mod_interest(fd, file, ep_event, ep_flags)
             }
         }
+    }
+
+    /// Checks that adding `target` into this epoll file neither creates a loop
+    /// nor exceeds the maximum nesting depth.
+    fn check_nesting(&self, target: &EpollFile) -> Result<()> {
+        let mut visited = Vec::new();
+        if would_loop(target, self, &mut visited) {
+            return Err(errno!(
+                ELOOP,
+                "the epoll nesting would form a circular loop"
+            ));
+        }
+
+        visited.clear();
+        let target_depth = max_nesting_depth(target, &mut visited);
+        // Adding `target` to this epoll file creates one more nesting level.
+        if target_depth + 1 > EP_MAX_NESTING_LEVELS {
+            return Err(errno!(EINVAL, "the epoll nesting is too deep"));
+        }
+
+        Ok(())
     }
 
     fn add_interest(
@@ -345,4 +380,56 @@ impl Drop for EntryHolder {
     fn drop(&mut self) {
         self.0.shutdown();
     }
+}
+
+/// Returns the files in the interest list of an epoll file.
+fn nested_files(epoll: &EpollFile) -> Vec<Arc<dyn FileLike>> {
+    let interest = epoll.interest.lock();
+    interest.iter().filter_map(|entry| entry.0.file()).collect()
+}
+
+/// Returns whether `inserting_into` is reachable from `epoll` through nested
+/// epoll entries.
+fn would_loop(
+    epoll: &EpollFile,
+    inserting_into: &EpollFile,
+    visited: &mut Vec<*const EpollFile>,
+) -> bool {
+    for file in nested_files(epoll) {
+        let Some(child) = file.downcast_ref::<EpollFile>() else {
+            continue;
+        };
+        if core::ptr::eq(child, inserting_into) {
+            return true;
+        }
+        let ptr = child as *const EpollFile;
+        if visited.contains(&ptr) {
+            continue;
+        }
+        visited.push(ptr);
+        if would_loop(child, inserting_into, visited) {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Returns the number of epoll levels in the longest chain starting at `epoll`,
+/// counting `epoll` itself.
+fn max_nesting_depth(epoll: &EpollFile, visited: &mut Vec<*const EpollFile>) -> usize {
+    let mut max_child_depth = 0;
+    for file in nested_files(epoll) {
+        let Some(child) = file.downcast_ref::<EpollFile>() else {
+            continue;
+        };
+        let ptr = child as *const EpollFile;
+        if visited.contains(&ptr) {
+            continue;
+        }
+        visited.push(ptr);
+        max_child_depth = max_child_depth.max(max_nesting_depth(child, visited));
+    }
+
+    1 + max_child_depth
 }
