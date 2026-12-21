@@ -158,7 +158,6 @@ name = "nixos-test-macro"
 version = "0.1.0"
 dependencies = [
  "nixos-test-framework",
- "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
