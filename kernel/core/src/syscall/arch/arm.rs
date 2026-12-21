@@ -5,6 +5,10 @@
 #[path = "./generic.rs"]
 mod generic;
 
+use crate::syscall::rename::sys_renameat;
+
 generic::define_syscalls_with_generic_syscall_table! {
-    // TODO: Add ARM specific syscalls here.
+    // Linux exposes `renameat` only on AArch64; on RISC-V and LoongArch the
+    // number is not assigned and the call returns `ENOSYS`.
+    SYS_RENAMEAT = 38 => sys_renameat(args[..4]);
 }
