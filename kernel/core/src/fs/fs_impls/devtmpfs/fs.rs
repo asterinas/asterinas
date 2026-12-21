@@ -6,7 +6,8 @@ use spin::Once;
 
 use crate::{
     fs::{
-        tmpfs::TmpFs,
+        file::mkmod,
+        tmpfs::{MountOptions, TmpFs},
         vfs::{
             file_system::FileSystem,
             inode::RevalidationPolicy,
@@ -14,6 +15,7 @@ use crate::{
         },
     },
     prelude::*,
+    process::{Gid, Uid},
 };
 
 pub(in crate::fs) fn singleton() -> &'static Arc<TmpFs> {
@@ -27,6 +29,11 @@ pub(in crate::fs) fn singleton() -> &'static Arc<TmpFs> {
         TmpFs::new_tmpfs_backing(
             "devtmpfs",
             RevalidationPolicy::REVALIDATE_EXISTS | RevalidationPolicy::REVALIDATE_ABSENT,
+            MountOptions {
+                root_mode: mkmod!(a+rx, u+w),
+                root_uid: Uid::new_root(),
+                root_gid: Gid::new_root(),
+            },
         )
     })
 }
