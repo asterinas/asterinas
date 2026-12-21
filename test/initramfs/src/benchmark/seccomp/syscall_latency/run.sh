@@ -4,10 +4,10 @@
 
 set -eu
 
-# This mode can also run on kernels without the seccomp system call.
-if [ "${1:-}" = "--baseline-only" ]; then
-    exec /benchmark/bin/seccomp-bench "$@"
-fi
+# The standalone modes emit their own CSV outside the default CI series.
+case "${1:-}" in
+    --baseline-only|--allow-cache) exec /benchmark/bin/seccomp-bench "$@" ;;
+esac
 
 results=$(mktemp)
 trap 'rm -f "$results"' EXIT

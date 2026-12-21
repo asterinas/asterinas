@@ -11,6 +11,13 @@ The syscall benchmark measures two costs separately.
 Run in a fresh guest without inherited filters.
 The synthetic policy is for timing only.
 
+## Bitmap allow cache
+
+Use `--allow-cache` to compare a call that every installed rule permits
+with one that requires an argument check. See the
+[allow cache measurements](allow-cache.md) for installation costs and
+`getppid` latency at 1, 2, 4 and 16 layers.
+
 ## Fast path retest on x86-64
 
 With seccomp disabled, `2868dfa5a` reduced `getppid` latency
