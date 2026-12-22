@@ -222,18 +222,18 @@ eventfd2_01
 eventfd2_02
 eventfd2_03
 
-# execl01
-# execle01
-# execlp01
+execl01
+execle01
+execlp01
 
-# execv01
-# execve01
+execv01
+execve01
 # execve02
 # execve03
 # execve04
 # execve05
 # execve06
-# execvp01
+execvp01
 # execveat01
 # execveat02
 # execveat03
@@ -1056,7 +1056,7 @@ open07
 open09
 # open10
 # open11
-# open12
+open12
 # open13
 # open14
 open15
