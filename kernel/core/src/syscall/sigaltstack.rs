@@ -29,7 +29,7 @@ pub(super) fn sys_sigaltstack(
 
     if sig_stack_addr != 0 {
         let stack = ctx.user_space().read_val::<stack_t>(sig_stack_addr)?;
-        set_new_stack(stack, ctx, sp)?;
+        set_new_stack(stack, ctx, user_ctx)?;
     }
 
     Ok(SyscallReturn::Return(0))
@@ -54,10 +54,10 @@ fn get_old_stack(ctx: &Context, sp: usize) -> Result<stack_t> {
     Ok(stack)
 }
 
-pub(super) fn set_new_stack(stack: stack_t, ctx: &Context, sp: usize) -> Result<()> {
+pub(super) fn set_new_stack(stack: stack_t, ctx: &Context, user_ctx: &UserContext) -> Result<()> {
     let mut old_stack = ctx.thread_local.sig_stack().borrow_mut();
 
-    if old_stack.contains(sp) {
+    if old_stack.contains(user_ctx.stack_pointer()) {
         return Err(errno!(EPERM, "the old stack is active now"));
     }
 
@@ -68,6 +68,16 @@ pub(super) fn set_new_stack(stack: stack_t, ctx: &Context, sp: usize) -> Result<
     } else {
         if stack.ss_size < MINSTKSZ {
             return Err(errno!(ENOMEM, "stack size is less than MINSTKSZ"));
+        }
+
+        // The vector state can make the signal frame larger than `MINSTKSZ`.
+        // Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L478-L483>.
+        #[cfg(target_arch = "riscv64")]
+        if stack.ss_size < crate::arch::signal::signal_frame_size(user_ctx) {
+            return Err(errno!(
+                ENOMEM,
+                "stack size is less than the signal frame size"
+            ));
         }
 
         if stack.ss_sp.checked_add(stack.ss_size).is_none() {

@@ -59,7 +59,7 @@ pub(super) fn sys_rt_sigreturn(ctx: &Context, user_ctx: &mut UserContext) -> Res
     // If the stack setting is invalid, we silently ignore the error,
     // following Linux's behavior.
     // Reference: <https://elixir.bootlin.com/linux/v6.15/source/kernel/signal.c#L4456>.
-    let _ = set_new_stack(stack, ctx, user_ctx.stack_pointer());
+    let _ = set_new_stack(stack, ctx, user_ctx);
 
     // Restore the FPU context.
     ctx.thread_local.supp_user_context().fpu().set(fpu_context);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use align_ext::AlignExt;
 use ostd::{
     arch::cpu::context::{
         CpuException, CtxHdr, FpArea, FpuContext, UserContext, VectorCsrs, VectorStateMut,
@@ -10,7 +11,12 @@ use ostd::{
 
 use crate::{
     prelude::*,
-    process::signal::{SignalContext, sig_num::SigNum, signals::fault::FaultSignal},
+    process::signal::{
+        SignalContext,
+        c_types::{siginfo_t, ucontext_t},
+        sig_num::SigNum,
+        signals::fault::FaultSignal,
+    },
     thread::exception::ToFaultSignal,
 };
 
@@ -78,6 +84,30 @@ pub(crate) fn fpu_context_size_in_signal_frame(user_ctx: &UserContext) -> usize 
     } else {
         size_of::<FpArea>()
     }
+}
+
+/// Returns the size of the signal frame that will be written for the thread.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L206-L223>.
+pub(crate) fn signal_frame_size(user_ctx: &UserContext) -> usize {
+    signal_frame_size_with(fpu_context_size_in_signal_frame(user_ctx))
+}
+
+/// Returns the maximum size of the signal frame of any thread.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.17/source/arch/riscv/kernel/signal.c#L467-L476>.
+pub(crate) fn max_signal_frame_size() -> usize {
+    signal_frame_size_with(FpuContext::size_in_bytes())
+}
+
+/// Returns the size of the signal frame with an FPU context of `fpu_context_size` bytes.
+///
+/// The size includes the padding for a stack whose top is not aligned.
+fn signal_frame_size_with(fpu_context_size: usize) -> usize {
+    const STACK_ALIGN: usize = 16;
+
+    let size = size_of::<siginfo_t>() + size_of::<ucontext_t>() + fpu_context_size;
+    (size + STACK_ALIGN - 1).align_up(STACK_ALIGN)
 }
 
 /// Prepares the FPU context for being written to the signal frame at `fpu_context_addr`.

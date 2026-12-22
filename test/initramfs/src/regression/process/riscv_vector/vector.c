@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <sys/wait.h>
@@ -439,6 +440,32 @@ static void sigtrap_handler(int sig, siginfo_t *info, void *ucontext)
 	// Clobber `v1` last, since library functions may use vector registers.
 	clobber_v1(pattern_b);
 }
+
+FN_TEST(alt_stack_holds_vector_state)
+{
+	SKIP_TEST_IF(!has_vector);
+
+	size_t min_size = getauxval(AT_MINSIGSTKSZ);
+
+	TEST_RES(min_size, _ret >= FP_AREA_SIZE + 8 +
+					   sizeof(struct v_ext_state) +
+					   32 * vlenb);
+
+	// From now on, the signal frame contains the vector state.
+	clobber_v1(pattern_a);
+
+	// The stack must be large enough for both the signal frame and the
+	// signal handler.
+	TEST_RES(overflow_of_alt_stack(min_size + 4096), _ret == 0);
+	TEST_RES(frame_hdr_magic, _ret == RISCV_V_MAGIC);
+
+	// A stack that cannot hold the signal frame is rejected.
+	if (min_size > LEGACY_MINSIGSTKSZ + 16) {
+		clobber_v1(pattern_a);
+		TEST_ERRNO(overflow_of_alt_stack(LEGACY_MINSIGSTKSZ), ENOMEM);
+	}
+}
+END_TEST()
 
 FN_SETUP(install_sigtrap_handler)
 {
