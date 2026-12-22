@@ -144,9 +144,8 @@ impl ExfatFs {
 
     pub(super) fn evict_inode(&self, hash: usize) -> Result<()> {
         if let Some(inode) = self.inodes.read().get(&hash).cloned() {
-            if inode.is_deleted() {
-                inode.reclaim_space()?;
-            } else {
+            // A deleted inode is reclaimed when its last reference is dropped.
+            if !inode.is_deleted() {
                 inode.sync(SyncMode::Full)?;
             }
         }
