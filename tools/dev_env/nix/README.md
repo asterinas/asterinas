@@ -34,10 +34,10 @@ the definitions that the Docker image installs with `make install_host_pkgs`.
 
 The Rust toolchain is read from [`rust-toolchain.toml`](../../../rust-toolchain.toml),
 and the shell adds `rust-analyzer` from the same nightly.
-RustSBI uses the `rust-toolchain.toml` in its pinned upstream source, as it does in Docker.
+RustSBI uses the `rust-toolchain.toml` in its pinned upstream source.
 Read each toolchain from its source file rather than duplicating the version in Nix expressions.
 
-The GRUB version, the edk2 release used to build OVMF, and the RustSBI revision follow the
+The GRUB version and the edk2 release used to build OVMF follow the
 [OSDK Dockerfile](../../../osdk/tools/docker/Dockerfile).
 When you bump one of these dependencies in that Dockerfile,
 bump its Nix counterpart in the same change.
@@ -50,9 +50,10 @@ That first run is expected to fail with a hash mismatch.
 The error prints the real hash after `got:`, so copy that value into the file.
 The workflow then rebuilds the packages and boots the kernel from them.
 
-QEMU ([`packages/qemu.nix`](packages/qemu.nix)) and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
-Update the version or revision and hash in Nix, verify with `nix build .#qemu` or `nix build .#vdso`,
-and rebuild the Docker image chain.
+The Docker images share [QEMU](packages/qemu.nix), [RustSBI](packages/rustsbi.nix),
+and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) with the development shell.
+Update the version or revision and hash in Nix, build the affected flake package
+(e.g., `nix build .#rustsbi`), and rebuild the Docker image chain.
 
 To update the main nixpkgs source, run `nix flake update nixpkgs` from the repository root,
 either on a host with Nix installed or inside the project development container.
