@@ -50,10 +50,9 @@ That first run is expected to fail with a hash mismatch.
 The error prints the real hash after `got:`, so copy that value into the file.
 The workflow then rebuilds the packages and boots the kernel from them.
 
-The Docker images share [QEMU](packages/qemu.nix), [RustSBI](packages/rustsbi.nix),
-and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) with the development shell.
-Update the version or revision and hash in Nix, build the affected flake package
-(e.g., `nix build .#rustsbi`), and rebuild the Docker image chain.
+QEMU ([`packages/qemu.nix`](packages/qemu.nix)), RustSBI ([`packages/rustsbi.nix`](packages/rustsbi.nix)), and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
+Update the version or revision and hash in Nix, verify with `nix build .#qemu`, `nix build .#rustsbi`, or `nix build .#vdso`,
+and rebuild the Docker image chain.
 
 To update the main nixpkgs source, run `nix flake update nixpkgs` from the repository root,
 either on a host with Nix installed or inside the project development container.
