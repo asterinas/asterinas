@@ -305,18 +305,7 @@ impl<E: Ext> TcpConnection<E> {
 
         // A TCP socket can initially be bound to a broadcast address; however, when connecting
         // later, its address will fall back to a unicast address.
-        let connection_key = {
-            bound.ensure_unicast(&interface);
-            let local_endpoint = bound.endpoint();
-            ConnectionKey::from((local_endpoint, remote_endpoint))
-        };
-
-        // Lock order: `interface` -> `sockets`
-        let mut sockets = iface.common().sockets();
-
-        if sockets.lookup_connection(&connection_key).is_some() {
-            return Err((bound, ConnectError::AddressInUse));
-        }
+        bound.ensure_unicast(&interface);
 
         let socket = {
             let mut socket = new_tcp_socket();
@@ -330,6 +319,23 @@ impl<E: Ext> TcpConnection<E> {
 
             socket
         };
+
+        // Lock order: `interface` -> `sockets`
+        let mut sockets = iface.common().sockets();
+
+        // The key must be derived from the socket rather than from `bound`. Only the bound port is
+        // passed to `socket.connect()`, so `smoltcp` picks the source address from the interface,
+        // which may differ from the bound address.
+        let connection_key = {
+            // Since the socket is connected, the following unwrap can never fail
+            let local_endpoint = socket.local_endpoint().unwrap();
+            let remote_endpoint = socket.remote_endpoint().unwrap();
+            ConnectionKey::from((local_endpoint, remote_endpoint))
+        };
+
+        if sockets.lookup_connection(&connection_key).is_some() {
+            return Err((bound, ConnectError::AddressInUse));
+        }
 
         let connection =
             Self::new_cyclic(bound, |weak| TcpConnectionInner::new(socket, None, weak));
@@ -802,5 +808,98 @@ impl<E: Ext> TcpConnectionBg<E> {
         iface.update_next_poll_at_ms(self, poll_at);
 
         (reply, became_dead)
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use alloc::sync::Arc;
+
+    use ostd::{prelude::ktest, sync::Mutex};
+    use smoltcp::wire::{IpAddress, IpEndpoint, Ipv4Address, Ipv4Cidr};
+
+    use super::{ConnectError, TcpConnection};
+    use crate::{
+        device::{AnyNetworkDevice, Loopback, WithDevice},
+        ext::Ext,
+        iface::{
+            BindPortConfig, Iface, InterfaceFlags, InterfaceName, InterfaceType, IpIface,
+            ScheduleNextPoll,
+        },
+        socket::RawTcpOption,
+    };
+
+    struct TestExt;
+
+    impl Ext for TestExt {
+        type ScheduleNextPoll = TestScheduleNextPoll;
+        type TcpEventObserver = ();
+        type UdpEventObserver = ();
+    }
+
+    struct TestScheduleNextPoll;
+
+    impl ScheduleNextPoll for TestScheduleNextPoll {
+        fn schedule_next_poll(&self, _ms: Option<u64>) {}
+    }
+
+    struct LoopbackDriver(Mutex<Loopback>);
+
+    impl WithDevice for LoopbackDriver {
+        type Device = Loopback;
+
+        fn with<F, R>(&self, f: F) -> R
+        where
+            F: FnOnce(&mut dyn AnyNetworkDevice) -> R,
+        {
+            let mut device = self.0.lock();
+            f(&mut *device)
+        }
+    }
+
+    fn new_loopback_iface() -> Arc<dyn Iface<TestExt>> {
+        IpIface::new(
+            LoopbackDriver(Mutex::new(Loopback::new())),
+            Ipv4Cidr::new(Ipv4Address::new(127, 0, 0, 1), 8),
+            None,
+            InterfaceName::from_str_truncated("lo"),
+            TestScheduleNextPoll,
+            InterfaceType::LOOPBACK,
+            InterfaceFlags::UP,
+        )
+    }
+
+    /// Two sockets bound to the same address and port must not both be connected to the same
+    /// remote endpoint.
+    ///
+    /// `127.0.0.2` is accepted by `bind()` because `127.0.0.0/8` is a local route, but the socket's
+    /// source address is `127.0.0.1`, which is the interface's own address. Detecting the duplicate
+    /// with the bound endpoint misses the existing connection, and inserting it then fails.
+    #[ktest]
+    fn duplicate_connection_is_rejected() {
+        let iface = new_loopback_iface();
+
+        let endpoint = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(127, 0, 0, 2)), 40000);
+        let remote = IpEndpoint::new(IpAddress::Ipv4(Ipv4Address::new(10, 0, 2, 100)), 9);
+        let option = RawTcpOption {
+            keep_alive: None,
+            is_nagle_enabled: true,
+        };
+
+        let bound = iface
+            .bind_tcp(BindPortConfig::new(endpoint, true))
+            .expect("failed to bind the first port");
+        let first = match TcpConnection::new_connect(bound, remote, &option, ()) {
+            Ok(connection) => connection,
+            Err(_) => panic!("the first connection should have been created"),
+        };
+
+        let bound = iface
+            .bind_tcp(BindPortConfig::new(endpoint, true))
+            .expect("failed to bind the second port");
+        let second = TcpConnection::new_connect(bound, remote, &option, ());
+        assert!(matches!(second, Err((_, ConnectError::AddressInUse))));
+
+        first.reset();
     }
 }
