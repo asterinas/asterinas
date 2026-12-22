@@ -22,17 +22,8 @@ pub(super) fn sys_rt_sigreturn(ctx: &Context, user_ctx: &mut UserContext) -> Res
 
     let ucontext = ctx.user_space().read_val::<ucontext_t>(sig_context_addr)?;
 
-    // Restore general-purpose registers.
-    ucontext.uc_mcontext.copy_user_regs_to(user_ctx);
-
-    // Restore signal stack settings.
-    let stack = ucontext.uc_stack;
-    // If the stack setting is invalid, we silently ignore the error,
-    // following Linux's behavior.
-    // Reference: <https://elixir.bootlin.com/linux/v6.15/source/kernel/signal.c#L4456>.
-    let _ = set_new_stack(stack, ctx, user_ctx.stack_pointer());
-
-    // Restore the FPU context.
+    // Read the FPU context first,
+    // so that nothing is restored if the FPU context cannot be read.
     let fpu_context_addr = cfg_select! {
         target_arch = "x86_64" => ucontext.uc_mcontext.fpu_context_addr(),
         any(
@@ -49,6 +40,18 @@ pub(super) fn sys_rt_sigreturn(ctx: &Context, user_ctx: &mut UserContext) -> Res
     let mut fpu_context = FpuContext::new();
     ctx.user_space()
         .read_bytes(fpu_context_addr, fpu_context.as_bytes_mut())?;
+
+    // Restore general-purpose registers.
+    ucontext.uc_mcontext.copy_user_regs_to(user_ctx);
+
+    // Restore signal stack settings.
+    let stack = ucontext.uc_stack;
+    // If the stack setting is invalid, we silently ignore the error,
+    // following Linux's behavior.
+    // Reference: <https://elixir.bootlin.com/linux/v6.15/source/kernel/signal.c#L4456>.
+    let _ = set_new_stack(stack, ctx, user_ctx.stack_pointer());
+
+    // Restore the FPU context.
     ctx.thread_local.supp_user_context().fpu().set(fpu_context);
 
     // Restore the signal mask.
