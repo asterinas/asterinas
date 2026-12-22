@@ -27,6 +27,9 @@
 #    ignored when QEMU_DISPLAY is set;
 #  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
 #    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
+#    On q35/TDX schemes, any `./test/initramfs/build/squashfs-images/*.sqfs`
+#    files are attached automatically as read-only virtio-blk PCI disks
+#    (`x5..x22`, `addr=0xd..0x1e`, up to 18 disks).
 
 OVMF=${OVMF:-"on"}
 # Directory holding OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd. Defaults to the
@@ -40,6 +43,36 @@ NETDEV=${NETDEV:-"user"}
 QEMU_DISPLAY=${QEMU_DISPLAY:-"vnc=0.0.0.0:${VNC_PORT:-42}"}
 CONSOLE=${CONSOLE:-"hvc0"}
 XFSTESTS_NEEDS_BLOCK_DEVICES=${XFSTESTS_NEEDS_BLOCK_DEVICES:-false}
+SQUASHFS_IMAGE_ARGS=()
+if [ "$1" != "microvm" ] && [ "$1" != "riscv" ] && [ "$1" != "aarch64" ] && \
+   [ -d ./test/initramfs/build/squashfs-images ]; then
+    for img in ./test/initramfs/build/squashfs-images/*.sqfs; do
+        [ -f "$img" ] && SQUASHFS_IMAGE_ARGS+=("$img")
+    done
+fi
+if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -gt 18 ]; then
+    echo "Too many squashfs images (${#SQUASHFS_IMAGE_ARGS[@]}); at most 18 fit in q35 addresses 0xd..0x1e" 1>&2
+    exit 1
+fi
+SQUASHFS_DRIVE_ARGS=""
+for i in "${!SQUASHFS_IMAGE_ARGS[@]}"; do
+    drive_id=$((5 + i))
+    SQUASHFS_DRIVE_ARGS="$SQUASHFS_DRIVE_ARGS \
+    -drive if=none,format=raw,readonly=on,id=x$drive_id,file=${SQUASHFS_IMAGE_ARGS[$i]} \
+"
+done
+
+append_squashfs_pci_devices() {
+    local extra_opts="${1:-}"
+    local i drive_id addr
+    for i in "${!SQUASHFS_IMAGE_ARGS[@]}"; do
+        drive_id=$((5 + i))
+        addr=$(printf '0x%x' $((13 + i)))
+        QEMU_ARGS="$QEMU_ARGS \
+        -device virtio-blk-pci,bus=pcie.0,addr=$addr,drive=x$drive_id,serial=vsqfs$i,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$extra_opts \
+    "
+    done
+}
 
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "true" ] && \
    [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" != "false" ]; then
@@ -203,6 +236,7 @@ if [ "$1" = "tdx" ]; then
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
         $ROOTFS_DRIVE_ARGS \
+        $SQUASHFS_DRIVE_ARGS \
         -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
         -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
         -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
@@ -218,6 +252,7 @@ if [ "$1" = "tdx" ]; then
         -monitor chardev:mux \
         -d guest_errors \
     "
+    append_squashfs_pci_devices ""
     echo $QEMU_ARGS
     exit 0
 fi
@@ -238,6 +273,7 @@ COMMON_QEMU_ARGS="\
     -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
     -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
     $ROOTFS_DRIVE_ARGS \
+    $SQUASHFS_DRIVE_ARGS \
 "
 
 # Add xfstests drives when the selected file system needs block devices.
@@ -319,6 +355,11 @@ if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
         -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x4,serial=vxfsscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
     "
     fi
+fi
+
+# Attach the squashfs test disks after xfstests disks.
+if [ "${#SQUASHFS_IMAGE_ARGS[@]}" -gt 0 ]; then
+    append_squashfs_pci_devices "$IOMMU_DEV_EXTRA"
 fi
 
 if [ "$VIRTIOFS" = "on" ]; then

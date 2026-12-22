@@ -55,6 +55,10 @@ XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test.img
 XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch.img
 XFSTESTS_FS_TYPE ?= ext2
 XFSTESTS_DISK_SIZE ?= 12G
+SQUASHFS_IMAGES_DIR := $(BUILD_DIR)/squashfs-images
+SQUASHFS_HOST_TOOLS := $(BUILD_DIR)/squashfs-host-tools
+SQUASHFS_GEN_SCRIPT := $(CUR_DIR)/src/regression/fs/squashfs/gen_images.sh
+MKSQUASHFS ?= $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
 include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
@@ -99,6 +103,14 @@ else ifeq ($(XFSTESTS_NEEDS_BLOCK_DEVICES), true)
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE) $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
 else
 data-disk-images: $(EXT2_IMAGE) $(EXFAT_IMAGE) $(LTP_DEV_IMAGE) $(SSD_IMAGE)
+endif
+
+# Only the x86_64 regression lane mounts the squashfs test images; other lanes
+# and architectures must not pay for generating them.
+ifeq ($(AUTO_TEST),regression)
+ifeq ($(TARGET_ARCH),x86_64)
+data-disk-images: squashfs-images
+endif
 endif
 
 .PHONY: $(INITRAMFS_IMAGE)
@@ -160,6 +172,7 @@ x86_64_pkgs:
 		-A conformance.ltp \
 		-A conformance.pjdfstest \
 		-A conformance.xfstests \
+		-A squashfsTools \
 		-A regression.package
 
 # Prebuild riscv64 packages
@@ -218,6 +231,24 @@ initramfs_pkgs:
 		--arg enableBenchmarkTest true \
 		--out-link $(PREBUILT_ROOT)/x86_64-initramfs-with-benchmark \
 		-A initramfs-image
+
+.PHONY: squashfs-host-tools
+squashfs-host-tools: $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+
+$(SQUASHFS_HOST_TOOLS)/bin/mksquashfs: $(CUR_DIR)/nix/default.nix $(CUR_DIR)/../../flake.lock
+	@mkdir -p $(BUILD_DIR)
+	@nix-build \
+		nix/default.nix \
+		--tarball-ttl $(NIXPKGS_CACHE_TTL) \
+		$(NIX_QUIET) \
+		--out-link $(SQUASHFS_HOST_TOOLS) \
+		-A squashfsTools
+
+.PHONY: squashfs-images
+squashfs-images: $(SQUASHFS_IMAGES_DIR)/.stamp
+
+$(SQUASHFS_IMAGES_DIR)/.stamp: $(SQUASHFS_GEN_SCRIPT) $(SQUASHFS_HOST_TOOLS)/bin/mksquashfs
+	@"$(SQUASHFS_GEN_SCRIPT)" --mksquashfs "$(MKSQUASHFS)" --out "$(SQUASHFS_IMAGES_DIR)"
 
 $(EXT2_IMAGE):
 	@mkdir -p $(BUILD_DIR)

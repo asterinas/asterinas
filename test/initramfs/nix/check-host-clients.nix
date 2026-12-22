@@ -10,6 +10,7 @@ let
     "libmemcached"
     "lmbench"
     "redis"
+    "squashfsTools"
   ];
   # Match `make install_host_pkgs`, which does not pass a guest target.
   installed = import ./. { inherit system; };

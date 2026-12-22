@@ -22,6 +22,7 @@ EXT2_BLOCKLIST="$SCRIPT_DIR/testcases/blocked/ext2.txt"
 EXFAT_BLOCKLIST="$SCRIPT_DIR/testcases/blocked/exfat.txt"
 RUN_BASH="$SCRIPT_DIR/run_ltp_test.sh"
 SYSCALLS="$LTP_PREBUILT_DIR/runtest/syscalls"
+FS_RUNTESTS="$LTP_PREBUILT_DIR/runtest/fs"
 
 REQUESTED_TESTS=$(mktemp)
 SELECTED_TESTS=$(mktemp)
@@ -61,7 +62,11 @@ if [ -n "$CONFORMANCE_TEST_SELECTOR" ]; then
         [ -z "$syscall" ] && continue
 
         selected_count=$((selected_count + 1))
-        binary=$(awk -v selected="$syscall" '$1 == selected { print $2; exit }' "$SYSCALLS")
+        runtest_table=$SYSCALLS
+        if [ "$syscall" = "squashfs01" ]; then
+            runtest_table=$FS_RUNTESTS
+        fi
+        binary=$(awk -v selected="$syscall" '$1 == selected { print $2; exit }' "$runtest_table")
         if [ -z "$binary" ]; then
             echo "Error: unknown LTP test: $syscall" >&2
             invalid_selector=1
@@ -107,6 +112,14 @@ while read -r syscall binary params; do
         fi
     fi
 done < "$SYSCALLS"
+
+# squashfs01 lives in the `fs` runtest table rather than `syscalls`.
+if [ -n "$CONFORMANCE_TEST_SELECTOR" ] && grep -qxF "squashfs01" "$SELECTED_TESTS"; then
+    line=$(awk '$1 == "squashfs01" { print; exit }' "$FS_RUNTESTS")
+    binary=$(printf '%s\n' "$line" | awk '{ print $2 }')
+    cp -f "$LTP_PREBUILT_DIR/testcases/bin/$binary" "$TARGET_DIR/testcases/bin"
+    printf '%s\n' "$line" >> "$TARGET_DIR/runtest/syscalls"
+fi
 
 if [ -d "$LTP_PREBUILT_DIR/bin" ]; then
     cp -r "$LTP_PREBUILT_DIR/bin" "$TARGET_DIR"

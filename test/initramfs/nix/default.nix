@@ -69,6 +69,7 @@ rec {
     CPPFLAGS = "-fcommon -fpermissive";
   });
   lmbench = buildMachinePkgs.callPackage ./benchmark/lmbench.nix { };
+  squashfsTools = buildMachinePkgs.squashfsTools;
   redis =
     (buildMachinePkgs.redis.overrideAttrs (_: {
       doCheck = false;

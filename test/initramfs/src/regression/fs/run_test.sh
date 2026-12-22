@@ -184,6 +184,12 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./ramfs/read_truncate_race
 ./ramfs/readdir
 
+if [ "$(uname -m)" = "x86_64" ]; then
+    echo "Start squashfs fs test......"
+    ./squashfs/sqfs_read
+    ./squashfs/sqfs_extended
+fi
+
 ./rename/permission
 ./rename/same_inode
 TEST_TMPDIR=/tmp ./rename/replaced_link_count
