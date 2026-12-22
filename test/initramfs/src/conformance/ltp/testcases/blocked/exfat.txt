@@ -10,6 +10,8 @@ chmod08
 chown05
 chroot04
 creat03
+creat08
+creat09
 dup05
 dup203
 dup205
@@ -43,11 +45,16 @@ lstat02_64
 mkdir04
 mknod01
 mknod02
+mknod03
+mknod04
+mknod05
 mknod06
 mknod08
 mmap09
 open07
+open10
 open15
+openat04
 pipeio_1
 pipeio_2
 pipeio_5
