@@ -15,7 +15,7 @@ use crate::{
     cpu::LinuxAbi,
     prelude::*,
     process::{
-        posix_thread::{AsPosixThread, FIRST_POSIX_TID, ThreadLocal, ptrace::PtraceStopResult},
+        posix_thread::{AsPosixThread, FIRST_POSIX_TID, ThreadLocal, ptrace::SyscallStop},
         signal::{HandlePendingSignal, PauseReason, handle_pending_signal},
     },
     syscall::handle_syscall,
@@ -82,12 +82,18 @@ pub(crate) fn create_new_user_task(
                     handle_exception(ctx, user_ctx, exception)
                 }
                 ReturnReason::UserSyscall => {
+                    let number = user_ctx.syscall_num();
                     ctx.thread_local
                         .set_orig_syscall_ret(Some(user_ctx.syscall_ret()));
 
                     let res = ctx.posix_thread.ptrace_may_stop_on_syscall(ctx, user_ctx);
-                    if !matches!(res, PtraceStopResult::Interrupted) {
-                        handle_syscall(ctx, user_ctx);
+                    if res != SyscallStop::Interrupted {
+                        let number = if res == SyscallStop::Skipped {
+                            number
+                        } else {
+                            user_ctx.syscall_num()
+                        };
+                        handle_syscall(ctx, user_ctx, number);
 
                         ctx.posix_thread.ptrace_may_stop_on_syscall(ctx, user_ctx);
                     }

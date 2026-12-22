@@ -359,8 +359,8 @@ enum SyscallReturn {
     NoReturn,
 }
 
-pub(crate) fn handle_syscall(ctx: &Context, user_ctx: &mut UserContext) {
-    let syscall_return = arch::syscall_dispatch(user_ctx.syscall_num() as u64, ctx, user_ctx);
+pub(crate) fn handle_syscall(ctx: &Context, user_ctx: &mut UserContext, number: usize) {
+    let syscall_return = arch::syscall_dispatch(number as u64, ctx, user_ctx);
 
     match syscall_return {
         Ok(return_value) => {

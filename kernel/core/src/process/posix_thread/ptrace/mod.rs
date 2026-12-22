@@ -29,6 +29,14 @@ pub(in crate::process) use util::PtraceEvent;
 use util::StopDeliverySignal;
 pub(crate) use util::{PtraceContRequest, PtraceOptions, PtraceStopResult, PtraceWaitStatus};
 
+/// A tracer can change registers only if the thread actually stopped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyscallStop {
+    Skipped,
+    Resumed,
+    Interrupted,
+}
+
 impl PosixThread {
     /// Returns whether this thread is being traced.
     pub(in crate::process) fn is_traced(&self) -> bool {
@@ -98,18 +106,20 @@ impl PosixThread {
         }
     }
 
-    /// Stops this thread at a syscall-stop if requested by the tracer.
-    ///
-    /// Returns a [`PtraceStopResult`] indicating why this ptrace-stop ended.
+    /// Reports whether a tracer had an opportunity to modify the registers.
+    #[inline(always)]
     pub(crate) fn ptrace_may_stop_on_syscall(
         &self,
         ctx: &Context,
         user_ctx: &mut UserContext,
-    ) -> PtraceStopResult {
-        if let Some(status) = self.tracee_status.get() {
-            status.ptrace_may_stop_on_syscall(ctx, user_ctx)
-        } else {
-            PtraceStopResult::NotTraced(None)
+    ) -> SyscallStop {
+        let Some(status) = self.tracee_status.get() else {
+            return SyscallStop::Skipped;
+        };
+        match status.ptrace_may_stop_on_syscall(ctx, user_ctx) {
+            PtraceStopResult::NotTraced(_) => SyscallStop::Skipped,
+            PtraceStopResult::Interrupted => SyscallStop::Interrupted,
+            PtraceStopResult::Continued(_) => SyscallStop::Resumed,
         }
     }
 
@@ -473,6 +483,7 @@ impl TraceeStatus {
         );
     }
 
+    #[inline(never)]
     fn ptrace_may_stop_on_syscall(
         &self,
         ctx: &Context,
