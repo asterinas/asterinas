@@ -16,9 +16,12 @@ use crate::{
     prelude::*,
     process::{
         posix_thread::{AsPosixThread, FIRST_POSIX_TID, ThreadLocal, ptrace::SyscallStop},
-        signal::{HandlePendingSignal, PauseReason, handle_pending_signal},
+        signal::{
+            HandlePendingSignal, PauseReason, handle_pending_signal,
+            handle_pending_signal_after_syscall,
+        },
     },
-    syscall::handle_syscall,
+    syscall::{SyscallOutcome, handle_syscall},
     thread::{AsThread, exception::handle_exception},
     vm::vmar::is_userspace_vaddr,
 };
@@ -74,6 +77,7 @@ pub(crate) fn create_new_user_task(
 
         // Execute the user code
         user_mode.loop_with_until(&ctx, |ctx, return_reason, user_ctx| {
+            let mut outcome = SyscallOutcome::InspectRegisters;
             // Handle user events
             match return_reason {
                 ReturnReason::UserException => {
@@ -93,9 +97,11 @@ pub(crate) fn create_new_user_task(
                         } else {
                             user_ctx.syscall_num()
                         };
-                        handle_syscall(ctx, user_ctx, number);
-
-                        ctx.posix_thread.ptrace_may_stop_on_syscall(ctx, user_ctx);
+                        let result = handle_syscall(ctx, user_ctx, number);
+                        let exit = ctx.posix_thread.ptrace_may_stop_on_syscall(ctx, user_ctx);
+                        if exit == SyscallStop::Skipped {
+                            outcome = result;
+                        }
                     }
                 }
                 ReturnReason::KernelEvent => {
@@ -109,7 +115,7 @@ pub(crate) fn create_new_user_task(
             }
 
             // Handle signals
-            handle_pending_signal(user_ctx, ctx);
+            handle_pending_signal_after_syscall(user_ctx, ctx, outcome);
             if ctx.thread.is_exited() {
                 return true;
             }

@@ -359,20 +359,35 @@ enum SyscallReturn {
     NoReturn,
 }
 
-pub(crate) fn handle_syscall(ctx: &Context, user_ctx: &mut UserContext, number: usize) {
+/// The signal path must recheck the registers after a ptrace stop.
+#[derive(Clone, Copy)]
+pub(crate) enum SyscallOutcome {
+    Complete,
+    Restart,
+    InspectRegisters,
+}
+
+pub(crate) fn handle_syscall(
+    ctx: &Context,
+    user_ctx: &mut UserContext,
+    number: usize,
+) -> SyscallOutcome {
     let syscall_return = arch::syscall_dispatch(number as u64, ctx, user_ctx);
 
-    match syscall_return {
-        Ok(return_value) => {
-            if let SyscallReturn::Return(return_value) = return_value {
-                user_ctx.set_syscall_ret(return_value as usize);
-            }
-        }
+    let value = match syscall_return {
+        Ok(SyscallReturn::Return(value)) => value as usize,
+        Ok(SyscallReturn::NoReturn) => return SyscallOutcome::InspectRegisters,
         Err(err) => {
             debug!("syscall return error: {:?}", err);
             let errno = err.error() as i32;
-            user_ctx.set_syscall_ret((-errno) as usize)
+            (-errno) as usize
         }
+    };
+    user_ctx.set_syscall_ret(value);
+    if value == -(Errno::ERESTARTSYS as i32) as usize {
+        SyscallOutcome::Restart
+    } else {
+        SyscallOutcome::Complete
     }
 }
 

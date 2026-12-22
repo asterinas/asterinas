@@ -49,24 +49,45 @@ pub(crate) trait SignalContext {
 /// Handles a pending signal for the current process.
 #[inline]
 pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
-    if user_ctx.syscall_ret() != -(Errno::ERESTARTSYS as i32) as usize
+    handle_pending_signal_after_syscall(
+        user_ctx,
+        ctx,
+        crate::syscall::SyscallOutcome::InspectRegisters,
+    );
+}
+
+#[inline]
+pub(crate) fn handle_pending_signal_after_syscall(
+    user_ctx: &mut UserContext,
+    ctx: &Context,
+    outcome: crate::syscall::SyscallOutcome,
+) {
+    use crate::syscall::SyscallOutcome;
+    let restart = match outcome {
+        SyscallOutcome::Complete => false,
+        SyscallOutcome::Restart => true,
+        SyscallOutcome::InspectRegisters => {
+            user_ctx.syscall_ret() == -(Errno::ERESTARTSYS as i32) as usize
+        }
+    };
+    if !restart
         && ctx.thread_local.sig_mask_saved().get().is_none()
         && ctx.posix_thread.sig_queues().is_empty()
         && ctx.process.sig_queues().is_empty()
     {
         return;
     }
-    handle_pending_signal_slow(user_ctx, ctx);
+    handle_pending_signal_slow(user_ctx, ctx, restart);
 }
 
 #[inline(never)]
-fn handle_pending_signal_slow(user_ctx: &mut UserContext, ctx: &Context) {
+fn handle_pending_signal_slow(user_ctx: &mut UserContext, ctx: &Context, restart: bool) {
     // FIXME: This function may handle or suppress only one signal per trap, delaying
     // other pending unmasked signals until the next trap. Consider a looped scan.
     //
     // For details, see <https://github.com/asterinas/asterinas/pull/2984/#discussion_r3137275994>.
     let syscall_restart = if let Some(orig_syscall_ret) = ctx.thread_local.orig_syscall_ret()
-        && user_ctx.syscall_ret() == -(Errno::ERESTARTSYS as i32) as usize
+        && restart
     {
         // We should never return `ERESTARTSYS` to the userspace.
         user_ctx.set_syscall_ret(-(Errno::EINTR as i32) as usize);
