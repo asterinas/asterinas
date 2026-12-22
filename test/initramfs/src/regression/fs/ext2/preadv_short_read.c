@@ -26,22 +26,21 @@ static int direct_fd;
 static unsigned char data[2 * BLOCK_SIZE];
 static _Atomic int stop_requested;
 
-FN_SETUP(create_file)
+FN_BEFORE_ALL(create_file)
 {
 	memset(data, '!', sizeof(data));
-	fd = CHECK(open(FILE_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600));
-	CHECK_WITH(write(fd, data, BLOCK_SIZE), _ret == BLOCK_SIZE);
-	direct_fd = CHECK(open(FILE_PATH, O_RDONLY | O_DIRECT));
+	fd = ASSERT_SUCC(open(FILE_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600));
+	ASSERT_RES(write(fd, data, BLOCK_SIZE), _ret == BLOCK_SIZE);
+	direct_fd = ASSERT_SUCC(open(FILE_PATH, O_RDONLY | O_DIRECT));
 }
-END_SETUP()
 
 /* Keeps the file one or two blocks long. */
 static void *append_and_truncate(void *arg)
 {
 	while (!stop_requested) {
-		CHECK_WITH(pwrite(fd, data, BLOCK_SIZE, BLOCK_SIZE),
+		ASSERT_RES(pwrite(fd, data, BLOCK_SIZE, BLOCK_SIZE),
 			   _ret == BLOCK_SIZE);
-		CHECK(ftruncate(fd, BLOCK_SIZE));
+		ASSERT_SUCC(ftruncate(fd, BLOCK_SIZE));
 	}
 
 	return NULL;
@@ -81,35 +80,33 @@ static long count_invalid_reads(int read_fd)
 	return invalid;
 }
 
-#define TEST_PREADV_ORDER(read_fd)                                            \
-	do {                                                                  \
-		pthread_t writers[NR_WRITERS];                                \
-		stop_requested = 0;                                           \
-		for (int i = 0; i < NR_WRITERS; i++)                          \
-			TEST_SUCC(pthread_create(&writers[i], NULL,           \
-						 append_and_truncate, NULL)); \
-		TEST_RES(count_invalid_reads(read_fd), _ret == 0);            \
-		stop_requested = 1;                                           \
-		for (int i = 0; i < NR_WRITERS; i++)                          \
-			TEST_SUCC(pthread_join(writers[i], NULL));            \
+#define TEST_PREADV_ORDER(read_fd)                                   \
+	do {                                                         \
+		pthread_t writers[NR_WRITERS];                       \
+		stop_requested = 0;                                  \
+		for (int i = 0; i < NR_WRITERS; i++)                 \
+			ASSERT(pthread_create(&writers[i], NULL,     \
+					      append_and_truncate,   \
+					      NULL) == 0);           \
+		ASSERT_RES(count_invalid_reads(read_fd), _ret == 0); \
+		stop_requested = 1;                                  \
+		for (int i = 0; i < NR_WRITERS; i++)                 \
+			ASSERT(pthread_join(writers[i], NULL) == 0); \
 	} while (0)
 
 FN_TEST(preadv_fills_iovecs_in_order)
 {
 	TEST_PREADV_ORDER(fd);
 }
-END_TEST()
 
 FN_TEST(direct_preadv_fills_iovecs_in_order)
 {
 	TEST_PREADV_ORDER(direct_fd);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(direct_fd));
-	CHECK(close(fd));
-	CHECK(unlink(FILE_PATH));
+	ASSERT_SUCC(close(direct_fd));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(FILE_PATH));
 }
-END_SETUP()

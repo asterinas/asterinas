@@ -25,28 +25,27 @@ FN_TEST(o_path_open_suppresses_events)
 	struct pollfd pfd;
 
 	/* Create the target file. */
-	fd = TEST_SUCC(open(TEST_FILE, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
 	/* Set up inotify on the parent directory. */
-	ifd = TEST_SUCC(inotify_init1(IN_NONBLOCK));
-	wd = TEST_SUCC(
+	ifd = ASSERT_SUCC(inotify_init1(IN_NONBLOCK));
+	wd = ASSERT_SUCC(
 		inotify_add_watch(ifd, TEST_DIR, IN_OPEN | IN_CLOSE_NOWRITE));
 
 	/* Open with O_PATH — this must NOT generate any event. */
-	fd = TEST_SUCC(open(TEST_FILE, O_PATH));
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_PATH));
+	ASSERT_SUCC(close(fd));
 
 	/* Poll the inotify fd; no events should be pending. */
 	pfd.fd = ifd;
 	pfd.events = POLLIN;
-	TEST_RES(poll(&pfd, 1, 0), _ret == 0);
+	ASSERT_RES(poll(&pfd, 1, 0), _ret == 0);
 
-	TEST_SUCC(inotify_rm_watch(ifd, wd));
-	TEST_SUCC(close(ifd));
-	TEST_SUCC(unlink(TEST_FILE));
+	ASSERT_SUCC(inotify_rm_watch(ifd, wd));
+	ASSERT_SUCC(close(ifd));
+	ASSERT_SUCC(unlink(TEST_FILE));
 }
-END_TEST()
 
 /*
  * Verify that a normal open (without `O_PATH`) still generates events,
@@ -58,25 +57,24 @@ FN_TEST(normal_open_generates_events)
 	struct pollfd pfd;
 
 	/* Create the target file. */
-	fd = TEST_SUCC(open(TEST_FILE, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
 	/* Set up inotify on the parent directory. */
-	ifd = TEST_SUCC(inotify_init1(IN_NONBLOCK));
-	wd = TEST_SUCC(
+	ifd = ASSERT_SUCC(inotify_init1(IN_NONBLOCK));
+	wd = ASSERT_SUCC(
 		inotify_add_watch(ifd, TEST_DIR, IN_OPEN | IN_CLOSE_NOWRITE));
 
 	/* Normal open — this MUST generate IN_OPEN. */
-	fd = TEST_SUCC(open(TEST_FILE, O_RDONLY));
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_RDONLY));
+	ASSERT_SUCC(close(fd));
 
 	/* Poll the inotify fd; events should be pending. */
 	pfd.fd = ifd;
 	pfd.events = POLLIN;
-	TEST_RES(poll(&pfd, 1, 0), _ret == 1);
+	ASSERT_RES(poll(&pfd, 1, 0), _ret == 1);
 
-	TEST_SUCC(inotify_rm_watch(ifd, wd));
-	TEST_SUCC(close(ifd));
-	TEST_SUCC(unlink(TEST_FILE));
+	ASSERT_SUCC(inotify_rm_watch(ifd, wd));
+	ASSERT_SUCC(close(ifd));
+	ASSERT_SUCC(unlink(TEST_FILE));
 }
-END_TEST()

@@ -20,123 +20,117 @@
 
 static void remove_paths_if_exist(void)
 {
-	CHECK_WITH(unlink(STICKY_NONEMPTY_CHILD), _ret >= 0 || errno == ENOENT);
-	CHECK_WITH(rmdir(STICKY_NONEMPTY_DIR), _ret >= 0 || errno == ENOENT);
-	CHECK_WITH(rmdir(STICKY_EMPTY_DIR), _ret >= 0 || errno == ENOENT);
-	CHECK_WITH(unlink(STICKY_FILE), _ret >= 0 || errno == ENOENT);
-	CHECK_WITH(rmdir(STICKY_DIR), _ret >= 0 || errno == ENOENT);
+	ASSERT(unlink(STICKY_NONEMPTY_CHILD) >= 0 || errno == ENOENT);
+	ASSERT(rmdir(STICKY_NONEMPTY_DIR) >= 0 || errno == ENOENT);
+	ASSERT(rmdir(STICKY_EMPTY_DIR) >= 0 || errno == ENOENT);
+	ASSERT(unlink(STICKY_FILE) >= 0 || errno == ENOENT);
+	ASSERT(rmdir(STICKY_DIR) >= 0 || errno == ENOENT);
 }
 
 static void prepare_sticky_dir(void)
 {
 	remove_paths_if_exist();
 
-	CHECK(mkdir(STICKY_DIR, 0777));
-	CHECK(chmod(STICKY_DIR, 01777));
+	ASSERT_SUCC(mkdir(STICKY_DIR, 0777));
+	ASSERT_SUCC(chmod(STICKY_DIR, 01777));
 
-	int fd = CHECK(creat(STICKY_FILE, 0644));
-	CHECK(close(fd));
-	CHECK(mkdir(STICKY_EMPTY_DIR, 0755));
-	CHECK(mkdir(STICKY_NONEMPTY_DIR, 0755));
-	fd = CHECK(creat(STICKY_NONEMPTY_CHILD, 0644));
-	CHECK(close(fd));
+	int fd = ASSERT_SUCC(creat(STICKY_FILE, 0644));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(mkdir(STICKY_EMPTY_DIR, 0755));
+	ASSERT_SUCC(mkdir(STICKY_NONEMPTY_DIR, 0755));
+	fd = ASSERT_SUCC(creat(STICKY_NONEMPTY_CHILD, 0644));
+	ASSERT_SUCC(close(fd));
 }
 
 static void become_non_owner(void)
 {
-	CHECK(setresgid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
-	CHECK(setresuid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
+	ASSERT_SUCC(setresgid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
+	ASSERT_SUCC(setresuid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
 }
 
 FN_TEST(unlink_in_sticky_dir_requires_ownership)
 {
 	prepare_sticky_dir();
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		CHECK_WITH(unlink(STICKY_FILE), _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(unlink(STICKY_FILE), EPERM);
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
 	struct stat st;
-	TEST_SUCC(stat(STICKY_FILE, &st));
+	ASSERT_SUCC(stat(STICKY_FILE, &st));
 
 	remove_paths_if_exist();
 }
-END_TEST()
 
 FN_TEST(rmdir_in_sticky_dir_requires_ownership)
 {
 	prepare_sticky_dir();
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		CHECK_WITH(rmdir(STICKY_EMPTY_DIR),
-			   _ret == -1 && errno == EPERM);
-		CHECK_WITH(rmdir(STICKY_NONEMPTY_DIR),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(rmdir(STICKY_EMPTY_DIR), EPERM);
+		ASSERT_ERRNO(rmdir(STICKY_NONEMPTY_DIR), EPERM);
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
 	struct stat st;
-	TEST_SUCC(stat(STICKY_EMPTY_DIR, &st));
+	ASSERT_SUCC(stat(STICKY_EMPTY_DIR, &st));
 
 	remove_paths_if_exist();
 }
-END_TEST()
 
 FN_TEST(sticky_dir_allows_removing_own_entries)
 {
 	prepare_sticky_dir();
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		int fd = CHECK(
+		int fd = ASSERT_SUCC(
 			open(STICKY_DIR "/ownfile", O_CREAT | O_WRONLY, 0644));
-		CHECK(close(fd));
-		CHECK(unlink(STICKY_DIR "/ownfile"));
+		ASSERT_SUCC(close(fd));
+		ASSERT_SUCC(unlink(STICKY_DIR "/ownfile"));
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
 	remove_paths_if_exist();
 }
-END_TEST()
 
 FN_TEST(sticky_dir_does_not_affect_plain_directory)
 {
 	remove_paths_if_exist();
 
-	TEST_SUCC(mkdir(STICKY_DIR, 0777));
-	TEST_SUCC(chmod(STICKY_DIR, 0777));
-	int fd = TEST_SUCC(creat(STICKY_FILE, 0644));
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(mkdir(STICKY_DIR, 0777));
+	ASSERT_SUCC(chmod(STICKY_DIR, 0777));
+	int fd = ASSERT_SUCC(creat(STICKY_FILE, 0644));
+	ASSERT_SUCC(close(fd));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		CHECK_WITH(unlink(STICKY_FILE), _ret == 0);
+		ASSERT_RES(unlink(STICKY_FILE), _ret == 0);
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
 	remove_paths_if_exist();
 }
-END_TEST()

@@ -25,12 +25,12 @@
 
 static void ensure_dir(const char *path)
 {
-	CHECK_WITH(mkdir(path, 0755), _ret >= 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) >= 0 || errno == EEXIST);
 }
 
 static void remove_if_exists(const char *path)
 {
-	CHECK_WITH(rmdir(path), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(path) == 0 || errno == ENOENT);
 }
 
 static void ensure_test_tree(void)
@@ -44,8 +44,8 @@ static void ensure_test_tree(void)
 
 static void cleanup_test_tree(void)
 {
-	CHECK_WITH(unlink(FILE_A), _ret == 0 || errno == ENOENT);
-	CHECK_WITH(unlink(FILE_B), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(FILE_A) == 0 || errno == ENOENT);
+	ASSERT(unlink(FILE_B) == 0 || errno == ENOENT);
 	remove_if_exists(DIR_TARGET);
 	remove_if_exists(DIR_RENAMED_GRANDCHILD);
 	remove_if_exists(DIR_RENAMED_CHILD);
@@ -58,86 +58,83 @@ static void cleanup_test_tree(void)
 	remove_if_exists(BASE_DIR);
 }
 
-FN_SETUP(cleanup_before_test)
+FN_BEFORE_ALL(cleanup_before_test)
 {
 	cleanup_test_tree();
 }
-END_SETUP()
 
 FN_TEST(rename_into_descendant)
 {
 	ensure_test_tree();
 
-	TEST_ERRNO(rename(DIR, DIR_TARGET), EINVAL);
-	TEST_SUCC(access(DIR, F_OK));
-	TEST_SUCC(access(DIR_GRANDCHILD, F_OK));
+	ASSERT_ERRNO(rename(DIR, DIR_TARGET), EINVAL);
+	ASSERT_SUCC(access(DIR, F_OK));
+	ASSERT_SUCC(access(DIR_GRANDCHILD, F_OK));
 
 	cleanup_test_tree();
 }
-END_TEST()
 
 FN_TEST(rename_to_self)
 {
 	ensure_test_tree();
 
-	TEST_SUCC(rename(DIR, DIR));
-	TEST_SUCC(access(DIR, F_OK));
-	TEST_SUCC(access(DIR_GRANDCHILD, F_OK));
+	ASSERT_SUCC(rename(DIR, DIR));
+	ASSERT_SUCC(access(DIR, F_OK));
+	ASSERT_SUCC(access(DIR_GRANDCHILD, F_OK));
 
 	cleanup_test_tree();
 }
-END_TEST()
 
 FN_TEST(rename_to_new_name)
 {
 	ensure_test_tree();
 
-	TEST_SUCC(rename(DIR, DIR_RENAMED));
-	TEST_SUCC(access(DIR_RENAMED, F_OK));
-	TEST_SUCC(access(DIR_RENAMED_CHILD, F_OK));
-	TEST_ERRNO(access(DIR, F_OK), ENOENT);
+	ASSERT_SUCC(rename(DIR, DIR_RENAMED));
+	ASSERT_SUCC(access(DIR_RENAMED, F_OK));
+	ASSERT_SUCC(access(DIR_RENAMED_CHILD, F_OK));
+	ASSERT_ERRNO(access(DIR, F_OK), ENOENT);
 
 	cleanup_test_tree();
 }
-END_TEST()
 
 FN_TEST(rename_overwrites_negative_cache_on_ext2)
 {
 	ensure_dir(BASE_DIR);
 
-	int fd_a = TEST_SUCC(open(FILE_A, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd_a));
-	int fd_b = TEST_SUCC(open(FILE_B, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd_b));
+	int fd_a = ASSERT_SUCC(open(FILE_A, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd_a));
+	int fd_b = ASSERT_SUCC(open(FILE_B, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd_b));
 
-	TEST_SUCC(unlink(FILE_B));
-	TEST_ERRNO(access(FILE_B, F_OK), ENOENT);
+	ASSERT_SUCC(unlink(FILE_B));
+	ASSERT_ERRNO(access(FILE_B, F_OK), ENOENT);
 
-	TEST_SUCC(rename(FILE_A, FILE_B));
-	TEST_SUCC(access(FILE_B, F_OK));
-	TEST_SUCC(access(FILE_B, F_OK));
+	ASSERT_SUCC(rename(FILE_A, FILE_B));
+	ASSERT_SUCC(access(FILE_B, F_OK));
+	ASSERT_SUCC(access(FILE_B, F_OK));
 
-	TEST_SUCC(unlink(FILE_B));
+	ASSERT_SUCC(unlink(FILE_B));
 	cleanup_test_tree();
 }
-END_TEST()
 
 // On Linux, `renameat2` checks for mountpoint crossing before
 // checking whether the new path is inside the old directory.
 FN_TEST(rename_errno_order)
 {
 	ensure_test_tree();
-	TEST_SUCC(mount("tmpfs", CROSS_MOUNT_DIR, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mount("tmpfs", CROSS_MOUNT_DIR, "tmpfs", 0, NULL));
 	ensure_dir(CROSS_MOUNT_DIR_CHILD);
 
-	TEST_ERRNO(rename(DIR, CROSS_MOUNT_DIR_CHILD), EXDEV);
-	TEST_SUCC(access(DIR, F_OK));
-	TEST_SUCC(access(CROSS_MOUNT_DIR_CHILD, F_OK));
+	int result = rename(DIR, CROSS_MOUNT_DIR_CHILD);
+	int error = errno;
+	int source = access(DIR, F_OK);
+	int target = access(CROSS_MOUNT_DIR_CHILD, F_OK);
+	ASSERT_SUCC(umount(CROSS_MOUNT_DIR));
 
-	TEST_SUCC(umount(CROSS_MOUNT_DIR));
+	ASSERT(result == -1 && error == EXDEV);
+	ASSERT(source == 0 && target == 0);
 	cleanup_test_tree();
 }
-END_TEST()
 
 FN_TEST(rename_dir_replace_nlink)
 {
@@ -153,18 +150,17 @@ FN_TEST(rename_dir_replace_nlink)
 	ensure_dir(dst_child);
 
 	struct stat st_before;
-	TEST_SUCC(stat(dst_parent, &st_before));
+	ASSERT_SUCC(stat(dst_parent, &st_before));
 
-	TEST_SUCC(rename(src_child, dst_child));
+	ASSERT_SUCC(rename(src_child, dst_child));
 
 	struct stat st_after;
-	TEST_SUCC(stat(dst_parent, &st_after));
-	TEST_RES(stat(dst_parent, &st_after),
-		 st_after.st_nlink == st_before.st_nlink);
+	ASSERT_SUCC(stat(dst_parent, &st_after));
+	ASSERT_RES(stat(dst_parent, &st_after),
+		   st_after.st_nlink == st_before.st_nlink);
 
 	remove_if_exists(dst_child);
 	remove_if_exists(dst_parent);
 	remove_if_exists(src_parent);
 	remove_if_exists(BASE_DIR);
 }
-END_TEST()

@@ -12,58 +12,66 @@
 
 #define TEST_UID 5000
 
+/* A negative nice value, including -1, can be a successful result. */
+static int read_priority(id_t who)
+{
+	errno = 0;
+	int priority = getpriority(PRIO_PROCESS, who);
+	int error = errno;
+	ASSERT(error == 0);
+	return priority;
+}
+
 FN_TEST(setpriority_permissions)
 {
 	int ready[2];
 	int proceed[2];
 	char byte = 0;
-	int original = TEST_SUCC(getpriority(PRIO_PROCESS, 0));
+	int original = read_priority(0);
 
-	TEST_SUCC(pipe(ready));
-	TEST_SUCC(pipe(proceed));
+	ASSERT_SUCC(pipe(ready));
+	ASSERT_SUCC(pipe(proceed));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(close(ready[0]));
-		CHECK(close(proceed[1]));
+		ASSERT_SUCC(close(ready[0]));
+		ASSERT_SUCC(close(proceed[1]));
 
-		CHECK(setresgid(TEST_UID, TEST_UID, TEST_UID));
-		CHECK(setresuid(TEST_UID, TEST_UID, TEST_UID));
+		ASSERT_SUCC(setresgid(TEST_UID, TEST_UID, TEST_UID));
+		ASSERT_SUCC(setresuid(TEST_UID, TEST_UID, TEST_UID));
 
-		CHECK(setpriority(PRIO_PROCESS, 0, 10));
-		CHECK_WITH(setpriority(PRIO_PROCESS, getppid(), 19),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 10));
+		ASSERT_ERRNO(setpriority(PRIO_PROCESS, getppid(), 19), EPERM);
 
-		CHECK_WITH(write(ready[1], &byte, 1), _ret == 1);
-		CHECK_WITH(read(proceed[0], &byte, 1), _ret == 1);
+		ASSERT_RES(write(ready[1], &byte, 1), _ret == 1);
+		ASSERT_RES(read(proceed[0], &byte, 1), _ret == 1);
 
-		CHECK(close(ready[1]));
-		CHECK(close(proceed[0]));
+		ASSERT_SUCC(close(ready[1]));
+		ASSERT_SUCC(close(proceed[0]));
 		_exit(EXIT_SUCCESS);
 	}
 
-	TEST_SUCC(close(ready[1]));
-	TEST_SUCC(close(proceed[0]));
+	ASSERT_SUCC(close(ready[1]));
+	ASSERT_SUCC(close(proceed[0]));
 
-	TEST_RES(read(ready[0], &byte, 1), _ret == 1);
+	ASSERT_RES(read(ready[0], &byte, 1), _ret == 1);
 
-	TEST_RES(getpriority(PRIO_PROCESS, 0), _ret == original);
-	TEST_RES(getpriority(PRIO_PROCESS, pid), _ret == 10);
+	ASSERT(read_priority(0) == original);
+	ASSERT(read_priority(pid) == 10);
 
-	TEST_SUCC(setpriority(PRIO_PROCESS, pid, 19));
-	TEST_RES(getpriority(PRIO_PROCESS, pid), _ret == 19);
+	ASSERT_SUCC(setpriority(PRIO_PROCESS, pid, 19));
+	ASSERT(read_priority(pid) == 19);
 
-	TEST_RES(write(proceed[1], &byte, 1), _ret == 1);
+	ASSERT_RES(write(proceed[1], &byte, 1), _ret == 1);
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 
-	TEST_SUCC(close(ready[0]));
-	TEST_SUCC(close(proceed[1]));
+	ASSERT_SUCC(close(ready[0]));
+	ASSERT_SUCC(close(proceed[1]));
 }
-END_TEST()
 
 FN_TEST(setpriority_capability)
 {
@@ -72,38 +80,36 @@ FN_TEST(setpriority_capability)
 		.rlim_max = 12, /* hard: prio=12, nice=8 */
 	};
 
-	TEST_SUCC(setrlimit64(RLIMIT_NICE, &limit));
+	ASSERT_SUCC(setrlimit64(RLIMIT_NICE, &limit));
 
 	/* Decreasing the nice value is always okay with CAP_SYS_NICE. */
-	TEST_SUCC(setpriority(PRIO_PROCESS, 0, 14));
-	TEST_SUCC(setpriority(PRIO_PROCESS, 0, 10));
-	TEST_SUCC(setpriority(PRIO_PROCESS, 0, 6));
+	ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 14));
+	ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 10));
+	ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 6));
 
-	TEST_RES(getpriority(PRIO_PROCESS, 0), _ret == 6);
+	ASSERT(read_priority(0) == 6);
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_SYS_NICE);
 
 		/* Increasing the nice value is always okay. */
-		CHECK(setpriority(PRIO_PROCESS, 0, 6));
-		CHECK(setpriority(PRIO_PROCESS, 0, 10));
-		CHECK(setpriority(PRIO_PROCESS, 0, 14));
+		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 6));
+		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 10));
+		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 14));
 
 		/* Decreasing the nice value may not be okay without CAP_SYS_NICE. */
-		CHECK(setpriority(PRIO_PROCESS, 0, 13));
-		CHECK(setpriority(PRIO_PROCESS, 0, 12));
-		CHECK_WITH(setpriority(PRIO_PROCESS, 0, 11),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 13));
+		ASSERT_SUCC(setpriority(PRIO_PROCESS, 0, 12));
+		ASSERT_ERRNO(setpriority(PRIO_PROCESS, 0, 11), EACCES);
 
-		CHECK_WITH(getpriority(PRIO_PROCESS, 0), _ret == 12);
+		ASSERT(read_priority(0) == 12);
 
 		exit(EXIT_SUCCESS);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
-END_TEST()

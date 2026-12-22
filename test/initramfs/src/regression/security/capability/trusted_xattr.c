@@ -18,7 +18,7 @@ FN_TEST(trusted_xattr_requires_cap_sys_admin)
 	pid_t pid;
 	int status;
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		char file_template[] = "/tmp/trusted_xattrXXXXXX";
 		const char initial_value[] = "secret";
@@ -27,48 +27,42 @@ FN_TEST(trusted_xattr_requires_cap_sys_admin)
 		int file;
 		ssize_t list_len;
 
-		file = CHECK(mkstemp(file_template));
+		file = ASSERT_SUCC(mkstemp(file_template));
 
-		CHECK(setxattr(file_template, TRUSTED_XATTR_NAME, initial_value,
-			       sizeof(initial_value), 0));
-		CHECK_WITH(getxattr(file_template, TRUSTED_XATTR_NAME,
+		ASSERT_SUCC(setxattr(file_template, TRUSTED_XATTR_NAME,
+				     initial_value, sizeof(initial_value), 0));
+		ASSERT_RES(getxattr(file_template, TRUSTED_XATTR_NAME,
 				    value_buf, sizeof(value_buf)),
 			   _ret == (ssize_t)sizeof(initial_value) &&
 				   memcmp(value_buf, initial_value,
 					  sizeof(initial_value)) == 0);
 
-		list_len = CHECK(
+		list_len = ASSERT_SUCC(
 			listxattr(file_template, list_buf, sizeof(list_buf)));
-		CHECK_WITH(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
-				  sizeof(TRUSTED_XATTR_NAME)),
-			   _ret != NULL);
+		ASSERT(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
+			      sizeof(TRUSTED_XATTR_NAME)) != NULL);
 
 		drop_capability(CAP_SYS_ADMIN);
 
-		errno = 0;
-		CHECK_WITH(setxattr(file_template, TRUSTED_XATTR_NAME, "other",
-				    sizeof("other"), 0),
-			   _ret == -1 && errno == EPERM);
-		errno = 0;
-		CHECK_WITH(getxattr(file_template, TRUSTED_XATTR_NAME,
-				    value_buf, sizeof(value_buf)),
-			   _ret == -1 && errno == ENODATA);
-		list_len = CHECK(
+		ASSERT_ERRNO(setxattr(file_template, TRUSTED_XATTR_NAME,
+				      "other", sizeof("other"), 0),
+			     EPERM);
+		ASSERT_ERRNO(getxattr(file_template, TRUSTED_XATTR_NAME,
+				      value_buf, sizeof(value_buf)),
+			     ENODATA);
+		list_len = ASSERT_SUCC(
 			listxattr(file_template, list_buf, sizeof(list_buf)));
-		CHECK_WITH(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
-				  sizeof(TRUSTED_XATTR_NAME)),
-			   _ret == NULL);
-		errno = 0;
-		CHECK_WITH(removexattr(file_template, TRUSTED_XATTR_NAME),
-			   _ret == -1 && errno == EPERM);
+		ASSERT(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
+			      sizeof(TRUSTED_XATTR_NAME)) == NULL);
+		ASSERT_ERRNO(removexattr(file_template, TRUSTED_XATTR_NAME),
+			     EPERM);
 
-		CHECK(close(file));
-		CHECK(unlink(file_template));
+		ASSERT_SUCC(close(file));
+		ASSERT_SUCC(unlink(file_template));
 		_exit(EXIT_SUCCESS);
 	}
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
-END_TEST()

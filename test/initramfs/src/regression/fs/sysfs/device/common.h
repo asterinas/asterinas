@@ -232,7 +232,7 @@ static inline int check_node(const struct device_spec *spec)
 
 /*
  * Checks a device's canonical path, membership links, attributes, and node.
- * Returns `-1` with a diagnostic and sets `errno` on failure for `TEST_SUCC()`.
+ * Returns `-1` with a diagnostic and sets `errno` on failure for `ASSERT_SUCC()`.
  */
 static inline int check_device(const struct device_spec *spec)
 {

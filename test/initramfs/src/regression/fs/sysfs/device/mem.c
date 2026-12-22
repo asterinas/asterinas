@@ -69,6 +69,5 @@ static const struct device_spec mem_devices[] = {
 FN_TEST(mem_devices)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(mem_devices); i++)
-		TEST_SUCC(check_device(&mem_devices[i]));
+		ASSERT_SUCC(check_device(&mem_devices[i]));
 }
-END_TEST()

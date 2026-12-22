@@ -50,34 +50,34 @@ FN_TEST(execveat_cloexec)
 	static const char script[] = "#!/bin/sh\nexit 42\n";
 
 	int executable_fd =
-		TEST_SUCC(open(EXECUTABLE_PATH, O_RDONLY | O_CLOEXEC));
-	TEST_RES(check_execveat_result(executable_fd, "", AT_EMPTY_PATH, 0),
-		 _ret == 0);
-	TEST_SUCC(close(executable_fd));
+		ASSERT_SUCC(open(EXECUTABLE_PATH, O_RDONLY | O_CLOEXEC));
+	ASSERT_RES(check_execveat_result(executable_fd, "", AT_EMPTY_PATH, 0),
+		   _ret == 0);
+	ASSERT_SUCC(close(executable_fd));
 
-	TEST_RES(mkdtemp(test_dir), _ret != NULL);
-	TEST_RES(snprintf(script_path, sizeof(script_path), "%s/script",
-			  test_dir),
-		 _ret > 0 && (size_t)_ret < sizeof(script_path));
+	ASSERT(mkdtemp(test_dir) != NULL);
+	ASSERT_RES(snprintf(script_path, sizeof(script_path), "%s/script",
+			    test_dir),
+		   _ret > 0 && (size_t)_ret < sizeof(script_path));
 
-	int script_create_fd = TEST_SUCC(
+	int script_create_fd = ASSERT_SUCC(
 		open(script_path, O_WRONLY | O_CREAT | O_TRUNC, 0700));
-	TEST_RES(write(script_create_fd, script, sizeof(script) - 1),
-		 _ret == (ssize_t)(sizeof(script) - 1));
-	TEST_SUCC(close(script_create_fd));
-	TEST_SUCC(chmod(script_path, 0700));
+	ASSERT_RES(write(script_create_fd, script, sizeof(script) - 1),
+		   _ret == (ssize_t)(sizeof(script) - 1));
+	ASSERT_SUCC(close(script_create_fd));
+	ASSERT_SUCC(chmod(script_path, 0700));
 
-	int script_fd = TEST_SUCC(open(script_path, O_RDONLY | O_CLOEXEC));
-	TEST_RES(check_execveat_result(script_fd, "", AT_EMPTY_PATH, ENOENT),
-		 _ret == 0);
-	TEST_SUCC(close(script_fd));
+	int script_fd = ASSERT_SUCC(open(script_path, O_RDONLY | O_CLOEXEC));
+	ASSERT_RES(check_execveat_result(script_fd, "", AT_EMPTY_PATH, ENOENT),
+		   _ret == 0);
+	ASSERT_SUCC(close(script_fd));
 
 	int dirfd =
-		TEST_SUCC(open(test_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-	TEST_RES(check_execveat_result(dirfd, "script", 0, ENOENT), _ret == 0);
-	TEST_SUCC(close(dirfd));
+		ASSERT_SUCC(open(test_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+	ASSERT_RES(check_execveat_result(dirfd, "script", 0, ENOENT),
+		   _ret == 0);
+	ASSERT_SUCC(close(dirfd));
 
-	TEST_SUCC(unlink(script_path));
-	TEST_SUCC(rmdir(test_dir));
+	ASSERT_SUCC(unlink(script_path));
+	ASSERT_SUCC(rmdir(test_dir));
 }
-END_TEST()

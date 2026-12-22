@@ -35,7 +35,7 @@ static void *thread_master(void *info_)
 	struct exit_info *info = info_;
 	pthread_t tid;
 
-	CHECK_WITH(pthread_create(&tid, NULL, &thread_slave, info), _ret == 0);
+	ASSERT(pthread_create(&tid, NULL, &thread_slave, info) == 0);
 
 	if (!info->should_exit_master_first) {
 		if (info->should_use_exit_group)
@@ -58,30 +58,29 @@ FN_TEST(exit_two_threads)
 
 	info.should_use_exit_group = 1;
 	info.should_exit_master_first = 1;
-	if (CHECK(fork()) == 0) {
+	if (ASSERT_SUCC(fork()) == 0) {
 		thread_master(&info);
 	}
-	TEST_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 77);
+	ASSERT_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 77);
 
 	info.should_use_exit_group = 1;
 	info.should_exit_master_first = 0;
-	if (CHECK(fork()) == 0) {
+	if (ASSERT_SUCC(fork()) == 0) {
 		thread_master(&info);
 	}
-	TEST_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 55);
+	ASSERT_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 55);
 
 	info.should_use_exit_group = 0;
 	info.should_exit_master_first = 1;
-	if (CHECK(fork()) == 0) {
+	if (ASSERT_SUCC(fork()) == 0) {
 		thread_master(&info);
 	}
-	TEST_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 66);
+	ASSERT_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 66);
 
 	info.should_use_exit_group = 0;
 	info.should_exit_master_first = 0;
-	if (CHECK(fork()) == 0) {
+	if (ASSERT_SUCC(fork()) == 0) {
 		thread_master(&info);
 	}
-	TEST_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 88);
+	ASSERT_RES(wait(&stat), WIFEXITED(stat) && WEXITSTATUS(stat) == 88);
 }
-END_TEST()

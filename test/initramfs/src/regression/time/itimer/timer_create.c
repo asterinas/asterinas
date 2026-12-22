@@ -100,21 +100,20 @@ static void sig_function(union sigval val)
 
 static pid_t tid;
 
-FN_SETUP(setup)
+FN_BEFORE_ALL(setup)
 {
 	struct sigaction sa = { 0 };
 
 	expected_sig = SIGRTMIN;
 
-	tid = CHECK(gettid());
+	tid = ASSERT_SUCC(gettid());
 
 	sa.sa_flags = SA_SIGINFO;
 	sa.sa_sigaction = &sig_handler;
-	CHECK(sigemptyset(&sa.sa_mask));
-	CHECK(sigaction(SIGALRM, &sa, NULL));
-	CHECK(sigaction(SIGRTMIN, &sa, NULL));
+	ASSERT_SUCC(sigemptyset(&sa.sa_mask));
+	ASSERT_SUCC(sigaction(SIGALRM, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGRTMIN, &sa, NULL));
 }
-END_SETUP()
 
 // GCC complains that the address check in FIRE_TIMER, when expanded to a local
 // variable's address, is always true.
@@ -133,31 +132,30 @@ static struct itimerspec timerspec = { .it_value = { .tv_nsec = DELAY_NS } };
 		timer_t timerid;                                               \
 		long long start_ns, lateness_ns;                               \
                                                                                \
-		TEST_SUCC(                                                     \
+		ASSERT_SUCC(                                                   \
 			prefix##_timer_create(CLOCK_REALTIME, sev, &timerid)); \
                                                                                \
 		sig_val = 0;                                                   \
 		sig_tid = 0;                                                   \
 		atomic_store(&delivery_ns, 0);                                 \
-		start_ns = TEST_SUCC(monotonic_ns());                          \
+		start_ns = ASSERT_SUCC(monotonic_ns());                        \
                                                                                \
-		TEST_SUCC(                                                     \
+		ASSERT_SUCC(                                                   \
 			prefix##_timer_settime(timerid, 0, &timerspec, NULL)); \
                                                                                \
 		usleep(DELAY_US * 2);                                          \
                                                                                \
-		TEST_SUCC(prefix##_timer_delete(timerid));                     \
+		ASSERT_SUCC(prefix##_timer_delete(timerid));                   \
                                                                                \
 		lateness_ns = atomic_load(&delivery_ns) - start_ns - DELAY_NS; \
 		printf("%s timer delivery lateness: %lld ns\n", #prefix,       \
 		       lateness_ns);                                           \
-		TEST_RES(lateness_ns, _ret >= 0 && _ret < MAX_LATENESS_NS);    \
+		ASSERT(lateness_ns >= 0 && lateness_ns < MAX_LATENESS_NS);     \
                                                                                \
 		if (sev)                                                       \
-			TEST_RES(sig_val,                                      \
-				 _ret == (sev)->sigev_value.sival_int);        \
+			ASSERT(sig_val == (sev)->sigev_value.sival_int);       \
 		else                                                           \
-			TEST_RES(sig_val, _ret == (int)(long)timerid);         \
+			ASSERT(sig_val == (int)(long)timerid);                 \
 	} while (0)
 
 #define SIG_EV                                                      \
@@ -171,12 +169,11 @@ FN_TEST(timer_signal)
 	sev.sigev_notify = SIGEV_SIGNAL;
 
 	FIRE_TIMER(GLIBC, &sev);
-	TEST_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 
 	FIRE_TIMER(RAW, &sev);
-	TEST_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 }
-END_TEST()
 
 FN_TEST(timer_thread_id)
 {
@@ -186,12 +183,11 @@ FN_TEST(timer_thread_id)
 	sev._sigev_un._tid = tid;
 
 	FIRE_TIMER(GLIBC, &sev);
-	TEST_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 
 	FIRE_TIMER(RAW, &sev);
-	TEST_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 }
-END_TEST()
 
 FN_TEST(timer_thread)
 {
@@ -202,16 +198,15 @@ FN_TEST(timer_thread)
 	sev.sigev_notify = SIGEV_THREAD;
 	sev._sigev_un._sigev_thread._function = &sig_function;
 	FIRE_TIMER(GLIBC, &sev);
-	TEST_RES(sig_tid, _ret != 0 && _ret != tid);
+	ASSERT(sig_tid != 0 && sig_tid != tid);
 
 	// SIGEV_THREAD is implemented by glibc.
 	// The raw syscall treats it the same as SIGEV_SIGNAL.
 	sev.sigev_notify = SIGEV_THREAD;
 	sev.sigev_signo = SIGRTMIN;
 	FIRE_TIMER(RAW, &sev);
-	TEST_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 }
-END_TEST()
 
 FN_TEST(timer_null)
 {
@@ -222,11 +217,10 @@ FN_TEST(timer_null)
 	// provided by the kernel, resulting in an incorrect sig_val.
 
 	FIRE_TIMER(RAW, (struct sigevent *)NULL);
-	TEST_RES(sig_tid, _ret == tid);
+	ASSERT(sig_tid == tid);
 
 	expected_sig = saved_expected_sig;
 }
-END_TEST()
 
 #pragma GCC diagnostic pop
 
@@ -236,22 +230,21 @@ FN_TEST(timer_invalid)
 	timer_t timerid;
 
 	sev.sigev_notify = SIGEV_SIGNAL;
-	TEST_ERRNO(RAW_timer_create(-1, &sev, &timerid), EINVAL);
-	TEST_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, NULL), EFAULT);
+	ASSERT_ERRNO(RAW_timer_create(-1, &sev, &timerid), EINVAL);
+	ASSERT_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, NULL), EFAULT);
 
 	sev.sigev_notify = -1;
-	TEST_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
+	ASSERT_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
 
 	sev.sigev_notify = SIGEV_THREAD_ID;
 	sev._sigev_un._tid = -1;
-	TEST_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
+	ASSERT_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
 
 	sev.sigev_notify = SIGEV_SIGNAL;
 	sev.sigev_signo = -1;
-	TEST_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
+	ASSERT_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
 
 	sev.sigev_notify = SIGEV_SIGNAL;
 	sev.sigev_signo = 257;
-	TEST_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
+	ASSERT_ERRNO(RAW_timer_create(CLOCK_REALTIME, &sev, &timerid), EINVAL);
 }
-END_TEST()

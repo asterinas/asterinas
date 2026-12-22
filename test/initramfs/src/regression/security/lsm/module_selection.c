@@ -21,11 +21,11 @@ static const char *YAMA_PTRACE_SCOPE_PATH =
 
 static void read_cmdline(char cmdline[CMDLINE_BUFFER_SIZE])
 {
-	int fd = CHECK(open(CMDLINE_PATH, O_RDONLY));
-	ssize_t len = CHECK(read(fd, cmdline, CMDLINE_BUFFER_SIZE - 1));
+	int fd = ASSERT_SUCC(open(CMDLINE_PATH, O_RDONLY));
+	ssize_t len = ASSERT_SUCC(read(fd, cmdline, CMDLINE_BUFFER_SIZE - 1));
 
 	cmdline[len] = '\0';
-	CHECK(close(fd));
+	ASSERT_SUCC(close(fd));
 }
 
 static char *trim(char *string)
@@ -59,9 +59,9 @@ static bool find_effective_lsm_param(char value[CMDLINE_BUFFER_SIZE])
 			continue;
 		}
 
-		CHECK_WITH(snprintf(value, CMDLINE_BUFFER_SIZE, "%s",
+		ASSERT_RES(snprintf(value, CMDLINE_BUFFER_SIZE, "%s",
 				    token + strlen("lsm=")),
-			   _ret >= 0 && _ret < CMDLINE_BUFFER_SIZE);
+			   _ret < CMDLINE_BUFFER_SIZE);
 		found = true;
 	}
 
@@ -73,8 +73,8 @@ static bool module_list_contains(const char *list, const char *module_name)
 	char list_copy[CMDLINE_BUFFER_SIZE];
 	char *saveptr = NULL;
 
-	CHECK_WITH(snprintf(list_copy, sizeof(list_copy), "%s", list),
-		   _ret >= 0 && _ret < (int)sizeof(list_copy));
+	ASSERT_RES(snprintf(list_copy, sizeof(list_copy), "%s", list),
+		   _ret < (int)sizeof(list_copy));
 	for (char *module = strtok_r(list_copy, ",", &saveptr); module;
 	     module = strtok_r(NULL, ",", &saveptr)) {
 		if (strcmp(trim(module), module_name) == 0) {
@@ -102,13 +102,12 @@ FN_TEST(yama_procfs_visibility_follows_lsm_selection)
 	struct stat statbuf;
 
 	if (expect_yama) {
-		TEST_RES(stat(YAMA_DIR_PATH, &statbuf),
-			 S_ISDIR(statbuf.st_mode));
-		int fd = TEST_SUCC(open(YAMA_PTRACE_SCOPE_PATH, O_RDONLY));
-		TEST_SUCC(close(fd));
+		ASSERT_RES(stat(YAMA_DIR_PATH, &statbuf),
+			   S_ISDIR(statbuf.st_mode));
+		int fd = ASSERT_SUCC(open(YAMA_PTRACE_SCOPE_PATH, O_RDONLY));
+		ASSERT_SUCC(close(fd));
 	} else {
-		TEST_ERRNO(stat(YAMA_DIR_PATH, &statbuf), ENOENT);
-		TEST_ERRNO(open(YAMA_PTRACE_SCOPE_PATH, O_RDONLY), ENOENT);
+		ASSERT_ERRNO(stat(YAMA_DIR_PATH, &statbuf), ENOENT);
+		ASSERT_ERRNO(open(YAMA_PTRACE_SCOPE_PATH, O_RDONLY), ENOENT);
 	}
 }
-END_TEST()
