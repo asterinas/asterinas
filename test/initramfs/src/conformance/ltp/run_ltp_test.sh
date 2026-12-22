@@ -18,6 +18,14 @@ export KCONFIG_SKIP_CHECK=1
 
 chmod 1777 "$TEST_TMP_DIR" 2>/dev/null || true
 rm -f "$JSON_REPORT"
+
+# squashfs01 creates and mounts its own filesystem on LTP_DEV, so LTP_DEV_FS_TYPE
+# only drives LTP's device probe here. The default ext2 probe is unsupported
+# under Asterinas, while tmpfs is reported as supported without any mkfs tool.
+if grep -q '^squashfs01 ' "$LTP_DIR/runtest/syscalls" 2>/dev/null; then
+    export LTP_DEV_FS_TYPE=tmpfs
+fi
+
 KIRK_ARGS="--run-suite syscalls"
 if [ "$KIRK_VERBOSE" = "1" ]; then
     KIRK_ARGS="--verbose $KIRK_ARGS"

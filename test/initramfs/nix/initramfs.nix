@@ -17,6 +17,10 @@ let
     fileset = ./../etc;
   };
   resolv_conf = pkgs.callPackage ./resolv_conf.nix { dnsServer = dnsServer; };
+  # LTP's squashfs01 test builds a squashfs image inside the guest, so the guest
+  # needs mksquashfs. Only the LTP suite pays for it.
+  squashfs_tools =
+    if conformance != null && conformance.testSuite == "ltp" then pkgs.squashfsTools else null;
   # Whether the initramfs should include evtest, a common tool to debug input devices (`/dev/input/eventX`)
   is_evtest_included = false;
 
@@ -27,6 +31,7 @@ let
   ]
   ++ lib.optionals (benchmark != null) [ benchmark.package ]
   ++ lib.optionals (conformance != null) [ conformance.package ]
+  ++ lib.optionals (squashfs_tools != null) [ squashfs_tools ]
   ++ lib.optionals (regression != null) [ regression.package ]
   ++ lib.optionals is_evtest_included [ pkgs.evtest ];
 in
@@ -40,6 +45,9 @@ stdenvNoCC.mkDerivation {
     ln -sfn usr/sbin $out/sbin
     ln -sfn usr/lib $out/lib
     ln -sfn usr/lib64 $out/lib64
+    ${lib.optionalString (squashfs_tools != null) ''
+      cp ${squashfs_tools}/bin/mksquashfs $out/bin/
+    ''}
     cp -r ${busybox}/bin/* $out/bin/
     ${lib.optionalString is_evtest_included ''
       cp -r ${pkgs.evtest}/bin/* $out/bin/
