@@ -52,3 +52,18 @@ fn union_mutable_accessor() {
     *u.x_mut() = 0xAABBCCDD;
     assert_eq!(*u.x(), 0xAABBCCDD);
 }
+
+#[test]
+fn packed_union_with_byte_aligned_fields() {
+    #[pod_union]
+    #[repr(C, packed)]
+    #[derive(Clone, Copy)]
+    union Data {
+        bytes: [u8; 4],
+        first: u8,
+    }
+
+    let mut data = Data::new_bytes([1, 2, 3, 4]);
+    *data.first_mut() = 5;
+    assert_eq!(*data.bytes(), [5, 2, 3, 4]);
+}
