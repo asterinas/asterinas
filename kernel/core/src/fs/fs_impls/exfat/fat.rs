@@ -174,10 +174,10 @@ impl ExfatChain {
                     if cluster == slow {
                         return Err(errno!(EIO, "cycle in FAT chain"));
                     }
-                    if advance_slow {
-                        if let FatValue::Next(next_slow) = self.fs().read_next_fat(slow)? {
-                            slow = next_slow;
-                        }
+                    if advance_slow
+                        && let FatValue::Next(next_slow) = self.fs().read_next_fat(slow)?
+                    {
+                        slow = next_slow;
                     }
                     advance_slow = !advance_slow;
                 }
