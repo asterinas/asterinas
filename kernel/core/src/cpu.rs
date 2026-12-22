@@ -11,6 +11,6 @@ pub(crate) trait LinuxAbi {
     /// Sets the return value of the system call.
     fn set_syscall_ret(&mut self, ret: usize);
 
-    /// Gets the arguments of the system call.
-    fn syscall_args(&self) -> [usize; 6];
+    /// Gets the system call argument at the given zero-based index.
+    fn syscall_arg(&self, index: usize) -> usize;
 }

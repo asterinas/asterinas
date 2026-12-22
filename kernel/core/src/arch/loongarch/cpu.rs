@@ -27,15 +27,16 @@ impl LinuxAbi for UserContext {
         self.set_a0(ret)
     }
 
-    fn syscall_args(&self) -> [usize; 6] {
-        [
-            self.a0(),
-            self.a1(),
-            self.a2(),
-            self.a3(),
-            self.a4(),
-            self.a5(),
-        ]
+    fn syscall_arg(&self, index: usize) -> usize {
+        match index {
+            0 => self.a0(),
+            1 => self.a1(),
+            2 => self.a2(),
+            3 => self.a3(),
+            4 => self.a4(),
+            5 => self.a5(),
+            _ => unreachable!("a syscall has at most six arguments"),
+        }
     }
 }
 

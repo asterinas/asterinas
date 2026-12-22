@@ -205,98 +205,92 @@ mod write;
 /// This macro is used to define syscall handler.
 /// The first param is the number of parameters,
 /// The second param is the function name of syscall handler,
-/// The third is optional, means the args(if parameter number > 0),
+/// The third reads an argument by index,
 /// The fourth is optional, means if cpu ctx is required.
 macro_rules! syscall_handler {
-    (0, $fn_name: ident, $args: ident, $ctx: expr) => {
+    (0, $fn_name: ident, $arg: ident, $ctx: expr) => {
         $fn_name($ctx)
     };
-    (0, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
+    (0, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
         $fn_name($ctx, $user_ctx)
     };
 
-    (1, $fn_name: ident, $args: ident, $ctx: expr) => {
-        $fn_name($args[0] as _, $ctx)
+    (1, $fn_name: ident, $arg: ident, $ctx: expr) => {
+        $fn_name($arg(0) as _, $ctx)
     };
-    (1, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
-        $fn_name($args[0] as _, $ctx, $user_ctx)
-    };
-
-    (2, $fn_name: ident, $args: ident, $ctx: expr) => {
-        $fn_name($args[0] as _, $args[1] as _, $ctx)
-    };
-    (2, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
-        $fn_name($args[0] as _, $args[1] as _, $ctx, $user_ctx)
+    (1, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
+        $fn_name($arg(0) as _, $ctx, $user_ctx)
     };
 
-    (3, $fn_name: ident, $args: ident, $ctx: expr) => {
-        $fn_name($args[0] as _, $args[1] as _, $args[2] as _, $ctx)
+    (2, $fn_name: ident, $arg: ident, $ctx: expr) => {
+        $fn_name($arg(0) as _, $arg(1) as _, $ctx)
     };
-    (3, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
-        $fn_name($args[0] as _, $args[1] as _, $args[2] as _, $ctx, $user_ctx)
+    (2, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
+        $fn_name($arg(0) as _, $arg(1) as _, $ctx, $user_ctx)
     };
 
-    (4, $fn_name: ident, $args: ident, $ctx: expr) => {
+    (3, $fn_name: ident, $arg: ident, $ctx: expr) => {
+        $fn_name($arg(0) as _, $arg(1) as _, $arg(2) as _, $ctx)
+    };
+    (3, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
+        $fn_name($arg(0) as _, $arg(1) as _, $arg(2) as _, $ctx, $user_ctx)
+    };
+
+    (4, $fn_name: ident, $arg: ident, $ctx: expr) => {
+        $fn_name($arg(0) as _, $arg(1) as _, $arg(2) as _, $arg(3) as _, $ctx)
+    };
+    (4, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
         $fn_name(
-            $args[0] as _,
-            $args[1] as _,
-            $args[2] as _,
-            $args[3] as _,
-            $ctx,
-        )
-    };
-    (4, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
-        $fn_name(
-            $args[0] as _,
-            $args[1] as _,
-            $args[2] as _,
-            $args[3] as _,
+            $arg(0) as _,
+            $arg(1) as _,
+            $arg(2) as _,
+            $arg(3) as _,
             $ctx,
             $user_ctx,
         )
     };
 
-    (5, $fn_name: ident, $args: ident, $ctx: expr) => {
+    (5, $fn_name: ident, $arg: ident, $ctx: expr) => {
         $fn_name(
-            $args[0] as _,
-            $args[1] as _,
-            $args[2] as _,
-            $args[3] as _,
-            $args[4] as _,
+            $arg(0) as _,
+            $arg(1) as _,
+            $arg(2) as _,
+            $arg(3) as _,
+            $arg(4) as _,
             $ctx,
         )
     };
-    (5, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
+    (5, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
         $fn_name(
-            $args[0] as _,
-            $args[1] as _,
-            $args[2] as _,
-            $args[3] as _,
-            $args[4] as _,
+            $arg(0) as _,
+            $arg(1) as _,
+            $arg(2) as _,
+            $arg(3) as _,
+            $arg(4) as _,
             $ctx,
             $user_ctx,
         )
     };
 
-    (6, $fn_name: ident, $args: ident, $ctx: expr) => {
+    (6, $fn_name: ident, $arg: ident, $ctx: expr) => {
         $fn_name(
-            $args[0] as _,
-            $args[1] as _,
-            $args[2] as _,
-            $args[3] as _,
-            $args[4] as _,
-            $args[5] as _,
+            $arg(0) as _,
+            $arg(1) as _,
+            $arg(2) as _,
+            $arg(3) as _,
+            $arg(4) as _,
+            $arg(5) as _,
             $ctx,
         )
     };
-    (6, $fn_name: ident, $args: ident, $ctx: expr, $user_ctx: expr) => {
+    (6, $fn_name: ident, $arg: ident, $ctx: expr, $user_ctx: expr) => {
         $fn_name(
-            $args[0] as _,
-            $args[1] as _,
-            $args[2] as _,
-            $args[3] as _,
-            $args[4] as _,
-            $args[5] as _,
+            $arg(0) as _,
+            $arg(1) as _,
+            $arg(2) as _,
+            $arg(3) as _,
+            $arg(4) as _,
+            $arg(5) as _,
             $ctx,
             $user_ctx,
         )
@@ -304,21 +298,20 @@ macro_rules! syscall_handler {
 }
 
 macro_rules! dispatch_fn_inner {
-    ( $args: ident, $ctx: ident, $user_ctx: ident, $handler: ident ( args[ .. $cnt: tt ] ) ) => {
-        $crate::syscall::syscall_handler!($cnt, $handler, $args, $ctx)
+    ( $arg: ident, $ctx: ident, $user_ctx: ident, $handler: ident ( args[ .. $cnt: tt ] ) ) => {
+        $crate::syscall::syscall_handler!($cnt, $handler, $arg, $ctx)
     };
-    ( $args: ident, $ctx: ident, $user_ctx: ident, $handler: ident ( args[ .. $cnt: tt ] , &user_ctx ) ) => {
-        $crate::syscall::syscall_handler!($cnt, $handler, $args, $ctx, &$user_ctx)
+    ( $arg: ident, $ctx: ident, $user_ctx: ident, $handler: ident ( args[ .. $cnt: tt ] , &user_ctx ) ) => {
+        $crate::syscall::syscall_handler!($cnt, $handler, $arg, $ctx, &$user_ctx)
     };
-    ( $args: ident, $ctx: ident, $user_ctx: ident, $handler: ident ( args[ .. $cnt: tt ] , &mut user_ctx ) ) => {
+    ( $arg: ident, $ctx: ident, $user_ctx: ident, $handler: ident ( args[ .. $cnt: tt ] , &mut user_ctx ) ) => {
         // `$user_ctx` is already of type `&mut ostd::cpu::UserContext`,
         // so no need to take `&mut` again
-        $crate::syscall::syscall_handler!($cnt, $handler, $args, $ctx, $user_ctx)
+        $crate::syscall::syscall_handler!($cnt, $handler, $arg, $ctx, $user_ctx)
     };
 }
 
 macro_rules! impl_syscall_nums_and_dispatch_fn {
-    // $args, $user_ctx, and $dispatcher_name are needed since Rust macro is hygienic
     ( $( $name: ident = $num: literal => $handler: ident $args: tt );* $(;)? ) => {
         // First, define the syscall numbers
         $(
@@ -328,15 +321,16 @@ macro_rules! impl_syscall_nums_and_dispatch_fn {
         // Then, define the dispatcher function
         pub(crate) fn syscall_dispatch(
             syscall_number: u64,
-            args: [u64; 6],
             ctx: &crate::context::Context,
             user_ctx: &mut ostd::arch::cpu::context::UserContext,
         ) -> $crate::prelude::Result<$crate::syscall::SyscallReturn> {
+            // Each handler reads only the argument registers it needs.
+            let arg = |index| $crate::cpu::LinuxAbi::syscall_arg(user_ctx, index);
             match syscall_number {
                 $(
                     $num => {
                         $crate::syscall::log_syscall_entry!($name);
-                        $crate::syscall::dispatch_fn_inner!(args, ctx, user_ctx, $handler $args)
+                        $crate::syscall::dispatch_fn_inner!(arg, ctx, user_ctx, $handler $args)
                     }
                 )*
                 _ => {
@@ -356,11 +350,6 @@ use dispatch_fn_inner;
 use impl_syscall_nums_and_dispatch_fn;
 use syscall_handler;
 
-struct SyscallArgument {
-    syscall_number: u64,
-    args: [u64; 6],
-}
-
 /// Syscall return
 #[derive(Clone, Copy, Debug)]
 enum SyscallReturn {
@@ -370,25 +359,8 @@ enum SyscallReturn {
     NoReturn,
 }
 
-impl SyscallArgument {
-    fn new_from_context(user_ctx: &UserContext) -> Self {
-        let syscall_number = user_ctx.syscall_num() as u64;
-        let args = user_ctx.syscall_args().map(|x| x as u64);
-        Self {
-            syscall_number,
-            args,
-        }
-    }
-}
-
 pub(crate) fn handle_syscall(ctx: &Context, user_ctx: &mut UserContext) {
-    let syscall_frame = SyscallArgument::new_from_context(user_ctx);
-    let syscall_return = arch::syscall_dispatch(
-        syscall_frame.syscall_number,
-        syscall_frame.args,
-        ctx,
-        user_ctx,
-    );
+    let syscall_return = arch::syscall_dispatch(user_ctx.syscall_num() as u64, ctx, user_ctx);
 
     match syscall_return {
         Ok(return_value) => {
