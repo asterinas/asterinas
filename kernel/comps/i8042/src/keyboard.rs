@@ -18,12 +18,13 @@ use ostd::{
         trap::TrapFrame,
     },
     irq::IrqLine,
+    sync::{LocalIrqDisabled, SpinLock},
 };
 use spin::Once;
 
 use crate::{
     controller::{I8042_CONTROLLER, I8042Controller, I8042ControllerError},
-    ps2::{Command, CommandCtx},
+    ps2::{Command, CommandCtx, Ps2Port},
 };
 
 /// IRQ line for i8042 keyboard.
@@ -35,11 +36,14 @@ static REGISTERED_DEVICE: Once<RegisteredInputDevice> = Once::new();
 /// ISA interrupt number for i8042 keyboard.
 const ISA_INTR_NUM: u8 = 1;
 
+/// PS/2 port that receives the keyboard's command replies.
+static PS2_PORT: Ps2Port = Ps2Port::new();
+
 /// Translation mode for keyboard scancodes.
 static TRANSLATION_MODE: AtomicU8 = AtomicU8::new(TranslationMode::Hardware as u8);
 
 pub(super) fn init(
-    controller: &mut I8042Controller,
+    controller: &'static SpinLock<I8042Controller, LocalIrqDisabled>,
     translation_mode: TranslationMode,
 ) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
@@ -47,7 +51,19 @@ pub(super) fn init(
 
     TRANSLATION_MODE.store(translation_mode as u8, Ordering::Relaxed);
 
-    let mut init_ctx = InitCtx(controller);
+    // The interrupt handler receives the replies to the commands below.
+    let mut irq_line = IrqLine::alloc()
+        .and_then(|irq_line| {
+            IRQ_CHIP
+                .get()
+                .unwrap()
+                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
+        })
+        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
+    irq_line.on_active(handle_keyboard_input);
+
+    let mut init_ctx = InitCtx::new(controller);
+    controller.lock().enable_first_port(false)?;
 
     if ATKBD_RESET.load(Ordering::Relaxed) {
         // Linux treats a failed keyboard reset as non-fatal. It just warns and continues.
@@ -73,16 +89,11 @@ pub(super) fn init(
             ostd::warn!("PS/2 keyboard device ID query failed: {:?}", err);
         }
     }
+    drop(init_ctx);
 
-    let mut irq_line = IrqLine::alloc()
-        .and_then(|irq_line| {
-            IRQ_CHIP
-                .get()
-                .unwrap()
-                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
-        })
-        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-    irq_line.on_active(handle_keyboard_input);
+    controller
+        .lock()
+        .enable_first_port(translation_mode == TranslationMode::Hardware)?;
     IRQ_LINE.call_once(|| irq_line);
 
     // Create and register the i8042 keyboard device.
@@ -112,9 +123,14 @@ impl TranslationMode {
     }
 }
 
-struct InitCtx<'a>(&'a mut I8042Controller);
+struct InitCtx(&'static SpinLock<I8042Controller, LocalIrqDisabled>);
 
-impl InitCtx<'_> {
+impl InitCtx {
+    fn new(controller: &'static SpinLock<I8042Controller, LocalIrqDisabled>) -> Self {
+        PS2_PORT.begin_commands();
+        Self(controller)
+    }
+
     fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError> {
         let mut buf = [0u8; cmd::GetDeviceId::RES_LEN];
         self.command::<cmd::GetDeviceId>(&[], &mut buf)?;
@@ -122,13 +138,19 @@ impl InitCtx<'_> {
     }
 }
 
-impl CommandCtx for InitCtx<'_> {
-    fn controller(&mut self) -> &mut I8042Controller {
-        self.0
+impl Drop for InitCtx {
+    fn drop(&mut self) {
+        PS2_PORT.end_commands();
+    }
+}
+
+impl CommandCtx for InitCtx {
+    fn port(&self) -> &Ps2Port {
+        &PS2_PORT
     }
 
     fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.wait_and_send_data(data)
+        self.0.lock().wait_and_send_data(data)
     }
 }
 
@@ -208,7 +230,18 @@ impl InputDevice for I8042Keyboard {
 }
 
 fn handle_keyboard_input(_trap_frame: &TrapFrame) {
-    let Some(scancode_event) = ScancodeInfo::read() else {
+    let Some(controller) = I8042_CONTROLLER.get() else {
+        return;
+    };
+    let Some(data) = controller.lock().receive_data() else {
+        ostd::warn!("PS/2 keyboard has no input data");
+        return;
+    };
+    if PS2_PORT.handle_reply(data) {
+        return;
+    }
+
+    let Some(scancode_event) = ScancodeInfo::read(data) else {
         return;
     };
 
@@ -241,13 +274,8 @@ struct ScancodeInfo {
 }
 
 impl ScancodeInfo {
-    /// Reads the keyboard scancode from the i8042 controller.
-    fn read() -> Option<Self> {
-        let Some(data) = I8042_CONTROLLER.get()?.lock().receive_data() else {
-            ostd::warn!("PS/2 keyboard has no input data");
-            return None;
-        };
-
+    /// Interprets a byte received from the keyboard.
+    fn read(data: u8) -> Option<Self> {
         let mode = TranslationMode::from_u8(TRANSLATION_MODE.load(Ordering::Relaxed));
         match mode {
             TranslationMode::Hardware => Self::read_set1(data),

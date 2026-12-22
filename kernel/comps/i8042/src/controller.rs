@@ -5,7 +5,10 @@
 //! Reference: <https://wiki.osdev.org/I8042_PS/2_Controller>
 //!
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use bitflags::bitflags;
 use ostd::{
@@ -50,7 +53,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
             | Configuration::FIRST_PORT_TRANSLATION_ENABLED
             | Configuration::SECOND_PORT_INTERRUPT_ENABLED,
     );
-    controller.write_configuration(&config)?;
+    controller.write_configuration(config)?;
 
     if I8042_RESET.load(Ordering::Relaxed) {
         // Perform controller self-test.
@@ -61,7 +64,7 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
             return Err(I8042ControllerError::ControllerTestFailed);
         }
         // The self-test may reset the controller. Restore the original configuration.
-        controller.write_configuration(&config)?;
+        controller.write_configuration(config)?;
         // The ports may have been enabled if the controller was reset. Flush the output buffer.
         controller.flush_output_buffer();
     }
@@ -96,49 +99,49 @@ pub(super) fn init() -> Result<(), I8042ControllerError> {
         }
     }
 
-    // Enable the first PS/2 port (keyboard).
-    controller.wait_and_send_command(Command::EnableFirstPort)?;
-    if let Err(err) = super::keyboard::init(&mut controller, translation_mode) {
-        ostd::warn!("i8042 keyboard initialization failed: {:?}", err);
-    } else {
-        config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
-        config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
-        if translation_mode == super::keyboard::TranslationMode::Hardware {
-            config.insert(Configuration::FIRST_PORT_TRANSLATION_ENABLED);
-        }
-    }
-    // Temporarily disable the first PS/2 port to avoid interference.
-    controller.wait_and_send_command(Command::DisableFirstPort)?;
-    controller.flush_output_buffer();
-
-    // Enable the second PS/2 port (mouse) if it exists.
-    if has_second_port {
-        controller.wait_and_send_command(Command::EnableSecondPort)?;
-        if let Err(err) = super::mouse::init(&mut controller) {
-            ostd::warn!("i8042 mouse initialization failed: {:?}", err);
-        } else {
-            config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
-            config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
-        }
-        // Temporarily disable the second PS/2 port to avoid interference.
-        controller.wait_and_send_command(Command::DisableSecondPort)?;
-        controller.flush_output_buffer();
-    }
-
+    controller.translation_mode = translation_mode;
+    controller.has_second_port = has_second_port;
     I8042_CONTROLLER.call_once(|| SpinLock::new(controller));
-    let mut controller = I8042_CONTROLLER.get().unwrap().lock();
-    // Write the new configuration to enable the interrupts after setting up `I8042_CONTROLLER`.
-    controller.write_configuration(&config)?;
-    // Flush the output buffer to ensure that new data can trigger interrupts.
-    controller.flush_output_buffer();
 
     Ok(())
+}
+
+/// Probes the devices behind the PS/2 ports.
+///
+/// Devices may take seconds to reply. So this runs in a work item rather than on the boot path.
+pub(super) fn probe_devices() {
+    let Some(controller) = I8042_CONTROLLER.get() else {
+        return;
+    };
+    let (translation_mode, has_second_port) = {
+        let controller = controller.lock();
+        (controller.translation_mode, controller.has_second_port)
+    };
+
+    if let Err(err) = super::keyboard::init(controller, translation_mode) {
+        ostd::warn!("i8042 keyboard initialization failed: {:?}", err);
+        if let Err(err) = controller.lock().disable_first_port() {
+            ostd::warn!("i8042 failed to disable the first port: {:?}", err);
+        }
+    }
+
+    if has_second_port && let Err(err) = super::mouse::init(controller) {
+        ostd::warn!("i8042 mouse initialization failed: {:?}", err);
+        if let Err(err) = controller.lock().disable_second_port() {
+            ostd::warn!("i8042 failed to disable the second port: {:?}", err);
+        }
+    }
 }
 
 /// An I8042 PS/2 Controller.
 pub(super) struct I8042Controller {
     data_port: IoPort<u8, ReadWriteAccess>,
     status_or_command_port: IoPort<u8, ReadWriteAccess>,
+    /// The last configuration written. It cannot be read back once a port is enabled, because
+    /// the controller's reply could not be told apart from the devices' data.
+    config: Configuration,
+    translation_mode: super::keyboard::TranslationMode,
+    has_second_port: bool,
 }
 
 impl I8042Controller {
@@ -177,6 +180,9 @@ impl I8042Controller {
         let controller = Self {
             data_port: IoPort::acquire(DATA_PORT_ADDR).unwrap(),
             status_or_command_port: IoPort::acquire(STATUS_OR_COMMAND_PORT_ADDR).unwrap(),
+            config: Configuration::empty(),
+            translation_mode: super::keyboard::TranslationMode::Hardware,
+            has_second_port: false,
         };
         Ok(controller)
     }
@@ -200,9 +206,48 @@ impl I8042Controller {
             .map(Configuration::from_bits_retain)
     }
 
-    fn write_configuration(&mut self, config: &Configuration) -> Result<(), I8042ControllerError> {
+    fn write_configuration(&mut self, config: Configuration) -> Result<(), I8042ControllerError> {
         self.wait_and_send_command(Command::WriteConfiguration)?;
-        self.wait_and_send_data(config.bits())
+        self.wait_and_send_data(config.bits())?;
+        self.config = config;
+        Ok(())
+    }
+
+    /// Enables the first port and its interrupt.
+    pub(super) fn enable_first_port(
+        &mut self,
+        translation: bool,
+    ) -> Result<(), I8042ControllerError> {
+        let mut config = self.config;
+        config.remove(Configuration::FIRST_PORT_CLOCK_DISABLED);
+        config.insert(Configuration::FIRST_PORT_INTERRUPT_ENABLED);
+        config.set(Configuration::FIRST_PORT_TRANSLATION_ENABLED, translation);
+        self.write_configuration(config)
+    }
+
+    fn disable_first_port(&mut self) -> Result<(), I8042ControllerError> {
+        let mut config = self.config;
+        config.insert(Configuration::FIRST_PORT_CLOCK_DISABLED);
+        config.remove(
+            Configuration::FIRST_PORT_INTERRUPT_ENABLED
+                | Configuration::FIRST_PORT_TRANSLATION_ENABLED,
+        );
+        self.write_configuration(config)
+    }
+
+    /// Enables the second port and its interrupt.
+    pub(super) fn enable_second_port(&mut self) -> Result<(), I8042ControllerError> {
+        let mut config = self.config;
+        config.remove(Configuration::SECOND_PORT_CLOCK_DISABLED);
+        config.insert(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
+        self.write_configuration(config)
+    }
+
+    fn disable_second_port(&mut self) -> Result<(), I8042ControllerError> {
+        let mut config = self.config;
+        config.insert(Configuration::SECOND_PORT_CLOCK_DISABLED);
+        config.remove(Configuration::SECOND_PORT_INTERRUPT_ENABLED);
+        self.write_configuration(config)
     }
 
     fn wait_and_send_command(&mut self, command: Command) -> Result<(), I8042ControllerError> {
@@ -250,29 +295,8 @@ impl I8042Controller {
         self.data_port.write(data);
     }
 
-    pub(super) fn wait_and_recv_data(&mut self) -> Result<u8, I8042ControllerError> {
+    fn wait_and_recv_data(&mut self) -> Result<u8, I8042ControllerError> {
         spin_wait_until(Timeout::Short, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
-    }
-
-    /// Waits a long time for the data to be received.
-    ///
-    /// This is usually used when performing a reset that takes a long time to complete.
-    pub(super) fn wait_long_and_recv_data(&mut self) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Long, || self.receive_data()).ok_or(I8042ControllerError::NoInput)
-    }
-
-    /// Waits for the specified data to be received.
-    ///
-    /// This is typically used when waiting for an acknowledgment of a command. Any garbage data
-    /// before the acknowledgment is ignored.
-    pub(super) fn wait_for_specific_data(
-        &mut self,
-        data: &[u8],
-    ) -> Result<u8, I8042ControllerError> {
-        spin_wait_until(Timeout::Short, || {
-            self.receive_data().filter(|val| data.contains(val))
-        })
-        .ok_or(I8042ControllerError::NoInput)
     }
 
     pub(super) fn receive_data(&mut self) -> Option<u8> {
@@ -303,17 +327,25 @@ impl I8042Controller {
 /// Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L344>
 #[repr(u16)]
 #[derive(Clone, Copy, Debug)]
-enum Timeout {
+pub(super) enum Timeout {
     /// Short timeout for normal commands (500 ms).
     Short = 500,
     /// Long timeout for the reset command (4000 ms).
     Long = 4000,
 }
 
+impl Timeout {
+    pub(super) fn as_duration(self) -> Duration {
+        Duration::from_millis(self as u16 as u64)
+    }
+}
+
 /// Spins and waits until the timeout occurs or `f` returns `Some(_)`.
+///
+/// This only waits for the controller itself, which Linux also polls. Devices behind the ports
+/// may reply slowly, so their replies are received by interrupt handlers.
 //
-// TODO: The timeout is relatively large, up to several seconds. Therefore, spinning here is not
-// appropriate. The code needs to be refactored to use asynchronous interrupts.
+// Reference: <https://elixir.bootlin.com/linux/v7.0/source/drivers/input/serio/i8042.c#L230>
 fn spin_wait_until<F, R>(timeout: Timeout, mut f: F) -> Option<R>
 where
     F: FnMut() -> Option<R>,
@@ -365,7 +397,6 @@ enum Command {
     TestSecondPort = 0xA9,
     TestController = 0xAA,
     DisableFirstPort = 0xAD,
-    EnableFirstPort = 0xAE,
     WriteToSecondPort = 0xD4,
     CpuReset = 0xFE,
 }
@@ -374,6 +405,7 @@ bitflags! {
     /// The configuration of the PS/2 controller.
     ///
     /// Reference: <https://wiki.osdev.org/I8042_PS/2_Controller#PS/2_Controller_Configuration_Byte>.
+    #[derive(Clone, Copy)]
     struct Configuration: u8 {
         /// First PS/2 port interrupt (1 = enabled, 0 = disabled)
         const FIRST_PORT_INTERRUPT_ENABLED   = 1 << 0;
