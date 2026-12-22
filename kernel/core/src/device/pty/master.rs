@@ -159,6 +159,22 @@ impl PerOpenFileOps for PtyMaster {
             | GetPtyNumber => {
                 return self.slave.ioctl(raw_ioctl);
             }
+            cmd @ FlushQueue => {
+                if raw_ioctl.arg() > u32::MAX as usize {
+                    return Err(errno!(EINVAL, "the queue selector is invalid"));
+                }
+                let queue_selector = QueueSelector::try_from(cmd.get())?;
+
+                match queue_selector {
+                    // The master's input queue is the driver's output buffer.
+                    QueueSelector::Input | QueueSelector::Both => {
+                        self.slave.driver().clear_output();
+                        self.slave.notify_output();
+                    }
+                    // Nothing in flight to discard: pty writes reach the slave synchronously.
+                    QueueSelector::Output => {}
+                }
+            }
 
             cmd @ SetPtyLock => {
                 let should_lock = cmd.read()? != 0;

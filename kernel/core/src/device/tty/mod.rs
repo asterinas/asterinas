@@ -283,7 +283,7 @@ impl<D: TtyDriver> Tty<D> {
 
                 // TODO: If applicable, wait for the output buffer to drain. (See comments above.)
                 let mut ldisc = self.ldisc.lock();
-                ldisc.drain_input();
+                self.discard_input_and_notify(&mut ldisc);
                 self.driver().on_termios_change(ldisc.termios(), &termios);
                 ldisc.set_termios(termios);
 
@@ -294,11 +294,32 @@ impl<D: TtyDriver> Tty<D> {
 
                 // TODO: If applicable, wait for the output buffer to drain. (See comments above.)
                 let mut ldisc = self.ldisc.lock();
-                ldisc.drain_input();
+                self.discard_input_and_notify(&mut ldisc);
                 self.driver().on_termios_change(ldisc.termios(), &termios2);
                 ldisc.set_termios2(termios2);
 
                 self.pollee.invalidate();
+            }
+            cmd @ FlushQueue => {
+                if raw_ioctl.arg() > u32::MAX as usize {
+                    return Err(errno!(EINVAL, "the queue selector is invalid"));
+                }
+                let queue_selector = QueueSelector::try_from(cmd.get())?;
+
+                self.job_control.wait_until_in_foreground()?;
+
+                match queue_selector {
+                    QueueSelector::Input => {
+                        self.flush_input();
+                    }
+                    QueueSelector::Output => {
+                        self.flush_output();
+                    }
+                    QueueSelector::Both => {
+                        self.flush_input();
+                        self.flush_output();
+                    }
+                }
             }
             cmd @ GetWinSize => {
                 let winsize = self.ldisc.lock().window_size();
@@ -338,6 +359,28 @@ impl<D: TtyDriver> Tty<D> {
         });
 
         Ok(0)
+    }
+
+    /// Discards the pending input of the TTY that has been received but not read.
+    fn flush_input(&self) {
+        let mut ldisc = self.ldisc.lock();
+        self.discard_input_and_notify(&mut ldisc);
+        drop(ldisc);
+
+        self.pollee.invalidate();
+    }
+
+    /// Discards the pending output of the TTY that has not been transmitted.
+    fn flush_output(&self) {
+        self.driver().flush_output();
+    }
+
+    /// Discards the pending input, reports the flush,
+    /// and notifies that the input buffer now has room.
+    fn discard_input_and_notify(&self, ldisc: &mut LineDiscipline) {
+        ldisc.drain_input();
+        self.driver().on_input_flush();
+        self.driver().notify_input();
     }
 }
 
