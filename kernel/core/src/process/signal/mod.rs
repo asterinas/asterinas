@@ -47,7 +47,20 @@ pub(crate) trait SignalContext {
 }
 
 /// Handles a pending signal for the current process.
+#[inline]
 pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
+    if user_ctx.syscall_ret() != -(Errno::ERESTARTSYS as i32) as usize
+        && ctx.thread_local.sig_mask_saved().get().is_none()
+        && ctx.posix_thread.sig_queues().is_empty()
+        && ctx.process.sig_queues().is_empty()
+    {
+        return;
+    }
+    handle_pending_signal_slow(user_ctx, ctx);
+}
+
+#[inline(never)]
+fn handle_pending_signal_slow(user_ctx: &mut UserContext, ctx: &Context) {
     // FIXME: This function may handle or suppress only one signal per trap, delaying
     // other pending unmasked signals until the next trap. Consider a looped scan.
     //
