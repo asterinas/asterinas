@@ -31,7 +31,7 @@ use core::{arch::global_asm, num::NonZeroUsize};
 use acpi::rsdp::Rsdp;
 
 use crate::{
-    arch::kernel::acpi::AcpiMemoryHandler,
+    arch::kernel::{acpi::AcpiMemoryHandler, mp_table},
     boot::{
         BootloaderAcpiArg, BootloaderFramebufferArg, EarlyBootInfo,
         memory_region::{MemoryRegion, MemoryRegionArray, MemoryRegionType},
@@ -118,6 +118,11 @@ fn finish_memory_regions(
         regions
             .push(MemoryRegion::module(kcmdline.as_bytes()))
             .unwrap();
+    }
+
+    // Keep the MP tables, if found, until they are parsed.
+    for region in mp_table::memory_regions() {
+        regions.push(region).unwrap();
     }
 
     regions.into_non_overlapping()
