@@ -8,8 +8,10 @@
 
 static struct sockaddr_nl sk_addr = { .nl_family = AF_NETLINK };
 
-#define C_PORT 1001
-#define S_PORT 1002
+// `sk_connected` starts unbound, so `connect()` tries the PID as its port ID.
+// Keep `C_PORT` (bound first) and `S_PORT` (destination) above typical PIDs.
+#define C_PORT 0xffffff01U
+#define S_PORT 0xffffff02U
 
 static int sk_unbound;
 static int sk_bound;
@@ -49,7 +51,8 @@ FN_TEST(getsockname)
 		 addrlen == sizeof(saddr) && saddr.nl_pid == C_PORT);
 
 	TEST_RES(getsockname(sk_connected, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid != C_PORT);
+		 addrlen == sizeof(saddr) && saddr.nl_pid != 0 &&
+			 saddr.nl_pid != C_PORT && saddr.nl_pid != S_PORT);
 }
 END_TEST()
 
