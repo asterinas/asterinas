@@ -177,9 +177,13 @@ impl Credentials_ {
     pub(super) fn set_uid(&self, uid: Uid, ctx: &Context) -> Result<()> {
         if Self::is_capable(ctx, CapSet::SETUID) {
             self.set_resuid_unchecked(Some(uid), Some(uid), Some(uid));
-        } else {
-            self.check_unprivileged_uid_change(None, Some(&uid), None, true)?;
+        } else if uid == self.ruid() || uid == self.suid() {
             self.set_resuid_unchecked(None, Some(uid), None);
+        } else {
+            return Err(errno!(
+                EPERM,
+                "the new UID must match the real or saved UID"
+            ));
         }
 
         Ok(())
@@ -397,9 +401,13 @@ impl Credentials_ {
     pub(super) fn set_gid(&self, gid: Gid, ctx: &Context) -> Result<()> {
         if Self::is_capable(ctx, CapSet::SETGID) {
             self.set_resgid_unchecked(Some(gid), Some(gid), Some(gid));
-        } else {
-            self.check_unprivileged_gid_change(None, Some(&gid), None, true)?;
+        } else if gid == self.rgid() || gid == self.sgid() {
             self.set_resgid_unchecked(None, Some(gid), None);
+        } else {
+            return Err(errno!(
+                EPERM,
+                "the new GID must match the real or saved GID"
+            ));
         }
 
         Ok(())

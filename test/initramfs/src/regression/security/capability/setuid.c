@@ -40,6 +40,10 @@ FN_TEST(setuid_without_effective_cap_setuid)
 	TEST(setuid(1002), EPERM, _ret == -1);
 	TEST_RES(uids_match(1000, 0, 1001, 1003), _ret);
 
+	// Matching only the effective UID does not authorize setuid.
+	TEST(setuid(0), EPERM, _ret == -1);
+	TEST_RES(uids_match(1000, 0, 1001, 1003), _ret);
+
 	TEST_SUCC(setuid(1000));
 	TEST_RES(uids_match(1000, 1000, 1001, 1000), _ret);
 

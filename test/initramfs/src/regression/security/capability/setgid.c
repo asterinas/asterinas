@@ -27,6 +27,10 @@ FN_TEST(setgid_permissions)
 	TEST(setgid(1003), EPERM, _ret == -1);
 	TEST_RES(gids_match(1000, 1001, 1002, 1003), _ret);
 
+	// Matching only the effective GID does not authorize setgid.
+	TEST(setgid(1001), EPERM, _ret == -1);
+	TEST_RES(gids_match(1000, 1001, 1002, 1003), _ret);
+
 	TEST_SUCC(setgid(1000));
 	TEST_RES(gids_match(1000, 1000, 1002, 1000), _ret);
 	TEST_SUCC(setgid(1002));

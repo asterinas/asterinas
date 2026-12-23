@@ -86,7 +86,7 @@ impl<R: TRights> Credentials<R> {
     ///
     /// If the LSMs authorize `CAP_SETUID` in the current user namespace, sets the real,
     /// effective, saved-set, and filesystem UIDs to `uid`.
-    /// Otherwise, `uid` must match the real, effective, or saved UID.
+    /// Otherwise, `uid` must match the real or saved UID.
     /// In that case, only the effective and filesystem UIDs are set.
     ///
     /// This method requires the `Write` right.
@@ -174,7 +174,7 @@ impl<R: TRights> Credentials<R> {
     ///
     /// If the LSMs authorize `CAP_SETGID` in the current user namespace, sets the real,
     /// effective, saved-set, and filesystem GIDs to `gid`.
-    /// Otherwise, `gid` must match the real, effective, or saved GID.
+    /// Otherwise, `gid` must match the real or saved GID.
     /// In that case, only the effective and filesystem GIDs are set.
     ///
     /// This method requires the `Write` right.
