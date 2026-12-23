@@ -41,11 +41,7 @@ impl Inode {
             return Ok(0);
         }
 
-        let read_len = self.inner.read().read_at(offset, writer, readahead)?;
-        if read_len > 0 {
-            self.times.set_atime(utils::now());
-        }
-        Ok(read_len)
+        self.inner.read().read_at(offset, writer, readahead)
     }
 
     /// Writes file data at `offset` through the page cache.
@@ -82,11 +78,7 @@ impl Inode {
         }
 
         let fs = self.fs()?;
-        let read_len = self.inner.read().read_direct_at(&fs, offset, writer)?;
-        if read_len > 0 {
-            self.times.set_atime(utils::now());
-        }
-        Ok(read_len)
+        self.inner.read().read_direct_at(&fs, offset, writer)
     }
 
     /// Direct-I/O write path with pre-allocation and rollback.

@@ -44,6 +44,11 @@ impl InodeTimes {
         }
     }
 
+    /// Returns the granularity of the times.
+    pub(in crate::fs) fn granularity(&self) -> Duration {
+        self.granularity
+    }
+
     /// Returns the access time.
     pub(in crate::fs) fn atime(&self) -> Duration {
         self.atime.load()
@@ -106,7 +111,7 @@ impl InodeTimes {
 }
 
 /// Rounds `time` down to a multiple of `granularity`, which is at most a second.
-fn truncate_time(time: Duration, granularity: Duration) -> Duration {
+pub(in crate::fs) fn truncate_time(time: Duration, granularity: Duration) -> Duration {
     if granularity.as_secs() > 0 {
         return Duration::from_secs(time.as_secs());
     }

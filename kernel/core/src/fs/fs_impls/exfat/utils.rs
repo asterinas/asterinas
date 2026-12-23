@@ -56,6 +56,9 @@ pub(crate) struct DosTimestamp {
 }
 
 impl DosTimestamp {
+    /// The precision of a timestamp.
+    pub(crate) const GRANULARITY: Duration = Duration::from_millis(10);
+
     pub(crate) fn now() -> Result<Self> {
         #[cfg(not(ktest))]
         {

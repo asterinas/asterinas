@@ -50,6 +50,13 @@ impl OverlayInode {
         }
     }
 
+    /// Updates the upper's access time, if any, without a copy-up.
+    pub(super) fn update_atime_impl(&self, now: Duration) {
+        if let Some(upper) = self.upper.get() {
+            upper.real_inode().update_atime(upper.dentry(), now);
+        }
+    }
+
     pub(super) fn set_mtime_impl(&self, self_dentry: &Dentry, time: Duration) {
         if let Ok(upper) = self.writable_meta_object(self_dentry) {
             upper.real_inode().set_mtime(upper.dentry(), time);

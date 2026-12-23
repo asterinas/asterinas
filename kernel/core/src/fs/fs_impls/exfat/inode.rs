@@ -635,11 +635,6 @@ impl ExfatInodeInner {
 }
 
 impl ExfatInode {
-    fn update_atime(&self) -> Result<()> {
-        self.times.set_atime(now()?);
-        Ok(())
-    }
-
     fn update_atime_mtime_and_ctime(&self) -> Result<()> {
         let now = now()?;
         self.times.set_atime(now);
@@ -667,7 +662,6 @@ impl ExfatInode {
             .page_cache
             .read_buffered_with_len(read_off, writer, read_len, readahead)?;
 
-        self.update_atime()?;
         Ok(read_len)
     }
 
@@ -718,7 +712,6 @@ impl ExfatInode {
             }
         }
 
-        self.update_atime()?;
         Ok(read_len)
     }
 
@@ -1472,8 +1465,6 @@ impl FileOps for ExfatInode {
             dir_read
         };
 
-        self.update_atime()?;
-
         Ok(dir_read)
     }
 }
@@ -1581,6 +1572,10 @@ impl Inode for ExfatInode {
 
     fn set_ctime(&self, _self_dentry: &Dentry, time: Duration) {
         self.times.set_ctime(truncate_time(time));
+    }
+
+    fn time_granularity(&self) -> Duration {
+        DosTimestamp::GRANULARITY
     }
 
     fn owner(&self) -> Result<Uid> {
@@ -1727,8 +1722,6 @@ impl Inode for ExfatInode {
             let fs_guard = fs.lock();
             inner.lookup_by_name(name, true, &fs_guard)?
         };
-
-        self.update_atime()?;
 
         Ok(inode)
     }

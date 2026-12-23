@@ -155,6 +155,11 @@ impl Inode {
         self.times.set_ctime(time);
     }
 
+    /// Returns the granularity of the times.
+    pub(in ext4) fn time_granularity(&self) -> Duration {
+        self.times.granularity()
+    }
+
     /// Reads one extended-attribute value and writes it to `value_writer`.
     pub(in ext4) fn get_xattr(
         &self,

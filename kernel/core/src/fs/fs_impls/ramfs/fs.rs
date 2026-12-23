@@ -1050,9 +1050,6 @@ impl FileOps for RamInode {
             _ => return Err(errno!(EISDIR, "read is not supported")),
         };
 
-        if self.typ == InodeType::File {
-            self.times.set_atime(now());
-        }
         Ok(read_len)
     }
 
@@ -1116,8 +1113,6 @@ impl FileOps for RamInode {
             .unwrap()
             .read()
             .visit_entry(offset, visitor)?;
-
-        self.times.set_atime(now());
 
         Ok(cnt)
     }

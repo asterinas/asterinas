@@ -6,7 +6,7 @@ pub(crate) use dirent_visitor::DirentVisitor;
 pub(crate) use direntry_vec::DirEntryVecExt;
 pub(crate) use endpoint::{Endpoint, EndpointState};
 pub(crate) use id_bitmap::IdBitmap;
-pub(in crate::fs) use inode_times::InodeTimes;
+pub(in crate::fs) use inode_times::{InodeTimes, truncate_time};
 
 use crate::{
     process::{Gid, Uid, posix_thread::AsPosixThread},
