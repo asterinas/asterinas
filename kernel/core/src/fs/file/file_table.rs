@@ -10,9 +10,9 @@ use ostd::sync::RwArc;
 
 use super::file_handle::FileLike;
 use crate::{
-    fs::vfs::range_lock::RangeLockOwner,
+    fs::{mqueuefs::MqueueInode, vfs::range_lock::RangeLockOwner},
     prelude::*,
-    process::{ResourceType, posix_thread::FileTableRefMut},
+    process::{Process, ResourceType, posix_thread::FileTableRefMut},
 };
 
 /// Represents a validated, non-negative file descriptor.
@@ -281,9 +281,7 @@ impl FileTable {
 impl Drop for FileTable {
     fn drop(&mut self) {
         for (_, file) in self.fds_and_files() {
-            if let Ok(inode_handle) = file.as_inode_handle_or_err() {
-                inode_handle.release_range_locks(self.as_range_lock_owner());
-            }
+            cleanup_closed_file(file.as_ref(), self.as_range_lock_owner());
         }
     }
 }
@@ -361,8 +359,19 @@ impl ClosedFile {
 
 impl Drop for ClosedFile {
     fn drop(&mut self) {
-        if let Ok(inode_handle) = self.file.as_inode_handle_or_err() {
-            inode_handle.release_range_locks(self.range_lock_owner);
+        cleanup_closed_file(self.file.as_ref(), self.range_lock_owner);
+    }
+}
+
+// Both record locks and notification registrations are released on close,
+// even if another descriptor still refers to the same open file description.
+fn cleanup_closed_file(file: &dyn FileLike, owner: RangeLockOwner) {
+    if let Ok(handle) = file.as_inode_handle_or_err() {
+        handle.release_range_locks(owner);
+        if let Some(inode) = handle.path().inode().downcast_ref::<MqueueInode>()
+            && let Some(process) = Process::current()
+        {
+            inode.queue().unregister_notify(process.pid());
         }
     }
 }
