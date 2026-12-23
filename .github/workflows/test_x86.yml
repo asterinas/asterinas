@@ -129,6 +129,26 @@ jobs:
           restore_kernel_from_cache: true
           save_builds_to_cache: ${{ matrix.variant == 'multiboot2-smp4' }}
 
+      # Reuse the release regression job's OSDK and kernel build. Force TCG even on KVM runners.
+      - name: Check PIT-based TSC calibration under TCG
+        if: matrix.variant == 'multiboot2-smp4'
+        shell: bash
+        timeout-minutes: 15
+        env:
+          OSTD_TASK_STACK_SIZE_IN_PAGES: '8'
+        run: |
+          initramfs=$(mktemp)
+          trap 'rm -f "$initramfs"' EXIT
+          python3 test/boot/clock/check.py make-initramfs "$initramfs"
+          (cd kernel && cargo osdk build --release --initramfs "$initramfs" \
+            --kcmd-args=rdinit=/init --kcmd-args=console=ttyS0 \
+            --kcmd-args=earlycon --kcmd-args=loglevel=info)
+          python3 test/boot/clock/check.py check --expect-pit -- \
+            qemu-system-x86_64 -machine q35 -accel tcg -cpu Icelake-Server \
+            -m 2G -smp 1 -bios /root/ovmf/release/OVMF.fd \
+            -cdrom target/osdk/asterinas-osdk-bin.iso \
+            -serial stdio -display none -monitor none -nic none -no-reboot
+
   conformance-test:
     runs-on: ubuntu-latest
     container:
