@@ -598,17 +598,9 @@ impl Credentials_ {
             .store(bounding_capset, Ordering::Relaxed);
     }
 
-    pub(super) fn drop_bounding_capability(&self, capability: CapSet) -> Result<()> {
-        if !self.effective_capset().contains(CapSet::SETPCAP) {
-            return Err(errno!(
-                EPERM,
-                "only threads with CAP_SETPCAP can drop capabilities from the bounding set"
-            ));
-        }
-
+    pub(super) fn drop_bounding_capability(&self, capability: CapSet) {
         let new_bounding_capset = self.bounding_capset() - capability;
         self.set_bounding_capset(new_bounding_capset);
-        Ok(())
     }
 
     pub(super) fn keep_capabilities(&self) -> bool {
@@ -633,13 +625,6 @@ impl Credentials_ {
     }
 
     pub(super) fn set_securebits(&self, securebits: SecureBits) -> Result<()> {
-        if !self.effective_capset().contains(CapSet::SETPCAP) {
-            return Err(errno!(
-                EPERM,
-                "only threads with CAP_SETPCAP can change secure bits"
-            ));
-        }
-
         self.securebits.try_store(securebits, Ordering::Relaxed)
     }
 

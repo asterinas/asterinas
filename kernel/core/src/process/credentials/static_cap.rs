@@ -326,12 +326,11 @@ impl<R: TRights> Credentials<R> {
 
     /// Drops one capability from the capability bounding set.
     ///
-    /// If the caller does not have the `CAP_SETPCAP` capability, this method returns an error.
-    ///
+    /// The caller must authorize `CAP_SETPCAP` in the current user namespace first.
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn drop_bounding_capability(&self, capability: CapSet) -> Result<()> {
-        self.0.drop_bounding_capability(capability)
+    pub(crate) fn drop_bounding_capability(&self, capability: CapSet) {
+        self.0.drop_bounding_capability(capability);
     }
 
     /// Gets the keep-capabilities flag.
@@ -364,9 +363,9 @@ impl<R: TRights> Credentials<R> {
 
     /// Sets the secure bits.
     ///
-    /// If the caller does not have the `CAP_SETPCAP` capability, or if it tries to set locked
-    /// bits, this method will return an error.
+    /// Returns an error if the update changes a locked bit or clears its lock.
     ///
+    /// The caller must authorize `CAP_SETPCAP` in the current user namespace first.
     /// This method requires the `Write` right.
     #[require(R > Write)]
     pub(crate) fn set_securebits(&self, securebits: SecureBits) -> Result<()> {
