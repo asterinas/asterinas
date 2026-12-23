@@ -1,2 +1,5 @@
 renameat201
 renameat202
+# The testcase fills a directory with 32000 hard links and removes them again,
+# which does not finish within the test timeout on this ext2 implementation.
+linkat02

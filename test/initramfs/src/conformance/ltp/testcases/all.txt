@@ -801,7 +801,7 @@ link08
 
 #linkat test cases
 linkat01
-# linkat02
+linkat02
 
 listen01
 

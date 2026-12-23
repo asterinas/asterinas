@@ -6,6 +6,7 @@ mremap01
 open07
 read02
 readlinkat01
+linkat02
 rename01
 rename01
 rename03

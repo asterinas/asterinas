@@ -35,6 +35,7 @@ link02
 link04
 link05
 link08
+linkat02
 linkat01
 lstat01
 lstat01_64
