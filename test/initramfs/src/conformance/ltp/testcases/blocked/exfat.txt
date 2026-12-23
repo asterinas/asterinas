@@ -40,6 +40,7 @@ lstat01
 lstat01_64
 lstat02
 lstat02_64
+mkdir02
 mkdir04
 mknod01
 mknod02

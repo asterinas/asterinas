@@ -10,7 +10,7 @@ use super::sem::{
 use crate::{
     ipc::{IpcKey, IpcPermission},
     prelude::*,
-    process::{Credentials, Pid},
+    process::{Credentials, Pid, credentials::capabilities::CapSet},
     time::clocks::RealTimeCoarseClock,
 };
 
@@ -210,6 +210,44 @@ impl SemaphoreSet {
 
     pub(crate) fn permission(&self) -> &IpcPermission {
         &self.permission
+    }
+
+    /// Checks whether the given credentials allow the requested access.
+    ///
+    /// `requested` holds the access bits the caller asked for (the low nine bits
+    /// of the flags). As Linux's `ipcperms()` does, the owner, group and other
+    /// classes of the requested bits are folded into the low three bits and
+    /// compared with the class the caller belongs to. Asking for no access bits
+    /// at all therefore requires no permission.
+    pub(crate) fn check_permission(
+        &self,
+        requested: u16,
+        credentials: &Credentials<ReadOp>,
+    ) -> Result<()> {
+        let requested = requested & 0o777;
+        let requested_mode = (requested >> 6) | (requested >> 3) | requested;
+
+        let shift = if self.permission.uid() == credentials.euid()
+            || self.permission.uid() == credentials.fsuid()
+        {
+            6
+        } else if credentials.has_group_for_fs_access(self.permission.gid())
+            || credentials.has_group_for_fs_access(self.permission.cguid())
+        {
+            3
+        } else {
+            0
+        };
+        let granted_mode = (self.permission.mode() & 0o777) >> shift;
+
+        // `CAP_IPC_OWNER` overrides the permission check.
+        if requested_mode & !granted_mode & 0o7 != 0
+            && !credentials.effective_capset().contains(CapSet::IPC_OWNER)
+        {
+            return Err(errno!(EACCES, "the permission is denied"));
+        }
+
+        Ok(())
     }
 
     fn update_ctime(&self) {
