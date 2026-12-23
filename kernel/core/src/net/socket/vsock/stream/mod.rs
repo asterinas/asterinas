@@ -18,7 +18,9 @@ use crate::{
         Socket, new_socket_common,
         options::{Error as SocketError, SocketOption, macros::sock_option_mut},
         private::SocketPrivate,
-        util::{MessageHeader, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd, SocketAddr},
+        util::{
+            MessageHeader, NoFlags, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd, SocketAddr,
+        },
         vsock::addr::{UNSPECIFIED_VSOCK_ADDR, VsockSocketAddr},
     },
     prelude::*,
@@ -276,7 +278,9 @@ impl Socket for VsockStreamSocket {
     }
 
     fn accept(&self, is_nonblocking: bool) -> Result<(Arc<dyn FileLike>, SocketAddr)> {
-        self.block_on(IoEvents::IN, None, || self.try_accept(is_nonblocking))
+        self.block_on(IoEvents::IN, None, NoFlags, || {
+            self.try_accept(is_nonblocking)
+        })
     }
 
     fn shutdown(&self, cmd: SockShutdownCmd) -> Result<()> {
@@ -370,7 +374,7 @@ impl Socket for VsockStreamSocket {
             warn!("sending control message is not supported");
         }
 
-        self.block_on(IoEvents::OUT, None, || self.try_send(reader, flags))
+        self.block_on(IoEvents::OUT, None, flags, || self.try_send(reader, flags))
 
         // TODO: Trigger `SIGPIPE` if the error code is `EPIPE` and `MSG_NOSIGNAL` is not specified
     }
@@ -385,7 +389,8 @@ impl Socket for VsockStreamSocket {
             warn!("unsupported flags: {:?}", flags);
         }
 
-        let received_bytes = self.block_on(IoEvents::IN, None, || self.try_recv(writer, flags))?;
+        let received_bytes =
+            self.block_on(IoEvents::IN, None, flags, || self.try_recv(writer, flags))?;
 
         // TODO: Receive control message
         let message_header = MessageHeader::new(None, Vec::new());
