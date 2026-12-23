@@ -30,6 +30,22 @@ FN_TEST(getcwd_small_buffer_returns_erange)
 }
 END_TEST()
 
+FN_TEST(getcwd_exact_buffer_size)
+{
+	char expected[PATH_MAX];
+	char cwd[PATH_MAX];
+
+	CHECK_WITH(getcwd(expected, sizeof(expected)), _ret != NULL);
+	size_t len = strlen(expected) + 1;
+
+	// The raw syscall counts the terminating NUL in both size and result.
+	TEST_ERRNO(syscall(SYS_getcwd, cwd, len - 1), ERANGE);
+	memset(cwd, 0xff, len);
+	TEST_RES(syscall(SYS_getcwd, cwd, len),
+		 _ret == (long)len && memcmp(cwd, expected, len) == 0);
+}
+END_TEST()
+
 FN_TEST(getcwd_after_detaching_parent_with_child)
 {
 	TEST_SUCC(unshare(CLONE_NEWNS));
