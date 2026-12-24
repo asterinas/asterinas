@@ -57,6 +57,10 @@ pub struct PosixThread {
     // Mutable part
     tid: AtomicU32,
 
+    /// Direct child PIDs, indexed under the owning process's children lock.
+    /// Using the thread object keeps the index valid across exec's TID change.
+    pub(super) child_pids: Mutex<BTreeSet<Pid>>,
+
     name: Mutex<ThreadName>,
 
     /// Process credentials. At the kernel level, credentials are a per-thread attribute.
