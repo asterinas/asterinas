@@ -410,7 +410,7 @@ fn map_segment_vmo(
         // Reference: <https://elixir.bootlin.com/linux/v6.17/source/fs/binfmt_elf.c#L410-L422>
         let vaddr_to_zero = map_addr + (file_range.end - segment_offset);
         let size_to_zero = map_addr + segment_size - vaddr_to_zero;
-        if size_to_zero != 0 {
+        if virt_range.len() > file_range.len() && size_to_zero != 0 {
             let res = vmar.fill_zeros_alien(vaddr_to_zero, size_to_zero);
             if let Err((err, _)) = res
                 && perms.contains(VmPerms::WRITE)
