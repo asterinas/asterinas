@@ -13,6 +13,14 @@ use std::{
 use assert_cmd::Command;
 use toml::{Table, Value};
 
+/// Process exit codes asserted by OSDK integration tests.
+///
+/// Values match `Errno` in `osdk/src/error.rs`.
+pub(crate) mod exit_code {
+    pub(crate) const GET_METADATA: i32 = 3;
+    pub(crate) const PARSE_METADATA: i32 = 5;
+}
+
 pub fn cargo_osdk<T: AsRef<OsStr>, I: IntoIterator<Item = T> + Copy>(args: I) -> Command {
     let mut command = Command::cargo_bin("cargo-osdk").unwrap();
     command.arg("osdk");

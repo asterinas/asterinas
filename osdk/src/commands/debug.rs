@@ -6,7 +6,7 @@ use crate::{
     util::{get_kernel_crate, get_target_directory, new_command_checked_exists},
 };
 
-pub fn execute_debug_command(_profile: &str, args: &DebugArgs) {
+pub fn execute_debug_command(args: &DebugArgs) {
     let remote = &args.remote;
 
     let file_path = get_target_directory()

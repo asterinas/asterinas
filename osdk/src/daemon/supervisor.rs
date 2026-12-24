@@ -81,8 +81,21 @@ impl<'a> DaemonSupervisor<'a> {
         Ok(())
     }
 
-    /// Waits for QEMU while observing managed daemons and termination signals.
-    pub(crate) fn wait_for_qemu(&mut self, qemu: &mut Child) -> Result<ExitStatus, Errno> {
+    /// Waits for QEMU to exit and stops managed daemons before returning its status.
+    ///
+    /// `poll_fn` runs on each polling tick (pass `|| Ok(())` when no monitor is used);
+    /// keep each call brief so signals and daemon exits are observed promptly.
+    /// A nonzero QEMU exit status still returns `Ok`.
+    ///
+    /// On error, the supervisor stops QEMU and all managed daemons before returning:
+    /// a termination signal returns [`Errno::Interrupted`],
+    /// a failed daemon or QEMU wait error returns [`Errno::ExecuteCommand`],
+    /// and errors from `poll_fn` pass through unchanged.
+    pub(crate) fn wait_for_qemu(
+        &mut self,
+        qemu: &mut Child,
+        mut poll_fn: impl FnMut() -> Result<(), Errno>,
+    ) -> Result<ExitStatus, Errno> {
         loop {
             if self.signal.received_signal().is_some() {
                 self.stop_qemu_and_daemons(qemu);
@@ -107,7 +120,7 @@ impl<'a> DaemonSupervisor<'a> {
                 return Ok(status);
             }
 
-            if let Err(errno) = self.reap_exited_daemons() {
+            if let Err(errno) = self.reap_exited_daemons().and_then(|()| poll_fn()) {
                 self.stop_qemu_and_daemons(qemu);
                 return Err(errno);
             }
@@ -117,7 +130,7 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Reaps normally exited daemons and reports abnormal exits.
-    pub(crate) fn reap_exited_daemons(&mut self) -> Result<(), Errno> {
+    fn reap_exited_daemons(&mut self) -> Result<(), Errno> {
         let mut index = 0;
 
         while index < self.running_daemons.len() {
@@ -157,7 +170,7 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Stops all managed daemons and releases their runtime state.
-    pub(crate) fn stop_all(&mut self) {
+    fn stop_all(&mut self) {
         for running in &self.running_daemons {
             running.terminate();
         }
@@ -210,7 +223,7 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Stops QEMU and all managed daemons.
-    pub(crate) fn stop_qemu_and_daemons(&mut self, qemu: &mut Child) {
+    fn stop_qemu_and_daemons(&mut self, qemu: &mut Child) {
         stop_qemu(qemu);
         self.stop_all();
     }

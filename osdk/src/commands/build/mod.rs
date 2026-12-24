@@ -49,19 +49,13 @@ pub fn execute_build_command(config: &Config, build_args: &BuildArgs) {
 
     let bundle_path = osdk_output_directory.join(target_info.name.clone());
 
-    let action = if build_args.for_test {
-        ActionChoice::Test
-    } else {
-        ActionChoice::Run
-    };
-
     let _bundle = create_base_and_cached_build(
         target_info,
         bundle_path,
         &osdk_output_directory,
         &cargo_target_directory,
         config,
-        action,
+        build_args.action(),
         &[],
     );
 }
