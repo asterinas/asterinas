@@ -1077,7 +1077,7 @@ openat01
 # open_tree01
 # open_tree02
 
-# mincore01
+mincore01
 # mincore02
 # mincore03
 # mincore04
