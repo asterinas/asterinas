@@ -281,12 +281,10 @@ impl<T, M, R> SafePtr<T, M, R> {
 
     /// Increase or decrease the address in units of bytes occupied by the generic T.
     pub fn offset(&mut self, count: isize) {
-        let offset = count * size_of::<T>() as isize;
-        if count >= 0 {
-            self.offset += offset as usize;
-        } else {
-            self.offset -= offset as usize;
-        }
+        let bytes = count
+            .checked_mul(size_of::<T>() as isize)
+            .expect("SafePtr offset overflows isize");
+        self.byte_offset(bytes);
     }
 
     /// Increase the address in units of bytes.
@@ -296,11 +294,10 @@ impl<T, M, R> SafePtr<T, M, R> {
 
     /// Increase or decrease the address in units of bytes.
     pub fn byte_offset(&mut self, bytes: isize) {
-        if bytes >= 0 {
-            self.offset += bytes as usize;
-        } else {
-            self.offset -= (-bytes) as usize;
-        }
+        self.offset = self
+            .offset
+            .checked_add_signed(bytes)
+            .expect("SafePtr offset leaves the address range");
     }
 }
 
