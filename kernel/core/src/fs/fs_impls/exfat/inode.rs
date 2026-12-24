@@ -82,6 +82,13 @@ impl FatAttr {
 
 #[derive(Debug)]
 pub(crate) struct ExfatInode {
+    /// Serializes writes and truncation.
+    ///
+    /// `inner` cannot be held for a whole write, because the page cache takes it to read pages from
+    /// the disk. Without this lock, another write could see the old file size in between.
+    ///
+    /// Lock order: `self.write_lock` -> `self.inner`
+    write_lock: Mutex<()>,
     inner: RwMutex<ExfatInodeInner>,
     local_error_record: Arc<ErrorRecord>,
     fs_error_record: Arc<ErrorRecord>,
@@ -728,6 +735,7 @@ impl ExfatInode {
 
     fn write_at(&self, offset: usize, reader: &mut VmReader) -> Result<usize> {
         let write_len = reader.remain();
+        let _write_guard = self.write_lock.lock();
         // We need to obtain the fs lock to resize the file.
         let new_size = {
             let mut inner = self.inner.write();
@@ -753,7 +761,7 @@ impl ExfatInode {
             new_size.max(file_size)
         };
 
-        // Locks released here, so that file write can be parallelized.
+        // Release `inner` here, because the page cache may need it to read pages from the disk.
         let inner = self.inner.upread();
         inner.page_cache.write(offset, reader)?;
 
@@ -779,6 +787,7 @@ impl ExfatInode {
 
     fn write_direct_at(&self, offset: usize, reader: &mut VmReader) -> Result<usize> {
         let write_len = reader.remain();
+        let _write_guard = self.write_lock.lock();
         let inner = self.inner.upread();
         if inner.inode_type.is_directory() {
             return Err(errno!(EISDIR));
@@ -802,11 +811,10 @@ impl ExfatInode {
         // TODO: If some pages in the write range have been mapped, we need to fallback to
         // writing with the page cache.
 
-        // FIXME: There may be some concurrent write operations to the page cache happening
-        // in parallel here, which could lead to a race condition. However, due to the current
-        // design limitations of exfat, it is not possible to acquire the inner write lock in
-        // advance, because the page cache flush operation needs to acquire the backend lock,
-        // and the backend here is the inode itself.
+        // FIXME: A writable mapping may modify the page cache in parallel here, which could lead
+        // to a race condition. However, due to the current design limitations of exfat, it is not
+        // possible to acquire the inner write lock in advance, because the page cache flush
+        // operation needs to acquire the backend lock, and the backend here is the inode itself.
 
         let mut inner = inner.upgrade();
 
@@ -906,6 +914,7 @@ impl ExfatInode {
 
         let name = ExfatName::new();
         let inode = Arc::new_cyclic(|weak_self| ExfatInode {
+            write_lock: Mutex::new(()),
             inner: RwMutex::new(ExfatInodeInner {
                 ino: EXFAT_ROOT_INO,
                 dentry_set_position: ExfatChainPosition::default(),
@@ -1019,6 +1028,7 @@ impl ExfatInode {
 
         let name = dentry_set.get_name(fs.upcase_table())?;
         let inode = Arc::new_cyclic(|weak_self| ExfatInode {
+            write_lock: Mutex::new(()),
             inner: RwMutex::new(ExfatInodeInner {
                 ino,
                 dentry_set_position,
@@ -1478,6 +1488,7 @@ impl Inode for ExfatInode {
     }
 
     fn resize(&self, _self_dentry: &Dentry, new_size: usize) -> Result<()> {
+        let _write_guard = self.write_lock.lock();
         let inner = self.inner.upread();
 
         if inner.inode_type.is_directory() {
