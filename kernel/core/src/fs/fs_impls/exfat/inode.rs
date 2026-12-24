@@ -737,7 +737,7 @@ impl ExfatInode {
         let write_len = reader.remain();
         let _write_guard = self.write_lock.lock();
         // We need to obtain the fs lock to resize the file.
-        let new_size = {
+        let (file_size, new_size) = {
             let mut inner = self.inner.write();
             if inner.inode_type.is_directory() {
                 return Err(errno!(EISDIR));
@@ -758,11 +758,17 @@ impl ExfatInode {
                 }
                 inner.page_cache.resize(new_size, file_size)?;
             }
-            new_size.max(file_size)
+            (file_size, new_size.max(file_size))
         };
 
         // Release `inner` here, because the page cache may need it to read pages from the disk.
         let inner = self.inner.upread();
+        if offset > file_size {
+            // exFAT has no holes, and data past the valid data length is undefined on the disk.
+            // Zero the skipped range before the valid data length grows over it. For details, see
+            // <https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification#765-validdatalength-field>.
+            inner.page_cache.fill_zeros(file_size..offset)?;
+        }
         inner.page_cache.write(offset, reader)?;
 
         // Update timestamps and size.
@@ -829,6 +835,9 @@ impl ExfatInode {
         let new_size = file_size.max(end_offset);
 
         let inner = inner.downgrade();
+        if offset > file_size {
+            inner.page_cache.fill_zeros(file_size..offset)?;
+        }
 
         let bio_segment = BioSegment::alloc(1, BioDirection::ToDevice);
         let start_pos = inner.start_chain.walk_to_cluster_at_offset(offset)?;
