@@ -49,8 +49,8 @@ pub(crate) fn do_execve(
     let argv = read_cstring_vec(argv_ptr_ptr, MAX_NR_STRING_ARGS, MAX_LEN_STRING_ARG, ctx)?;
     let envp = read_cstring_vec(envp_ptr_ptr, MAX_NR_STRING_ARGS, MAX_LEN_STRING_ARG, ctx)?;
 
-    let fs_ref = ctx.thread_local.borrow_fs();
-    let path_resolver = fs_ref.resolver().read();
+    // Clone the resolver so the `fs` lock is not held across `execve` setup.
+    let path_resolver = ctx.thread_local.borrow_fs().resolver().read().clone();
 
     debug!(
         "file path: {:?}, argv = {:?}, envp = {:?}",
