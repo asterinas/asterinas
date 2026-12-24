@@ -2,30 +2,6 @@
 
 # SPDX-License-Identifier: MPL-2.0
 
-set -e
-set -o pipefail
-
-# Ensure all dependencies are installed
-if ! command -v yq >/dev/null 2>&1; then
-    echo >&2 "Error: missing required tool: yq"
-    exit 1
-fi
-if ! command -v jq >/dev/null 2>&1; then
-    echo >&2 "Error: missing required tool: jq"
-    exit 1
-fi
-
-# Set up paths
-BENCHMARK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
-source "${BENCHMARK_ROOT}/common/prepare_host.sh"
-RESULT_TEMPLATE="${BENCHMARK_ROOT}/result_template.json"
-BENCH_LINUX_VIRTIOFS_WORK_DIR=""
-BENCH_LINUX_VIRTIOFSD_PID=""
-BENCH_LINUX_VIRTIOFS_SOCKET=""
-BENCH_VIRTIOFS_CACHE="auto"
-# Keep this tag in sync with tools/qemu_args.sh and the virtiofs benchmark run.sh files.
-VIRTIOFS_TAG="aster-virtiofs"
-
 # Prints column `column` (a number or `NF`) of the nth line in `file` matching
 # `pattern`. The pattern goes through the environment because `awk -v`
 # escape-processes its value (gawk turns `\+` into `+`).
@@ -36,7 +12,6 @@ extract_result() {
         "$file" | tr -d '\r' | sed 's/[^0-9.]*//g' | sed -n "${nth}p"
 }
 
-# Parse benchmark results
 parse_raw_results() {
     local search_pattern="$1"
     local nth_occurrence="$2"
@@ -45,7 +20,6 @@ parse_raw_results() {
     local parser="$5"
     local direction="$6"
 
-    # Extract and sanitize numeric results
     local linux_result aster_result
     case "$parser" in
         text)
@@ -63,46 +37,41 @@ parse_raw_results() {
             ;;
     esac
 
-    # Ensure both results are valid
     if [ -z "${linux_result}" ] || [ -z "${aster_result}" ]; then
         echo "Error: Failed to parse the results from the benchmark output" >&2
         exit 1
     fi
 
-    # Write the results into the template
     yq --arg linux_result "${linux_result}" --arg aster_result "${aster_result}" \
         '(.[] | select(.extra == "linux_result") | .value) |= $linux_result |
          (.[] | select(.extra == "aster_result") | .value) |= $aster_result' \
-        "${RESULT_TEMPLATE}" > "${result_file}"
-    echo "Results written to ${result_file}"
+        "${RESULT_TEMPLATE}" > "$work_dir/$result_file"
 }
 
-# Generate a new result template based on unit and legend
 generate_template() {
     local unit="$1"
     local legend="$2"
 
-    # Replace placeholders with actual system names
     local linux_legend=${legend//"{system}"/"Linux"}
     local asterinas_legend=${legend//"{system}"/"Asterinas"}
 
-    # Generate the result template JSON
     yq -n --arg linux "$linux_legend" --arg aster "$asterinas_legend" --arg unit "$unit" '[
         { "name": $linux, "unit": $unit, "value": 0, "extra": "linux_result" },
         { "name": $aster, "unit": $unit, "value": 0, "extra": "aster_result" }
     ]' > "${RESULT_TEMPLATE}"
 }
 
-# Extract the result file path based on benchmark location
 extract_result_file() {
     local bench_result="$1"
     local relative_path="${bench_result#*/benchmark/}"
     local first_dir="${relative_path%%/*}"
-    local filename=$(basename "$bench_result")
+    local filename=${bench_result##*/}
 
-    # Handle different naming conventions for result files
+    # A single-result job takes its name from the job directory. For multiple
+    # results the YAML filename distinguishes metrics from the same job.
     if [[ "$filename" == bench_* ]]; then
-        local second_part=$(dirname "$bench_result" | awk -F"/benchmark/$first_dir/" '{print $2}' | cut -d'/' -f1)
+        local second_part
+        second_part=$(dirname "$bench_result" | awk -F"/benchmark/$first_dir/" '{print $2}' | cut -d'/' -f1)
         echo "result_${first_dir}-${second_part}.json"
     else
         local result_file="result_${relative_path//\//-}"
@@ -110,49 +79,169 @@ extract_result_file() {
     fi
 }
 
-# Start virtiofsd for the Linux VM and wait for its socket to appear.
+# QEMU connects to virtiofsd at startup. Check the process as well as
+# the socket so a startup failure is not reported as a timeout.
 start_linux_virtiofsd() {
     "${BENCHMARK_ROOT}/../../../../tools/run_virtiofsd.sh" \
         --cache-mode "$BENCH_VIRTIOFS_CACHE" \
-        --work-dir "$BENCH_LINUX_VIRTIOFS_WORK_DIR" \
+        --work-dir "$work_dir/virtiofs" \
         &
     BENCH_LINUX_VIRTIOFSD_PID=$!
     local socket_wait_tries=100 # 10 s at 0.1 s per try
-    for _ in $(seq 1 "$socket_wait_tries"); do
-        [[ -S "$BENCH_LINUX_VIRTIOFS_SOCKET" ]] && break
-        sleep 0.1
+    local attempt
+    for ((attempt = 0; attempt <= socket_wait_tries; attempt++)); do
+        if ! kill -0 "$BENCH_LINUX_VIRTIOFSD_PID" 2>/dev/null; then
+            local status=0
+            wait "$BENCH_LINUX_VIRTIOFSD_PID" || status=$?
+            BENCH_LINUX_VIRTIOFSD_PID=""
+            echo "Error: virtiofsd exited before its socket was ready (status $status)" >&2
+            return 1
+        fi
+        [[ -S "$work_dir/virtiofs/vfs.sock" ]] && return 0
+        (( attempt == socket_wait_tries )) || sleep 0.1
     done
-    if [[ ! -S "$BENCH_LINUX_VIRTIOFS_SOCKET" ]]; then
-        echo "Error: virtiofsd did not create its socket within 10 s" >&2
-        exit 1
-    fi
+    echo "Error: virtiofsd did not create its socket within 10 s" >&2
+    return 1
 }
 
-# Stop the Linux-side virtiofsd and remove its work directory.
-cleanup_linux_virtiofs() {
+# Send `SIGHUP` to the guest group. GNU Make forwards `SIGTERM` to its child,
+# so a group-wide `SIGTERM` could reach OSDK twice and interrupt cleanup.
+# See `fatal_error_signal` in GNU Make 4.3, `src/commands.c`.
+stop_job() {
+    local pid=$1 signal=$2 attempt sent="" rc=0
+    [[ -n "$pid" ]] || return 0
+
+    # Cleanup can start before setsid creates the group. Give it time to
+    # start, then stop the child directly if it still has no group.
+    local retries=10
+    for ((attempt = 0; ; attempt++)); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            kill -"$signal" -- "-$pid" 2>/dev/null || true
+            break
+        fi
+        if kill -"$signal" -- "-$pid" 2>/dev/null; then
+            sent=$signal
+            break
+        fi
+        if (( attempt == retries )); then
+            kill -"$signal" "$pid" 2>/dev/null && sent=$signal
+        elif (( attempt == 2 * retries )); then
+            kill -KILL "$pid" 2>/dev/null && sent=KILL
+            break
+        fi
+        sleep 0.01
+    done
+
+    # A worker can outlive Make and receive the group signal even when
+    # Make already failed. Only discount the signal we sent.
+    wait "$pid" 2>/dev/null || rc=$?
+    if [[ -n "$sent" ]] && (( rc == 128 + $(kill -l "$sent") )); then
+        return 0
+    fi
+    return "$rc"
+}
+
+cleanup() {
+    local status=$? log
+    stop_job "$host_pid" TERM || true
+    stop_job "$guest_pid" HUP || true
     if [[ -n "$BENCH_LINUX_VIRTIOFSD_PID" ]]; then
         kill "$BENCH_LINUX_VIRTIOFSD_PID" 2>/dev/null || true
         wait "$BENCH_LINUX_VIRTIOFSD_PID" 2>/dev/null || true
     fi
-    rm -rf "$BENCH_LINUX_VIRTIOFS_WORK_DIR"
+    if (( status != 0 )); then
+        for log in "$work_dir"/*.log "$work_dir"/*.txt "$work_dir"/*/virtiofsd.log; do
+            [[ ! -f "$log" ]] || cat "$log" >&2
+        done
+    fi
+    rm -rf "$work_dir"
 }
 
-# Run the specified benchmark with runtime configurations.
+run_host() {
+    local benchmark_path=$1 guest_log=$2 output=$3 rc=0
+    local ready="The VM is ready for the benchmark."
+    while ! grep -Fq "$ready" "$guest_log"; do
+        if ! kill -0 "$guest_pid" 2>/dev/null; then
+            echo "Guest exited before the benchmark was ready" >&2
+            # Even a successful exit from Make is a failure if the guest never became ready.
+            wait "$guest_pid" || rc=$?
+            kill -HUP -- "-$guest_pid" 2>/dev/null || true
+            guest_pid=""
+            return "$((rc == 0 ? 1 : rc))"
+        fi
+        sleep 1
+    done
+
+    # The guest prints the message before running the server. Give the
+    # server a chance to start listening before the client connects.
+    sleep 1
+    export GUEST_SERVER_IP_ADDRESS=10.0.2.15
+    env --default-signal=TERM setsid bash "$benchmark_path/host.sh" > "$output" 2>&1 &
+    host_pid=$!
+    local finished
+    wait -n -p finished "$guest_pid" "$host_pid" || rc=$?
+    if [[ "${finished:-}" == "$guest_pid" ]]; then
+        # One-shot servers may shut down before the client prints its results.
+        kill -HUP -- "-$guest_pid" 2>/dev/null || true
+        guest_pid=""
+        (( rc == 0 )) || return "$rc"
+        wait "$host_pid" || rc=$?
+        kill -TERM -- "-$host_pid" 2>/dev/null || true
+        host_pid=""
+    elif [[ "${finished:-}" == "$host_pid" ]]; then
+        kill -TERM -- "-$host_pid" 2>/dev/null || true
+        host_pid=""
+        (( rc == 0 )) || return "$rc"
+        # The client succeeded. A server that keeps listening needs to be stopped.
+        echo "Host workload finished. Stopping the guest..."
+        stop_job "$guest_pid" HUP || rc=$?
+        guest_pid=""
+    fi
+    return "$rc"
+}
+
+run_guest() {
+    local benchmark=$1 mode=$2 output=$3
+    shift 3
+    local guest_log=$output rc=0
+    if [[ "$mode" == "host_guest" ]]; then
+        guest_log="$output.log"
+    fi
+    # Create the log before the host can poll it.
+    : > "$guest_log"
+    # With `setsid(1)`, the PID also identifies the group that `stop_job` signals.
+    env --default-signal=HUP setsid make run_kernel "$@" > "$guest_log" 2>&1 &
+    guest_pid=$!
+    if [[ "$mode" == "host_guest" ]]; then
+        run_host "$BENCHMARK_ROOT/$benchmark" "$guest_log" "$output" || return $?
+        cat "$guest_log"
+    else
+        wait "$guest_pid" || rc=$?
+        kill -HUP -- "-$guest_pid" 2>/dev/null || true
+        guest_pid=""
+        (( rc == 0 )) || return "$rc"
+    fi
+    cat "$output"
+}
+
+prepare_linux_guest() {
+    local virtiofs=$1
+    # Give Linux a fresh ext2 image with the same feature set as Asterinas.
+    mke2fs -F -O ^ext_attr -O ^resize_inode -O ^dir_index "$BENCHMARK_ROOT/../../build/ext2.img"
+    if [[ "$virtiofs" == "on" ]]; then
+        start_linux_virtiofsd
+    fi
+}
+
 run_benchmark() {
-    local benchmark="$1"
-    local run_mode="$2"
-    local runtime_configs_str="$3" # String with key=value pairs, one per line
+    local benchmark="$1" platform="$2" run_mode="$3"
+    local runtime_configs_str="$4" # String with key=value pairs, one per line
 
-    echo "Preparing libraries..."
-    prepare_libs
-
-    # Default values
     local smp_val=1
     local mem_val="8G"
-    local aster_scheme_cmd_part="SCHEME=iommu" # Default scheme
+    local aster_scheme="iommu"
     local virtiofs="off"
 
-    # Process runtime_configs_str to override defaults and gather extra args
     while IFS='=' read -r key value; do
          if [[ -z "$key" ]]; then continue; fi # Skip empty lines/keys
          case "$key" in
@@ -163,11 +252,7 @@ run_benchmark() {
                  mem_val="$value"
                  ;;
              "aster_scheme")
-                 if [[ "$value" == "null" ]]; then
-                     aster_scheme_cmd_part="" # Remove default SCHEME=iommu
-                 else
-                     aster_scheme_cmd_part="SCHEME=${value}" # Override default
-                 fi
+                 aster_scheme="$value"
                  ;;
              "virtiofs")
                  virtiofs="$value"
@@ -179,126 +264,30 @@ run_benchmark() {
          esac
      done <<< "$runtime_configs_str"
 
-    # Prepare commands for Asterinas and Linux using arrays
-    local asterinas_cmd_arr=(make run_kernel "BENCHMARK=${benchmark}")
-    # Add scheme part only if it's not empty and the platform is not TDX (OSDK doesn't support multiple SCHEME)
-    [[ -n "$aster_scheme_cmd_part" && "$platform" != "tdx" ]] && asterinas_cmd_arr+=("$aster_scheme_cmd_part")
-    asterinas_cmd_arr+=(
-        "SMP=${smp_val}"
-        "MEM=${mem_val}"
-        ENABLE_KVM=1
-        RELEASE_LTO=1
-        NETDEV=tap
-        VHOST=on
-    )
+    local common=("BENCHMARK=$benchmark" "SMP=$smp_val" "MEM=$mem_val"
+                  INITRAMFS=on NETDEV=tap VHOST=on "VIRTIOFS=$virtiofs")
+    local asterinas=(RUN_LINUX_INSTEAD=0 RELEASE_LTO=1)
+    local linux=(RUN_LINUX_INSTEAD=1)
+    # Make otherwise inherits the caller's scheme or TDX setting when the job omits it.
+    unset INTEL_TDX SCHEME
     if [[ "$platform" == "tdx" ]]; then
-        asterinas_cmd_arr+=(INTEL_TDX=1)
+        common+=(INTEL_TDX=1)
+    elif [[ "$aster_scheme" != "null" ]]; then
+        asterinas+=("SCHEME=$aster_scheme")
     fi
-
     if [[ "$virtiofs" == "on" ]]; then
-        case "$BENCH_VIRTIOFS_CACHE" in
-            auto|always|never|metadata) ;;
-            *)
-                echo "Error: invalid VIRTIOFS_CACHE value '$BENCH_VIRTIOFS_CACHE'" >&2
-                exit 1
-                ;;
-        esac
-        BENCH_LINUX_VIRTIOFS_WORK_DIR=$(mktemp -d -p /tmp asterinas-bench-linux-virtiofs-XXXXXX)
-        # run_virtiofsd.sh uses vfs.sock under its work directory.
-        BENCH_LINUX_VIRTIOFS_SOCKET="${BENCH_LINUX_VIRTIOFS_WORK_DIR}/vfs.sock"
-        trap cleanup_linux_virtiofs EXIT
-        asterinas_cmd_arr+=(
-            VIRTIOFS=on
-            "VIRTIOFS_CACHE=${BENCH_VIRTIOFS_CACHE}"
-        )
+        asterinas+=("VIRTIOFS_CACHE=$BENCH_VIRTIOFS_CACHE" "VIRTIOFS_WORK_DIR=$work_dir/asterinas-virtiofs")
+        linux+=("VIRTIOFS_WORK_DIR=$work_dir/virtiofs")
     fi
 
-    local linux_cmd_arr=(
-        qemu-system-x86_64
-        --no-reboot
-        -smp "${smp_val}"
-        -m "${mem_val}"
-        -machine q35,kernel-irqchip=split
-        --enable-kvm
-        -kernel "${LINUX_KERNEL}"
-        -initrd "${BENCHMARK_ROOT}/../../build/initramfs.cpio.gz"
-        -drive "if=none,format=raw,id=x0,file=${BENCHMARK_ROOT}/../../build/ext2.img"
-        -device "virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
-        -drive "if=none,format=raw,id=nvme0n1,file=${BENCHMARK_ROOT}/../../build/nvme0n1.img"
-        -device "nvme,drive=nvme0n1,serial=nvme0n1"
-        -device "virtio-net-pci,netdev=net01,disable-legacy=on,disable-modern=off,csum=off,ctrl_guest_offloads=off,ctrl_mac_addr=off,ctrl_rx_extra=off,ctrl_rx=off,ctrl_vlan=off,ctrl_vq=off,event_idx=off,guest_announce=off,guest_csum=off,guest_ecn=off,guest_tso4=off,guest_tso6=off,guest_ufo=off,guest_uso4=off,guest_uso6=off,host_ecn=off,host_tso4=off,host_tso6=off,host_ufo=off,host_uso=off,indirect_desc=off,mrg_rxbuf=off,queue_reset=off"
-        -append "console=ttyS0 rdinit=/benchmark/common/bench_runner.sh ${benchmark} linux mitigations=off hugepages=0 transparent_hugepage=never quiet"
-        -netdev "tap,id=net01,script=${BENCHMARK_ROOT}/../../../../tools/net/qemu-ifup.sh,downscript=${BENCHMARK_ROOT}/../../../../tools/net/qemu-ifdown.sh,vhost=on"
-        -nographic
-    )
-    if [[ "$platform" != "tdx" ]]; then
-        linux_cmd_arr+=(
-            -cpu Icelake-Server,-pcid,+x2apic
-        )
-    else
-        linux_cmd_arr+=(
-            -machine confidential-guest-support=tdx0
-            -cpu host,-kvm-steal-time,pmu=off
-            -bios "${OVMF_DIR:-/root/ovmf/release}/OVMF.fd"
-            -nodefaults
-            -serial stdio
-            -object '{ "qom-type": "tdx-guest", "id": "tdx0", "sept-ve-disable": true, "quote-generation-socket": { "type": "vsock", "cid": "1", "port": "4050" } }'
-        )
-    fi
+    echo "Running benchmark $benchmark on Asterinas..."
+    run_guest "$benchmark" "$run_mode" "$ASTER_OUTPUT" "${common[@]}" "${asterinas[@]}"
 
-    if [[ "$virtiofs" == "on" ]]; then
-        # The Linux VM uses the same mount tag as Asterinas.
-        linux_cmd_arr+=(
-            -object "memory-backend-memfd,id=mem0,size=${mem_val},share=on"
-            -numa node,memdev=mem0
-            -chardev "socket,id=char0,path=${BENCH_LINUX_VIRTIOFS_SOCKET}"
-            -device "vhost-user-fs-pci,chardev=char0,tag=${VIRTIOFS_TAG}"
-        )
-    fi
-
-    # Run the benchmark depending on the mode
-    case "${run_mode}" in
-        "guest_only")
-            echo "Running benchmark ${benchmark} on Asterinas..."
-            # Execute directly from array, redirect stderr to stdout, then tee
-            "${asterinas_cmd_arr[@]}" 2>&1 | tee "${ASTER_OUTPUT}"
-            prepare_fs "$benchmark"
-            if [[ "$virtiofs" == "on" ]]; then
-                start_linux_virtiofsd
-            fi
-            echo "Running benchmark ${benchmark} on Linux..."
-            # Execute directly from array, redirect stderr to stdout, then tee
-            "${linux_cmd_arr[@]}" 2>&1 | tee "${LINUX_OUTPUT}"
-            ;;
-        "host_guest")
-            # Note: host_guest_bench_runner.sh expects commands as single strings.
-            # We need to reconstruct the string representation for compatibility.
-            # Use printf %q to quote arguments safely.
-            local asterinas_cmd_str
-            printf -v asterinas_cmd_str '%q ' "${asterinas_cmd_arr[@]}"
-            local linux_cmd_str
-            printf -v linux_cmd_str '%q ' "${linux_cmd_arr[@]}"
-
-            if [[ "$virtiofs" == "on" ]]; then
-                start_linux_virtiofsd
-            fi
-            echo "Running benchmark ${benchmark} on host and guest..."
-            bash "${BENCHMARK_ROOT}/common/host_guest_bench_runner.sh" \
-                "${BENCHMARK_ROOT}/${benchmark}" \
-                "${asterinas_cmd_str}" \
-                "${linux_cmd_str}" \
-                "${ASTER_OUTPUT}" \
-                "${LINUX_OUTPUT}" \
-                "${benchmark}"
-            ;;
-        *)
-            echo "Error: Unknown benchmark type '${run_mode}'" >&2
-            exit 1
-            ;;
-    esac
+    prepare_linux_guest "$virtiofs"
+    echo "Running benchmark $benchmark on Linux..."
+    run_guest "$benchmark" "$run_mode" "$LINUX_OUTPUT" "${common[@]}" "${linux[@]}"
 }
 
-# Parse the benchmark configuration
 parse_results() {
     local bench_result="$1"
 
@@ -320,42 +309,31 @@ parse_results() {
     parse_raw_results "$search_pattern" "$nth_occurrence" "$result_index" "$(extract_result_file "$bench_result")" "$parser" "$direction"
 }
 
-# Clean up temporary files
-cleanup() {
-    echo "Cleaning up..."
-    rm -f "${LINUX_OUTPUT}" "${ASTER_OUTPUT}" "${RESULT_TEMPLATE}"
-}
-
-# Main function to coordinate the benchmark run
 main() {
     local benchmark="$1"
     local platform="$2"
 
-    if [[ -z "${BENCHMARK_ROOT}/${benchmark}" ]]; then
+    if [[ -z "$benchmark" ]]; then
         echo "Error: No benchmark specified" >&2
         exit 1
     fi
     echo "Running benchmark $benchmark..."
 
-    # Determine the run mode (host-only or host-guest)
     local run_mode="guest_only"
     [[ -f "${BENCHMARK_ROOT}/${benchmark}/host.sh" ]] && run_mode="host_guest"
 
     local bench_result="${BENCHMARK_ROOT}/${benchmark}/bench_result.yaml"
     local runtime_configs_str=""
 
-    # Try reading from single result file first
+    # All metrics describe the same VM. For a multi-result job, use the first
+    # file that specifies a runtime configuration.
     if [[ -f "$bench_result" ]]; then
-        # Read runtime_config object, convert to key=value lines, ensuring value is string
         runtime_configs_str=$(yq -r '(.runtime_config // {}) | to_entries | .[] | .key + "=" + (.value | tostring)' "$bench_result")
     else
-        # If not found, try reading from the first file in bench_results/ that has a non-empty runtime_config
         for job_yaml in "${BENCHMARK_ROOT}/${benchmark}"/bench_results/*; do
             if [[ -f "$job_yaml" ]]; then
                 echo "Reading runtime configurations from $job_yaml..."
-                # Read runtime_config object, convert to key=value lines, ensuring value is string
                 runtime_configs_str=$(yq -r '(.runtime_config // {}) | to_entries | .[] | .key + "=" + (.value | tostring)' "$job_yaml")
-                # Check if runtime_config was actually found and non-empty
                 if [[ -n "$runtime_configs_str" ]]; then
                     break # Found it, stop looking
                 fi
@@ -363,10 +341,8 @@ main() {
         done
     fi
 
-    # Run the benchmark, passing the config string
-    run_benchmark "$benchmark" "$run_mode" "$runtime_configs_str"
+    run_benchmark "$benchmark" "$platform" "$run_mode" "$runtime_configs_str"
 
-    # Parse results if benchmark configuration exists
     if [[ -f "$bench_result" ]]; then
         parse_results "$bench_result"
     else
@@ -375,9 +351,44 @@ main() {
         done
     fi
 
-    # Cleanup temporary files
-    cleanup
+    # A failed parse must not replace earlier results with a partial set.
+    local result
+    for result in "$work_dir"/result_*.json; do
+        [[ -f "$result" ]] || continue
+        mv -- "$result" .
+        echo "Results written to ${result##*/}"
+    done
     echo "Benchmark completed successfully."
 }
 
+# Sourcing the driver exposes the launch functions without starting a job.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
+set -e
+set -o pipefail
+
+if ! command -v yq >/dev/null 2>&1; then
+    echo >&2 "Error: missing required tool: yq"
+    exit 1
+fi
+if ! command -v jq >/dev/null 2>&1; then
+    echo >&2 "Error: missing required tool: jq"
+    exit 1
+fi
+
+# Keep logs and pending results private to this run. An old readiness
+# message must never start a new host workload.
+BENCHMARK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
+work_dir=$(mktemp -d)
+RESULT_TEMPLATE="$work_dir/template.json"
+LINUX_OUTPUT="$work_dir/linux_output.txt"
+ASTER_OUTPUT="$work_dir/aster_output.txt"
+guest_pid=""
+host_pid=""
+BENCH_LINUX_VIRTIOFSD_PID=""
+BENCH_VIRTIOFS_CACHE="auto"
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 main "$@"

@@ -530,6 +530,7 @@ test:
 	@if [ -n "$(TEST_PACKAGE_NAMES)" ]; then \
 		cargo test $(addprefix -p ,$(TEST_PACKAGE_NAMES)); \
 	fi
+	@env -i PATH="$$PATH" ./test/test_run_kernel.sh
 
 .PHONY: ktest
 ktest: CONSOLE = ttyS0

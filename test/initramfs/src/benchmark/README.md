@@ -33,16 +33,16 @@ Each benchmark suite is divided into benchmark jobs, which perform specific benc
 └── <bench_job_b>/
 ```
 
-Benchmark jobs can be executed using the `bench_linux_and_aster.sh` script located in the `test/initramfs/src/benchmark/` directory:
+Benchmark jobs can be executed from the repository root using `bench_linux_and_aster.sh` (both guests require KVM with a matching host architecture):
 
 ```bash
-./bench_linux_and_aster.sh <bench_suite>/<bench_job>
+bash test/initramfs/src/benchmark/bench_linux_and_aster.sh <bench_suite>/<bench_job>
 ```
 
 For example, to measure the latency of the `getppid` system call on both Linux and Asterinas, run:
 
 ```bash
-./bench_linux_and_aster.sh lmbench/process_getppid_lat
+bash test/initramfs/src/benchmark/bench_linux_and_aster.sh lmbench/process_getppid_lat
 ```
 
 The script starts a VM running either Linux or Asterinas as the guest OS and invokes the `run.sh` script located in the benchmark job's directory to execute the benchmark:
@@ -115,6 +115,8 @@ In this step, we need to create several files that are essential for running and
 #### Running Scripts
 
 Typically, two scripts are required for each benchmark job: `run.sh` and `host.sh` (for host-guest jobs). These scripts are responsible for executing the benchmark within the guest VM and handling host-side operations, respectively.
+`host.sh` should not kill QEMU itself;
+`bench_linux_and_aster.sh` stops the guest VM when `host.sh` exits.
 
 Below are the contents of each script for a sample `iperf3` benchmark:
 

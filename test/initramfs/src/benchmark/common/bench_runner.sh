@@ -67,8 +67,8 @@ main() {
     # Prepare the system
     prepare_system
 
-    # Message to notify the host script. It must align with the READY_MESSAGE in host_guest_bench_runner.sh.
-    # DO NOT REMOVE THIS LINE!!!
+    # The host waits for this exact message before starting its client.
+    # Print it before `run.sh` because a server may wait for that client.
     echo "${READY_MESSAGE}"
 
     # Run the benchmark
