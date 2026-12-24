@@ -4,7 +4,10 @@ use aster_bigtcp::wire::IpEndpoint;
 use bound::BoundDatagram;
 use unbound::{BindOptions, UnboundDatagram};
 
-use super::{addr::UNSPECIFIED_LOCAL_ENDPOINT, ioctl::ipv4_ioctl};
+use super::{
+    addr::{IpAddressFamily, UNSPECIFIED_LOCAL_ENDPOINT},
+    ioctl::ipv4_ioctl,
+};
 use crate::{
     events::IoEvents,
     fs::file::FileCommon,
@@ -143,7 +146,7 @@ impl SocketPrivate for DatagramSocket {
 
 impl Socket for DatagramSocket {
     fn bind(&self, socket_addr: SocketAddr) -> Result<()> {
-        let endpoint = socket_addr.try_into()?;
+        let endpoint = try_into_ipv4_endpoint(socket_addr)?;
         let can_reuse = self.options.read().socket.reuse_addr();
 
         self.inner
@@ -152,7 +155,7 @@ impl Socket for DatagramSocket {
     }
 
     fn connect(&self, socket_addr: SocketAddr) -> Result<()> {
-        let endpoint = map_unspecified_to_localhost(socket_addr.try_into()?);
+        let endpoint = map_unspecified_to_localhost(try_into_ipv4_endpoint(socket_addr)?);
         let can_broadcast = self.options.read().socket.broadcast();
         if !can_broadcast && is_broadcast_endpoint(&endpoint) {
             return Err(errno!(
@@ -200,10 +203,7 @@ impl Socket for DatagramSocket {
             control_messages,
         } = message_header;
 
-        let endpoint = match addr {
-            Some(addr) => Some(addr.try_into()?),
-            None => None,
-        };
+        let endpoint = addr.map(try_into_ipv4_endpoint).transpose()?;
 
         if let Some(endpoint) = endpoint.as_ref() {
             let can_broadcast = self.options.read().socket.broadcast();
@@ -349,5 +349,67 @@ impl SetIpLevelOption for Inner<UnboundDatagram, BoundDatagram> {
             ENOPROTOOPT,
             "IP_HDRINCL cannot be set on UDP sockets"
         ))
+    }
+}
+
+fn try_into_ipv4_endpoint(socket_addr: SocketAddr) -> Result<IpEndpoint> {
+    let endpoint: IpEndpoint = socket_addr.try_into()?;
+    // `DatagramSocket` currently supports only `AF_INET`.
+    if IpAddressFamily::from(endpoint.addr) != IpAddressFamily::IPv4 {
+        return Err(errno!(
+            EAFNOSUPPORT,
+            "the protocol family does not match the address family"
+        ));
+    }
+    Ok(endpoint)
+}
+
+#[cfg(ktest)]
+mod test {
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    fn send_to(socket: &DatagramSocket, addr: SocketAddr) -> Result<usize> {
+        let payload = [0u8; 4];
+        let mut reader = VmReader::from(payload.as_slice()).to_fallible();
+        let header = MessageHeader::new(Some(addr), Vec::new());
+        socket.sendmsg(&mut reader, header, SendFlags::empty())
+    }
+
+    #[ktest]
+    fn rejects_ipv6_addresses() {
+        crate::time::clocks::init_for_ktest();
+
+        let socket = DatagramSocket::new(true);
+
+        let err = socket
+            .bind(SocketAddr::IPv6(Ipv6Addr::LOCALHOST, 20001))
+            .unwrap_err();
+        assert_eq!(err.error(), Errno::EAFNOSUPPORT);
+
+        let err = socket
+            .connect(SocketAddr::IPv6(Ipv6Addr::LOCALHOST, 20001))
+            .unwrap_err();
+        assert_eq!(err.error(), Errno::EAFNOSUPPORT);
+
+        let err = send_to(
+            &socket,
+            SocketAddr::IPv6(Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 20004),
+        )
+        .unwrap_err();
+        assert_eq!(err.error(), Errno::EAFNOSUPPORT);
+
+        let err = send_to(
+            &socket,
+            SocketAddr::IPv6(Ipv4Addr::new(172, 20, 20, 170).to_ipv6_mapped(), 20001),
+        )
+        .unwrap_err();
+        assert_eq!(err.error(), Errno::EAFNOSUPPORT);
+
+        let err = send_to(&socket, SocketAddr::IPv6(Ipv6Addr::UNSPECIFIED, 20000)).unwrap_err();
+        assert_eq!(err.error(), Errno::EAFNOSUPPORT);
     }
 }
