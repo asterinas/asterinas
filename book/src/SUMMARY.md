@@ -81,6 +81,7 @@
         * [cargo osdk new](osdk/reference/commands/new.md)
         * [cargo osdk build](osdk/reference/commands/build.md)
         * [cargo osdk run](osdk/reference/commands/run.md)
+        * [cargo osdk run-prebuilt](osdk/reference/commands/run-prebuilt.md)
         * [cargo osdk test](osdk/reference/commands/test.md)
         * [cargo osdk debug](osdk/reference/commands/debug.md)
         * [cargo osdk profile](osdk/reference/commands/profile.md)

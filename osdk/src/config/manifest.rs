@@ -26,10 +26,11 @@ pub enum ProjectType {
 
 /// The default and named configurations parsed from `OSDK.toml`.
 ///
-/// [`Self::load`] validates the manifest and resolves scheme inheritance before returning,
+/// Use [`Self::load`] for a Cargo project or [`Self::load_standalone`] when running without Cargo;
+/// both validate the manifest and resolve scheme inheritance before returning,
 /// and [`Self::get_scheme`] selects a resolved [`Scheme`].
-/// Loading exits OSDK if the manifest is missing,
-/// or if it is a dangling symlink, not a readable regular file, or invalid TOML.
+/// Loading exits OSDK if a required manifest is missing,
+/// or if a manifest is a dangling symlink, not a readable regular file, or invalid TOML.
 /// Relative paths in the manifest resolve from the canonical manifest's parent directory,
 /// even when `OSDK.toml` is a symlink.
 #[derive(Clone, Debug, Default)]
@@ -56,6 +57,16 @@ impl TomlManifest {
             let root = Path::new(metadata["workspace_root"].as_str().unwrap());
             Self::from_file(&root.join("OSDK.toml"))
         })
+    }
+
+    /// Loads a manifest without consulting Cargo.
+    ///
+    /// Returns `None` only when `path` is `None` and the current directory has no `OSDK.toml`.
+    /// Exits OSDK on the manifest validation errors documented on [`TomlManifest`]
+    /// (including a missing explicit `path`).
+    /// Use [`Self::load`] when Cargo workspace fallback is required.
+    pub(crate) fn load_standalone(path: Option<&Path>) -> Option<Self> {
+        path.map(Self::from_file).or_else(Self::load_local)
     }
 
     /// Get the scheme given the scheme from the command line arguments.

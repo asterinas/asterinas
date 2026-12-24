@@ -8,7 +8,7 @@ use linux_bzimage_builder::PayloadEncoding;
 use crate::{
     arch::Arch,
     commands::{
-        execute_build_command, execute_debug_command, execute_forwarded_command,
+        self, execute_build_command, execute_debug_command, execute_forwarded_command,
         execute_new_command, execute_profile_command, execute_run_command, execute_test_command,
     },
     config::{
@@ -42,6 +42,7 @@ pub fn main() {
             let config = load_config_fn(&args.common_args, Operation::Launch(ActionChoice::Run));
             execute_run_command(&config, args.gdb_server.as_deref());
         }
+        OsdkSubcommand::RunPrebuilt(args) => commands::execute_run_prebuilt_command(args),
         OsdkSubcommand::Debug(args) => execute_debug_command(args),
         OsdkSubcommand::Profile(args) => {
             let config = load_config_fn(&args.common_args, Operation::Build(ActionChoice::Run));
@@ -82,6 +83,13 @@ pub enum OsdkSubcommand {
     Build(BuildArgs),
     #[command(about = "Run the kernel with a VMM")]
     Run(RunArgs),
+    #[command(
+        about = "Run a prebuilt kernel directly with QEMU without building a project",
+        after_help = "Like `cargo osdk run`, this command treats QEMU exit codes 0 and 33 as success.\n\
+                      For QEMU exits, OSDK returns 1 for guest failure (QEMU code 65) and 2 for an\n\
+                      unknown result, including termination of QEMU by a signal."
+    )]
+    RunPrebuilt(RunPrebuiltArgs),
     #[command(about = "Debug a remote target via GDB")]
     Debug(DebugArgs),
     #[command(about = "Profile a remote GDB debug target to collect stack traces for flame graph")]
@@ -254,6 +262,49 @@ pub(crate) struct QemuArgs {
         global = true
     )]
     pub daemons: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct RunPrebuiltArgs {
+    #[arg(
+        long,
+        help = "Kernel file to load directly with QEMU",
+        value_name = "PATH"
+    )]
+    pub kernel: PathBuf,
+    #[command(flatten)]
+    pub boot: BootArgs,
+    #[arg(
+        long,
+        help = "Ignore kernel and init arguments from the manifest, including the selected scheme"
+    )]
+    pub no_default_boot_args: bool,
+    #[arg(
+        long,
+        help = "Boot without the initramfs configured in the manifest",
+        conflicts_with = "initramfs"
+    )]
+    pub no_initramfs: bool,
+    #[arg(
+        long,
+        help = "Path to the OSDK manifest (defaults to OSDK.toml in the current directory, if present)",
+        value_name = "PATH"
+    )]
+    pub manifest_path: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Select a configuration scheme from the OSDK manifest",
+        value_name = "SCHEME"
+    )]
+    pub scheme: Option<String>,
+    #[arg(
+        long,
+        help = "Target architecture for the default QEMU executable",
+        value_name = "ARCH"
+    )]
+    pub target_arch: Option<Arch>,
+    #[command(flatten)]
+    pub qemu: QemuArgs,
 }
 
 #[derive(Debug, Parser)]

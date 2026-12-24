@@ -22,7 +22,7 @@ use crate::{
     },
     error::Errno,
     error_msg,
-    qemu::{self, BootSource},
+    qemu::{self, BootSource, EmptyCmdline},
     util::DirGuard,
 };
 
@@ -237,6 +237,7 @@ impl Bundle {
                 self.path
                     .join(self.manifest.aster_bin.as_ref().unwrap().path()),
                 &action.boot,
+                EmptyCmdline::EmitSeparator,
             ),
             BootMethod::GrubRescueIso => {
                 let vm_image = self.manifest.vm_image.as_ref().unwrap();

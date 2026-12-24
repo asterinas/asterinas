@@ -2,7 +2,7 @@
 
 //! QEMU configuration, argument expansion, and command-line override merging.
 //!
-//! This module defines [`QemuScheme`], [`Qemu`], and [`DaemonScheme`],
+//! This module defines [`QemuScheme`], [`Qemu`], [`KernelSource`], and [`DaemonScheme`],
 //! feeding resolved settings to [`crate::qemu::run`] and host daemon specs
 //! to [`crate::daemon::DaemonSupervisor`].
 //! For an active launch, start from an inherited [`QemuScheme`],
@@ -81,6 +81,16 @@ impl Default for Qemu {
     }
 }
 
+/// Launch context selecting preflight path checks and forbidden QEMU flags.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum KernelSource {
+    /// A Cargo project kernel, checking explicit QEMU and daemon paths before the build starts.
+    Project,
+    /// A prebuilt kernel file, deferring missing-executable checks to launch
+    /// and rejecting `-daemonize` so OSDK can wait for QEMU to exit.
+    Prebuilt,
+}
+
 impl Qemu {
     /// Splits the finalized QEMU argument string into individual words without running Bash.
     ///
@@ -103,14 +113,17 @@ impl QemuScheme {
     /// Evaluates `self.args` in `work_dir` (see the [module docs](self) for shell-expansion
     /// and boot-option rules), while each `--qemu-args` group is applied as a unit
     /// so options in the same group do not replace each other.
-    /// Missing or unresolvable paths, rejected options, or failed argument expansion exit OSDK.
-    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path) {
+    /// See [`KernelSource`] for `source`-specific path checks and forbidden flags.
+    /// Unresolvable paths, rejected options, or failed argument expansion exit OSDK.
+    pub(crate) fn apply_args(&mut self, args: &QemuArgs, work_dir: &Path, source: KernelSource) {
         let resolve_fn = |path: &Path| {
             // Following symlinks would change `argv[0]` for programs that
             // select their behavior by the name used to invoke them.
             std::path::absolute(path)
                 .and_then(|path| {
-                    path.metadata()?;
+                    if source == KernelSource::Project {
+                        path.metadata()?;
+                    }
                     Ok(path)
                 })
                 .unwrap_or_else(|err| {
@@ -138,7 +151,7 @@ impl QemuScheme {
             .as_deref()
             .map(|args| eval_args(work_dir, args))
             .unwrap_or_default();
-        self.args = Some(merge_args(&manifest_args, &args.args));
+        self.args = Some(merge_args(&manifest_args, &args.args, source));
     }
 
     pub fn inherit(&mut self, from: &Self) {
@@ -215,9 +228,9 @@ const MULTI_VALUE_OPTIONS: &[&str] = &[
     "-chardev", "-device", "-drive", "-netdev", "-numa", "-object",
 ];
 
-fn merge_args(manifest: &str, groups: &[String]) -> String {
+fn merge_args(manifest: &str, groups: &[String], source: KernelSource) -> String {
     let parse_fn = |args| {
-        parse_options(args).unwrap_or_else(|err| {
+        parse_options(args, source).unwrap_or_else(|err| {
             error_msg!("{err}");
             process::exit(Errno::ParseMetadata as _);
         })
@@ -301,13 +314,16 @@ impl QemuArg {
         (name.starts_with('-') && !MULTI_VALUE_OPTIONS.contains(&name)).then_some(name)
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check(&self, source: KernelSource) -> Result<(), String> {
         let name = self.name().split('=').next().unwrap();
         if matches!(name, "-kernel" | "-initrd" | "-append") {
             return Err(format!(
                 "QEMU option `{}` conflicts with the kernel arguments",
                 self.key
             ));
+        }
+        if name == "-daemonize" && source == KernelSource::Prebuilt {
+            return Err("QEMU must stay in the foreground".into());
         }
         Ok(())
     }
@@ -320,7 +336,7 @@ fn split_args(args: &str) -> Vec<String> {
     })
 }
 
-fn parse_options(args: &str) -> Result<Vec<QemuArg>, String> {
+fn parse_options(args: &str, source: KernelSource) -> Result<Vec<QemuArg>, String> {
     let mut words = split_args(args).into_iter().peekable();
     let mut options = Vec::new();
     while let Some(key) = words.next() {
@@ -335,7 +351,7 @@ fn parse_options(args: &str) -> Result<Vec<QemuArg>, String> {
         } else if name.starts_with('-') {
             option.value = words.next_if(|word| !word.starts_with('-'));
         }
-        option.check()?;
+        option.check(source)?;
         options.push(option);
     }
     Ok(options)
@@ -404,10 +420,15 @@ fn eval_args(work_dir: &Path, template: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::KernelSource;
+
     #[test]
     fn recognize_aliases_without_rewriting_argv() {
-        let options =
-            super::parse_options("--no-reboot ---daemonize -M virt -display none").unwrap();
+        let options = super::parse_options(
+            "--no-reboot ---daemonize -M virt -display none",
+            KernelSource::Prebuilt,
+        )
+        .unwrap();
         assert_eq!(options[0].name(), "-no-reboot");
         assert_eq!(options[0].key, "--no-reboot");
         assert_eq!(options[1].key, "---daemonize");
@@ -429,13 +450,13 @@ mod tests {
             assert!(super::VALUE_OPTIONS.contains(&required));
         }
         for &option in super::VALUE_OPTIONS {
-            let args = format!("{option} -name -kernel");
-            let result = super::parse_options(&args);
+            let args = format!("{option} -name -daemonize");
+            let result = super::parse_options(&args, KernelSource::Prebuilt);
             assert_eq!(
                 result.err().as_deref(),
-                Some("QEMU option `-kernel` conflicts with the kernel arguments")
+                Some("QEMU must stay in the foreground")
             );
-            let result = super::parse_options(option);
+            let result = super::parse_options(option, KernelSource::Prebuilt);
             assert_eq!(
                 result.err(),
                 Some(format!("missing value for QEMU option `{option}`"))
@@ -452,7 +473,11 @@ mod tests {
             ]
         );
         for &option in super::MULTI_VALUE_OPTIONS {
-            let args = super::merge_args(&format!("{option} first"), &[format!("{option} second")]);
+            let args = super::merge_args(
+                &format!("{option} first"),
+                &[format!("{option} second")],
+                KernelSource::Prebuilt,
+            );
             assert_eq!(
                 super::split_args(&args),
                 [option, "first", option, "second"]
@@ -471,16 +496,20 @@ mod tests {
                 "-nic user -nic tap -nic user",
             ),
         ] {
-            let args = super::merge_args(manifest, &[extra.into()]);
+            let args = super::merge_args(manifest, &[extra.into()], KernelSource::Project);
             assert_eq!(args, expected);
         }
         let ports = "-serial file:log -serial stdio";
         assert_eq!(
-            super::merge_args(ports, &["-serial null".into()]),
+            super::merge_args(ports, &["-serial null".into()], KernelSource::Project),
             "-serial file:log -serial stdio -serial null"
         );
         assert_eq!(
-            super::merge_args("", &[ports.into(), "-serial null".into()]),
+            super::merge_args(
+                "",
+                &[ports.into(), "-serial null".into()],
+                KernelSource::Project
+            ),
             "-serial null"
         );
     }
@@ -489,14 +518,16 @@ mod tests {
     fn replace_single_values_without_regrouping_devices() {
         let manifest = "-machine q35 -net nic -drive file=a -vga std -device x -cdrom old.iso";
         let extra = ["-M virt -net none -vga none -cdrom new.iso -drive file=b".into()];
-        let args = super::merge_args(manifest, &extra);
-        assert_eq!(
-            super::split_args(&args),
-            [
-                "-drive", "file=a", "-device", "x", "-M", "virt", "-net", "none", "-vga", "none",
-                "-cdrom", "new.iso", "-drive", "file=b",
-            ]
-        );
+        for source in [KernelSource::Project, KernelSource::Prebuilt] {
+            let args = super::merge_args(manifest, &extra, source);
+            assert_eq!(
+                super::split_args(&args),
+                [
+                    "-drive", "file=a", "-device", "x", "-M", "virt", "-net", "none", "-vga",
+                    "none", "-cdrom", "new.iso", "-drive", "file=b",
+                ]
+            );
+        }
     }
 
     #[test]
@@ -504,6 +535,7 @@ mod tests {
         let args = super::merge_args(
             "-nographic root.img -net nic",
             &["-nographic -net none".into()],
+            KernelSource::Project,
         );
         assert_eq!(args, "-nographic root.img -net none");
     }
@@ -514,6 +546,7 @@ mod tests {
         let args = super::merge_args(
             &format!("-enable-kvm -object '{object}'"),
             &["-drive if=none,id=disk -m 4G".into()],
+            KernelSource::Project,
         );
         assert_eq!(
             super::split_args(&args),

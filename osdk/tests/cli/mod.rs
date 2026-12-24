@@ -177,6 +177,29 @@ fn cli_run_rejects_invalid_qemu_args() {
 }
 
 #[test]
+fn cli_run_prebuilt() {
+    let output = cargo_osdk(["run-prebuilt", "--help"]).output().unwrap();
+    assert_success(&output);
+    assert_stdout_contains_msg(&output, "cargo osdk run-prebuilt [OPTIONS] --kernel <PATH>");
+    for flag in ["--no-default-boot-args", "--no-initramfs"] {
+        assert_stdout_contains_msg(&output, flag);
+        for command in ["run", "test", "build"] {
+            cargo_osdk([command, flag])
+                .assert()
+                .code(exit_code::CLI_USAGE);
+        }
+    }
+    cargo_osdk(["run-prebuilt"])
+        .assert()
+        .code(exit_code::CLI_USAGE);
+    for flag in ["--release", "--display-grub-menu", "--coverage"] {
+        cargo_osdk(["run-prebuilt", "--kernel", "kernel", flag])
+            .assert()
+            .code(exit_code::CLI_USAGE);
+    }
+}
+
+#[test]
 fn cli_test_help_message() {
     let output = cargo_osdk(["test", "-h"]).output().unwrap();
     assert_success(&output);
