@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use rustix::process::{self, Pid, Signal};
+use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions};
 
 use crate::{config::scheme::DaemonScheme, error::Errno, error_msg};
 
@@ -61,10 +61,22 @@ impl<'a> RunningDaemon<'a> {
         &self.daemon.path
     }
 
-    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
-        let status = self.child.try_wait()?;
-        self.reaped |= status.is_some();
-        Ok(status)
+    fn try_stop_workers_and_reap(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        if self.reaped {
+            return self.child.try_wait();
+        }
+        // Keep the leader waitable with `NOWAIT` (see waitid(2)) until we have
+        // stopped its remaining workers. Reaping it first would allow the process
+        // group ID to be reused.
+        let id = Pid::from_child(&self.child);
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        if rustix::io::retry_on_intr(|| process::waitid(WaitId::Pid(id), options))?.is_none() {
+            return Ok(None);
+        }
+        self.kill();
+        let status = self.child.wait()?;
+        self.reaped = true;
+        Ok(Some(status))
     }
 
     fn kill_and_wait(&mut self) {

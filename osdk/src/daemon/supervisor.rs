@@ -121,13 +121,15 @@ impl<'a> DaemonSupervisor<'a> {
         let mut index = 0;
 
         while index < self.running_daemons.len() {
-            let status = self.running_daemons[index].try_wait().map_err(|err| {
-                warn_msg!(
-                    "failed to poll managed QEMU daemon `{}`: {err}",
-                    self.running_daemons[index].executable().display()
-                );
-                Errno::ExecuteCommand
-            })?;
+            let status = self.running_daemons[index]
+                .try_stop_workers_and_reap()
+                .map_err(|err| {
+                    warn_msg!(
+                        "failed to poll managed QEMU daemon `{}`: {err}",
+                        self.running_daemons[index].executable().display()
+                    );
+                    Errno::ExecuteCommand
+                })?;
 
             let Some(status) = status else {
                 index += 1;
@@ -165,7 +167,7 @@ impl<'a> DaemonSupervisor<'a> {
             let mut any_running = false;
 
             for running in &mut self.running_daemons {
-                match running.try_wait() {
+                match running.try_stop_workers_and_reap() {
                     Ok(Some(_)) => {}
                     Ok(None) => any_running = true,
                     Err(err) => {
@@ -185,7 +187,7 @@ impl<'a> DaemonSupervisor<'a> {
         }
 
         for running in &mut self.running_daemons {
-            match running.try_wait() {
+            match running.try_stop_workers_and_reap() {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     warn_msg!(
@@ -316,6 +318,26 @@ mod tests {
         supervisor.stop_all();
 
         assert!(!process_exists(child_pid));
+    }
+
+    #[test]
+    fn failed_group_leader_does_not_leave_a_worker() {
+        let signal_guard = SignalGuard::install().unwrap();
+        let work_dir = tempdir().unwrap();
+        let daemons = [shell_daemon(
+            "trap '' TERM; sleep 30 & echo $! > worker.pid; exit 1",
+        )];
+        let result = DaemonSupervisor::start(&daemons, work_dir.path(), &signal_guard);
+        assert!(matches!(result, Err(Errno::ExecuteCommand)));
+        let pid = fs::read_to_string(work_dir.path().join("worker.pid")).unwrap();
+        let pid = pid.trim().parse().unwrap();
+        for _ in 0..20 {
+            if !process_exists(pid) {
+                return;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        panic!("worker {pid} survived the daemon");
     }
 
     fn process_exists(pid: i32) -> bool {
