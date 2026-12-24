@@ -2,6 +2,7 @@
 
 mod bin;
 mod grub;
+mod jump_labels;
 mod qcow2;
 
 use std::{
@@ -140,7 +141,7 @@ pub fn do_cached_build(
     let mut rustflags = rustflags.to_vec();
     rustflags.push(&build.rustflags);
     let aster_elf = build_kernel_elf(
-        config.target_arch,
+        config,
         &build.profile,
         &build.features[..],
         build.no_default_features,
@@ -148,6 +149,21 @@ pub fn do_cached_build(
         &cargo_target_directory,
         &rustflags,
     );
+
+    if matches!(config.target_arch, Arch::X86_64) && build.profile == "release" {
+        let path = aster_elf.path();
+        match jump_labels::check_x86_jump_labels(path) {
+            Ok(0) => println!("x86 jump-label check: no sites"),
+            Ok(count) => println!("x86 jump-label check: {count} entries verified"),
+            Err(error) => {
+                error_msg!(
+                    "x86 jump-label check failed for {}: {error}",
+                    path.display()
+                );
+                process::exit(Errno::ExecuteCommand as _);
+            }
+        }
+    }
 
     // Check the existing bundle's reusability
     if let Some(existing_bundle) = get_reusable_existing_bundle(&bundle_path, config, action)
@@ -206,7 +222,7 @@ pub fn do_cached_build(
 }
 
 fn build_kernel_elf(
-    arch: Arch,
+    config: &Config,
     profile: &str,
     features: &[String],
     no_default_features: bool,
@@ -214,6 +230,7 @@ fn build_kernel_elf(
     cargo_target_directory: impl AsRef<Path>,
     rustflags: &[&str],
 ) -> AsterBin {
+    let arch = config.target_arch;
     let target_os_string = OsString::from(&arch.triple());
     let rustc_linker_script_arg = format!("-C link-arg=-T{}.ld", arch);
 
@@ -265,6 +282,8 @@ fn build_kernel_elf(
         ),
     );
 
+    // Give log sites a stable base without remapping debug symbols.
+    command.env("OSDK_SOURCE_ROOT", &config.work_dir);
     command.env("RUSTFLAGS", rustflags.join(" "));
     command.arg("build");
     command.arg("--features").arg(features.join(" "));
