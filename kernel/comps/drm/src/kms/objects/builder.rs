@@ -4,6 +4,7 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
+use core::num::NonZeroU32;
 
 use aster_core::prelude::*;
 use ostd::sync::Mutex;
@@ -195,6 +196,20 @@ impl KmsObjectStoreBuilder {
         Ok(())
     }
 
+    pub fn set_crtc_vblank_timer(
+        &mut self,
+        crtc_index: KmsObjectIndex,
+        refresh_hz: NonZeroU32,
+    ) -> Result<()> {
+        let spec = self
+            .crtcs
+            .get_mut(crtc_index.get())
+            .ok_or_else(|| errno!(EINVAL, "the CRTC index does not refer to a declared CRTC"))?;
+        spec.vblank_refresh_hz = Some(refresh_hz);
+
+        Ok(())
+    }
+
     pub fn build(self) -> Result<KmsObjectStore> {
         self.validate_objects()?;
 
@@ -248,6 +263,7 @@ impl KmsObjectStoreBuilder {
                 next_object_index(crtc_index)?,
                 config,
                 properties,
+                spec.vblank_refresh_hz,
             ));
             static_objects.insert_crtc(crtc);
         }
@@ -355,6 +371,7 @@ struct CrtcSpec {
     gamma_lut_size: u32,
     primary_plane: KmsObjectIndex,
     cursor_plane: Option<KmsObjectIndex>,
+    vblank_refresh_hz: Option<NonZeroU32>,
 }
 
 impl CrtcSpec {
@@ -367,6 +384,7 @@ impl CrtcSpec {
             gamma_lut_size,
             primary_plane,
             cursor_plane,
+            vblank_refresh_hz: None,
         }
     }
 }
