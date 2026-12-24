@@ -391,17 +391,34 @@ impl<R: TRights> Credentials<R> {
 
     // *********** execve() methods **********
 
-    /// Calculates and validates credentials for `execve()`.
+    /// Creates an initial `ExecCred` snapshot from the current credentials.
+    ///
+    /// The returned value carries the current IDs and capability sets
+    /// without applying file-based privilege transitions.
     ///
     /// This method requires the `Read` right.
     #[require(R > Read)]
-    pub(in crate::process) fn prepare_exec_cred(
+    pub(crate) fn new_exec_cred(&self) -> ExecCred {
+        self.0.new_exec_cred()
+    }
+
+    /// Updates `exec_cred` with capability and set-ID transitions for `execve()`.
+    ///
+    /// Returns an error without modifying `exec_cred`
+    /// if the executable's effective file capabilities cannot be satisfied
+    /// by the computed permitted set.
+    ///
+    /// This method requires the `Read` right.
+    #[require(R > Read)]
+    pub(crate) fn update_exec_cred(
         &self,
+        exec_cred: &mut ExecCred,
         file_capabilities: Option<FileCapabilities>,
         setuid: Option<Uid>,
         setgid: Option<Gid>,
-    ) -> Result<ExecCred> {
-        self.0.prepare_exec_cred(file_capabilities, setuid, setgid)
+    ) -> Result<()> {
+        self.0
+            .update_exec_cred(exec_cred, file_capabilities, setuid, setgid)
     }
 
     /// Applies previously computed credentials for `execve()`.

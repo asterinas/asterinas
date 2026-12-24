@@ -105,7 +105,7 @@ fn create_init_task(
     let credentials = Credentials::new_root();
     // FIXME: The init process currently runs with root credentials.
     // Its credentials should reflect the executable's set-ID bits and file capabilities.
-    let exec_cred = credentials.prepare_exec_cred(None, None, None)?;
+    let exec_cred = credentials.new_exec_cred();
 
     let (elf_load_info, executable_abs_path) = {
         let path_resolver = fs.resolver().read();

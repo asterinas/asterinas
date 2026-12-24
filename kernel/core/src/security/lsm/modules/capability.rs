@@ -2,11 +2,18 @@
 
 use super::super::{
     LsmFlags, LsmModule,
-    hooks::{AlienAccessContext, CapableContext, LsmAlienAccessHook, LsmCapabilityHook},
+    hooks::{
+        AlienAccessContext, CapableContext, ExecCredsFromFileContext, LsmAlienAccessHook,
+        LsmCapabilityHook, LsmExecHook,
+    },
 };
 use crate::{
+    fs::vfs::path::PerMountFlags,
     prelude::*,
-    process::{credentials::capabilities::CapSet, posix_thread::alien_access::CredsSource},
+    process::{
+        credentials::{ExecCred, FileCapabilities, capabilities::CapSet},
+        posix_thread::alien_access::CredsSource,
+    },
 };
 
 pub(super) static CAPABILITY_LSM: CapabilityLsm = CapabilityLsm;
@@ -44,6 +51,41 @@ impl LsmCapabilityHook for CapabilityLsm {
             EPERM,
             "the thread does not have the required capability"
         ))
+    }
+}
+
+impl LsmExecHook for CapabilityLsm {
+    fn on_exec_creds_from_file(
+        &self,
+        context: &ExecCredsFromFileContext,
+        exec_cred: &mut ExecCred,
+    ) -> Result<()> {
+        let credentials = context.thread().credentials();
+        let path = context.path();
+        if path.mount_node().flags().contains(PerMountFlags::NOSUID) {
+            return credentials.update_exec_cred(exec_cred, None, None, None);
+        }
+
+        let current_user_ns_owner_uid = context.user_ns().owner_uid()?;
+        let file_capabilities =
+            FileCapabilities::read_from_inode(path.inode())?.filter(|file_capabilities| {
+                file_capabilities.root_uid().map_or(
+                    current_user_ns_owner_uid.is_root(),
+                    |root_uid| {
+                        // FIXME: When creating new user namespaces is supported, compare
+                        // file capability root IDs against the current namespace owner UID
+                        // mapped into the initial user namespace.
+                        root_uid == current_user_ns_owner_uid
+                    },
+                )
+            });
+
+        let metadata = path.metadata()?;
+        let setuid = metadata.mode.has_set_uid().then_some(metadata.uid);
+        let setgid = (metadata.mode.has_set_gid() && metadata.mode.is_group_executable())
+            .then_some(metadata.gid);
+
+        credentials.update_exec_cred(exec_cred, file_capabilities, setuid, setgid)
     }
 }
 

@@ -59,7 +59,7 @@ impl FileCapabilities {
     pub(crate) const MAX_XATTR_SIZE: usize = VfsCapRevision::V3.xattr_size();
 
     /// Reads file capabilities from an inode's `security.capability` xattr.
-    pub(in crate::process) fn read_from_inode(inode: &Arc<dyn Inode>) -> Result<Option<Self>> {
+    pub(crate) fn read_from_inode(inode: &Arc<dyn Inode>) -> Result<Option<Self>> {
         let xattr_name =
             XattrName::try_from_full_name(xattr::SECURITY_CAPABILITY_XATTR_NAME).unwrap();
         let mut raw_value = [0u8; Self::MAX_XATTR_SIZE];
@@ -87,7 +87,7 @@ impl FileCapabilities {
         self.has_effective_flag
     }
 
-    pub(in crate::process) const fn root_uid(&self) -> Option<Uid> {
+    pub(crate) const fn root_uid(&self) -> Option<Uid> {
         self.root_uid
     }
 

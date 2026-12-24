@@ -6,7 +6,7 @@ use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 
 use super::super::{
     LsmFlags, LsmModule,
-    hooks::{AlienAccessContext, LsmAlienAccessHook, LsmCapabilityHook},
+    hooks::{AlienAccessContext, LsmAlienAccessHook, LsmCapabilityHook, LsmExecHook},
 };
 use crate::{
     prelude::*,
@@ -69,6 +69,8 @@ impl LsmModule for YamaLsm {
         LsmFlags::empty()
     }
 }
+
+impl LsmExecHook for YamaLsm {}
 
 impl LsmCapabilityHook for YamaLsm {}
 

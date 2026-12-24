@@ -12,11 +12,10 @@ use ostd::{
 
 use super::process_vm::activate_vmar;
 use crate::{
-    fs::vfs::path::{Path, PerMountFlags},
     prelude::*,
     process::{
         ContextUnshareAdminApi, Credentials, Process,
-        credentials::{ExecCred, FileCapabilities},
+        credentials::ExecCred,
         pid_table,
         posix_thread::{
             AsPosixThread, ContextPthreadAdminApi, ThreadLocal, ThreadName, ptrace::PtraceEvent,
@@ -30,6 +29,7 @@ use crate::{
             signals::kernel::KernelSignal,
         },
     },
+    security::lsm::hooks as lsm_hooks,
     vm::vmar::VmarHandle,
 };
 
@@ -61,7 +61,11 @@ pub(crate) fn do_execve(
 
     let executable_path = executable.path().clone();
     let program_to_load = ProgramToLoad::from_executable(executable, &path_resolver, argv, envp)?;
-    let exec_cred = prepare_exec_cred(program_to_load.elf_path(), ctx)?;
+    let exec_cred = lsm_hooks::on_exec_creds_from_file(lsm_hooks::ExecCredsFromFileContext::new(
+        ctx.thread_local.borrow_user_ns().as_ref(),
+        ctx.posix_thread,
+        program_to_load.elf_path(),
+    ))?;
 
     let new_vmar = VmarHandle::new(ProcessVm::new(executable_path.clone()));
     let elf_load_info = program_to_load.load_to_vmar(&new_vmar, &path_resolver, &exec_cred)?;
@@ -144,37 +148,6 @@ fn read_cstring_vec(
     }
 
     Err(errno!(E2BIG, "there are too many arguments"))
-}
-
-/// Prepares credential changes.
-fn prepare_exec_cred(elf_path: &Path, ctx: &Context) -> Result<ExecCred> {
-    let credentials = ctx.posix_thread.credentials();
-    if elf_path
-        .mount_node()
-        .flags()
-        .contains(PerMountFlags::NOSUID)
-    {
-        return credentials.prepare_exec_cred(None, None, None);
-    }
-
-    let current_user_ns_owner_uid = ctx.thread_local.borrow_user_ns().owner_uid()?;
-    let file_capabilities =
-        FileCapabilities::read_from_inode(elf_path.inode())?.filter(|file_capabilities| {
-            file_capabilities
-                .root_uid()
-                .map_or(current_user_ns_owner_uid.is_root(), |root_uid| {
-                    // FIXME: When creating new user namespaces is supported, compare file
-                    // capability root IDs against the current namespace owner UID mapped into
-                    // the initial user namespace.
-                    root_uid == current_user_ns_owner_uid
-                })
-        });
-    let metadata = elf_path.metadata()?;
-    let setuid = metadata.mode.has_set_uid().then_some(metadata.uid);
-    let setgid = (metadata.mode.has_set_gid() && metadata.mode.is_group_executable())
-        .then_some(metadata.gid);
-
-    credentials.prepare_exec_cred(file_capabilities, setuid, setgid)
 }
 
 fn do_execve_no_return(

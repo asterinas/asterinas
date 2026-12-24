@@ -83,7 +83,7 @@ pub(super) struct Credentials_ {
 
 /// Credentials computed for a pending `execve()`.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::process) struct ExecCred {
+pub(crate) struct ExecCred {
     ruid: Uid,
     new_euid: Uid,
     rgid: Gid,
@@ -653,13 +653,29 @@ impl Credentials_ {
 
     //  ******* execve() methods *******
 
-    /// Calculates and validates credentials for `execve()`.
-    pub(super) fn prepare_exec_cred(
+    /// Creates an initial `ExecCred` snapshot from the current credentials.
+    pub(super) fn new_exec_cred(&self) -> ExecCred {
+        ExecCred {
+            ruid: self.ruid(),
+            new_euid: self.euid(),
+            rgid: self.rgid(),
+            new_egid: self.egid(),
+            secure_exec: false,
+            honors_setid: false,
+            permitted: self.permitted_capset(),
+            effective: self.effective_capset(),
+            ambient: self.ambient_capset(),
+        }
+    }
+
+    /// Updates `exec_cred` with capability and set-ID transitions for `execve()`.
+    pub(super) fn update_exec_cred(
         &self,
+        exec_cred: &mut ExecCred,
         file_capabilities: Option<FileCapabilities>,
         setuid: Option<Uid>,
         setgid: Option<Gid>,
-    ) -> Result<ExecCred> {
+    ) -> Result<()> {
         let no_new_privs = self.no_new_privs();
         let (setuid, setgid) = if no_new_privs {
             (None, None)
@@ -682,17 +698,17 @@ impl Credentials_ {
             || new_egid != rgid
             || (!ruid.is_root() && (file_effective || !ambient.contains(permitted)));
 
-        Ok(ExecCred {
-            ruid,
-            new_euid,
-            rgid,
-            new_egid,
-            secure_exec,
-            honors_setid: setuid.is_some() || setgid.is_some(),
-            permitted,
-            effective,
-            ambient,
-        })
+        exec_cred.ruid = ruid;
+        exec_cred.new_euid = new_euid;
+        exec_cred.rgid = rgid;
+        exec_cred.new_egid = new_egid;
+        exec_cred.secure_exec = secure_exec;
+        exec_cred.honors_setid = setuid.is_some() || setgid.is_some();
+        exec_cred.permitted = permitted;
+        exec_cred.effective = effective;
+        exec_cred.ambient = ambient;
+
+        Ok(())
     }
 
     /// Applies previously computed credentials for `execve()`.
