@@ -169,17 +169,10 @@ fn prepare_exec_cred(elf_path: &Path, ctx: &Context) -> Result<ExecCred> {
                     root_uid == current_user_ns_owner_uid
                 })
         });
-    let elf_mode = elf_path.mode()?;
-    let setuid = if elf_mode.has_set_uid() {
-        Some(elf_path.owner()?)
-    } else {
-        None
-    };
-    let setgid = if elf_mode.has_set_gid() && elf_mode.is_group_executable() {
-        Some(elf_path.group()?)
-    } else {
-        None
-    };
+    let metadata = elf_path.metadata()?;
+    let setuid = metadata.mode.has_set_uid().then_some(metadata.uid);
+    let setgid = (metadata.mode.has_set_gid() && metadata.mode.is_group_executable())
+        .then_some(metadata.gid);
 
     credentials.prepare_exec_cred(file_capabilities, setuid, setgid)
 }
