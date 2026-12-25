@@ -4,7 +4,7 @@
 //!
 //! [`BlockMapping`] coordinates mapping synchronization and page-count bounds,
 //! and holds the filesystem reference for page-cache I/O.
-//! Each format-specific tree manages its mapping state and runtime caches.
+//! Both formats store their external blocks in the shared metadata cache.
 //! Callers use one interface for classic block pointers and EXT4 extents.
 //!
 //! Page-cache I/O releases the mapping lock before data BIO submission.
@@ -15,7 +15,7 @@
 
 #![short_vis_path::add(inode)]
 
-mod block_manager;
+mod block_ptr_tree;
 pub(super) mod extent;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -23,13 +23,16 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use aster_block::bio::BioCompleteFn;
 use device_id::{decode_device_numbers, encode_device_numbers};
 
-use self::{block_manager::BlockPtrTree, extent::ExtentTree};
+use self::{
+    block_ptr_tree::{BlockPtrTree, ResolvedBlockRange},
+    extent::ExtentTree,
+};
 use super::{
     Iblock, RAW_BLOCK_PTRS_LEN,
     io_range::{Backing, IoRange, IoRangeIter},
 };
 use crate::{
-    fs::ext4::{fs::Ext4, prelude::*},
+    fs::ext4::{fs::Ext4, journal::MetadataUpdate, prelude::*},
     vm::page_cache::{ErrorRecord, PageRun},
 };
 
@@ -56,10 +59,18 @@ pub(super) enum AllocationMode {
     Unwritten,
 }
 
+/// Whether preparing the range allocated blocks or converted an unwritten
+/// extent. Buffered writes need this distinction for ordered data writeback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MappingChange {
+    Unchanged,
+    Changed,
+}
+
 /// The classic block-pointer or EXT4 extent representation of a mapping.
 #[derive(Debug)]
 pub(super) enum MappingTreeType {
-    /// An EXT4 extent tree rooted in the inode's `i_block` field.
+    /// An EXT4 extent tree with its root stored in the inode.
     ExtentTree(ExtentTree),
     /// A classic EXT direct/indirect block-pointer tree.
     BlockPtrTree(BlockPtrTree),
@@ -203,46 +214,19 @@ impl MappingTreeType {
 
 impl BlockMapping {
     /// Creates an indirect mapping from the inode's pointer array.
-    pub(super) fn new_indirect(
-        raw_block_ptrs: RawBlockPtrs,
-        fs: Weak<Ext4>,
-        npages: usize,
-    ) -> Self {
-        Self {
-            manager: RwMutex::new(MappingTreeType::BlockPtrTree(BlockPtrTree::new(
-                raw_block_ptrs,
-                fs.clone(),
-            ))),
-            npages: AtomicUsize::new(npages),
-            fs_error_record: fs
-                .upgrade()
-                .expect("the filesystem must be alive while creating an inode")
-                .fs_error_record()
-                .clone(),
-            local_error_record: Arc::new(ErrorRecord::default()),
-            fs,
-        }
+    pub(super) fn new_indirect(fs: &Ext4, raw_block_ptrs: RawBlockPtrs, npages: usize) -> Self {
+        let tree = BlockPtrTree::new(fs, raw_block_ptrs);
+        Self::new(fs, MappingTreeType::BlockPtrTree(tree), npages)
     }
 
-    /// Creates an extent mapping from a validated on-disk `i_block` root.
+    /// Creates an extent mapping from a validated root stored in the inode.
     pub(super) fn new_extent(
+        fs: &Ext4,
         raw_block_ptrs: RawBlockPtrs,
-        fs: Weak<Ext4>,
         npages: usize,
     ) -> Result<Self> {
-        Ok(Self {
-            manager: RwMutex::new(MappingTreeType::ExtentTree(ExtentTree::new(
-                raw_block_ptrs,
-            )?)),
-            npages: AtomicUsize::new(npages),
-            fs_error_record: fs
-                .upgrade()
-                .expect("the filesystem must be alive while creating an inode")
-                .fs_error_record()
-                .clone(),
-            local_error_record: Arc::new(ErrorRecord::default()),
-            fs,
-        })
+        let tree = ExtentTree::new(raw_block_ptrs)?;
+        Ok(Self::new(fs, MappingTreeType::ExtentTree(tree), npages))
     }
 
     /// Returns the mapping root and sector count to store in the raw inode.
@@ -251,16 +235,6 @@ impl BlockMapping {
         match &*manager {
             MappingTreeType::ExtentTree(state) => state.raw_block_ptrs(),
             MappingTreeType::BlockPtrTree(tree) => *tree.raw_block_ptrs(),
-        }
-    }
-
-    /// Returns whether the inode-resident mapping metadata needs writeback.
-    #[cfg(ktest)]
-    pub(super) fn is_inode_dirty(&self) -> bool {
-        let manager = self.manager.read();
-        match &*manager {
-            MappingTreeType::ExtentTree(tree) => tree.is_inode_dirty(),
-            MappingTreeType::BlockPtrTree(tree) => tree.is_inode_dirty(),
         }
     }
 
@@ -286,6 +260,14 @@ impl BlockMapping {
             MappingTreeType::ExtentTree(state) => state.clear_inode_dirty(),
             MappingTreeType::BlockPtrTree(tree) => tree.clear_inode_dirty(),
         }
+    }
+
+    /// Returns the physical block readable at `iblock`. Both holes and
+    /// unwritten extents return `None` and must read as zeros.
+    pub(super) fn lookup_readable_block(&self, iblock: Iblock) -> Result<Option<Ext4Bid>> {
+        let fs = self.fs()?;
+        let manager = self.manager.read();
+        manager.lookup_readable_block(&fs, iblock)
     }
 
     /// Returns mapped physical runs and holes over a logical block range.
@@ -344,8 +326,8 @@ impl BlockMapping {
 
     /// Writes mapping metadata stored outside the inode to the block device.
     pub(super) fn sync_metadata(&self) -> Result<()> {
-        let manager = self.manager.read();
-        match &*manager {
+        let mut manager = self.manager.write();
+        match &mut *manager {
             MappingTreeType::ExtentTree(tree) => tree.sync_metadata(self.fs()?.as_ref()),
             MappingTreeType::BlockPtrTree(tree) => tree.sync_indirect_blocks(),
         }
@@ -378,10 +360,20 @@ impl BlockMapping {
         self.npages.store(npages, Ordering::Release);
     }
 
-    fn fs(&self) -> Result<Arc<Ext4>> {
+    pub(super) fn fs(&self) -> Result<Arc<Ext4>> {
         self.fs
             .upgrade()
             .ok_or_else(|| errno!(EIO, "filesystem already dropped"))
+    }
+
+    fn new(fs: &Ext4, tree: MappingTreeType, npages: usize) -> Self {
+        Self {
+            manager: RwMutex::new(tree),
+            npages: AtomicUsize::new(npages),
+            fs_error_record: fs.fs_error_record().clone(),
+            local_error_record: Arc::new(ErrorRecord::default()),
+            fs: fs.self_weak().clone(),
+        }
     }
 
     fn lookup_block(&self, iblock: Iblock) -> Result<Option<Ext4Bid>> {
@@ -527,6 +519,15 @@ mod tests {
     use super::*;
     use crate::fs::ext4::{fs::MountFlavor, test_utils::ExtFixtureBuilder};
 
+    impl BlockMapping {
+        pub(in inode) fn is_inode_dirty(&self) -> bool {
+            match &*self.manager.read() {
+                MappingTreeType::ExtentTree(tree) => tree.is_inode_dirty(),
+                MappingTreeType::BlockPtrTree(tree) => tree.is_inode_dirty(),
+            }
+        }
+    }
+
     #[ktest]
     fn single_bio_write_allocates_then_reuses_mapping_and_syncs_metadata() {
         crate::time::clocks::init_for_ktest();
@@ -538,15 +539,15 @@ mod tests {
                 .unwrap();
             let mapping = if flavor == MountFlavor::Ext4 {
                 BlockMapping::new_extent(
+                    &fixture.fs,
                     RawBlockPtrs::new(0, extent::empty_extent_root()),
-                    Arc::downgrade(&fixture.fs),
                     13,
                 )
                 .unwrap()
             } else {
                 BlockMapping::new_indirect(
+                    &fixture.fs,
                     RawBlockPtrs::new(0, [0; RAW_BLOCK_PTRS_LEN]),
-                    Arc::downgrade(&fixture.fs),
                     13,
                 )
             };
@@ -566,7 +567,7 @@ mod tests {
                     )
                     .unwrap();
                 batch.wait_all().unwrap();
-                let bid = mapping.lookup_block(12).unwrap().unwrap();
+                let bid = mapping.lookup_readable_block(12).unwrap().unwrap();
                 assert_eq!(*first_bid.get_or_insert(bid), bid);
                 let mut bytes = [0; BLOCK_SIZE];
                 fixture

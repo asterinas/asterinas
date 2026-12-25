@@ -35,6 +35,7 @@ mod fs;
 mod fs_type;
 mod impl_for_vfs;
 mod inode;
+mod metadata;
 mod prelude;
 mod super_block;
 mod utils;

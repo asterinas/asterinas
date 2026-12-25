@@ -7,11 +7,11 @@
 use ostd::mm::io::util::HasVmReaderWriter;
 use smallvec::SmallVec;
 
-use super::{
-    super::RawBlockPtrs,
-    indirect_block_manager::{IndirectBlock, IndirectBlockManager},
+use super::{MappingChange, RawBlockPtrs, TruncateProgress};
+use crate::{
+    fs::ext4::{fs::Ext4, journal::MetadataUpdate, metadata::MetadataReader, prelude::*},
+    vm::page_cache::{CachePageExt, LockedCachePage},
 };
-use crate::fs::ext4::{fs::Ext4, prelude::*};
 
 const PTRS_PER_BLOCK: usize = BLOCK_SIZE / size_of::<u32>();
 const SECTORS_PER_BLOCK: u32 = (BLOCK_SIZE / SECTOR_SIZE) as u32;
@@ -33,18 +33,22 @@ const MAX_BLOCK_POINTER_LEVELS: usize = 4;
 /// A zero pointer at any level represents an unallocated sparse range.
 /// Non-zero pointers must refer either to data blocks at the leaf level
 /// or to indirect metadata blocks at the level selected by the slot.
+///
+/// Reference: <https://docs.kernel.org/filesystems/ext4/ifork.html#direct-indirect-block-addressing>
 #[derive(Debug)]
 pub(in inode) struct BlockPtrTree {
     raw_block_ptrs: Dirty<RawBlockPtrs>,
-    indirect_blocks_manager: Mutex<IndirectBlockManager>,
+    fs: Weak<Ext4>,
+    dirty_indirect: BTreeSet<Ext4Bid>,
 }
 
 impl BlockPtrTree {
     /// Creates a new block-pointer tree from the on-disk raw pointers.
-    pub(in inode) fn new(raw_block_ptrs: RawBlockPtrs, fs: Weak<Ext4>) -> Self {
+    pub(in inode) fn new(fs: &Ext4, raw_block_ptrs: RawBlockPtrs) -> Self {
         Self {
             raw_block_ptrs: Dirty::new(raw_block_ptrs),
-            indirect_blocks_manager: Mutex::new(IndirectBlockManager::new(fs)),
+            fs: fs.self_weak().clone(),
+            dirty_indirect: BTreeSet::new(),
         }
     }
 
@@ -60,7 +64,7 @@ impl BlockPtrTree {
 
     /// Returns whether inode-resident metadata or cached indirect blocks need writeback.
     pub(in inode) fn has_dirty_metadata(&self) -> bool {
-        self.is_inode_dirty() || self.indirect_blocks_manager.lock().has_dirty_metadata()
+        self.is_inode_dirty() || !self.dirty_indirect.is_empty()
     }
 
     /// Clears only the dirty flag for inode-resident pointers and sector count.
@@ -71,33 +75,41 @@ impl BlockPtrTree {
     }
 
     /// Flushes all dirty cached indirect blocks to the device.
-    pub(in inode) fn sync_indirect_blocks(&self) -> Result<()> {
-        self.indirect_blocks_manager.lock().sync()
+    pub(in inode) fn sync_indirect_blocks(&mut self) -> Result<()> {
+        let fs = self.fs.upgrade().ok_or_else(|| errno!(EIO))?;
+        while let Some(bid) = self.dirty_indirect.first().copied() {
+            fs.write_metadata_pages(core::iter::once(bid))?;
+            self.dirty_indirect.remove(&bid);
+        }
+        Ok(())
     }
 
     /// Allocates and zeroes holes in `[start_block, end_block)`, preserving existing mappings.
     /// Earlier allocations remain if a later allocation fails.
     pub(in inode) fn allocate_range(
         &mut self,
-        fs: &Ext4,
+        update: &mut MetadataUpdate<'_>,
         start_block: usize,
         end_block: usize,
-    ) -> Result<()> {
+    ) -> Result<MappingChange> {
+        let mut change = MappingChange::Unchanged;
         let mut current_block = start_block;
         while current_block < end_block {
             let iblock = Iblock::try_from(current_block)
                 .map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
             let remaining = u32::try_from(end_block - current_block)
                 .map_err(|_| errno!(EINVAL, "block range length overflow"))?;
-            let range = match self.resolve_block_range(fs, iblock, remaining)? {
-                ResolvedBlockRange::Existing(range) | ResolvedBlockRange::NewlyAllocated(range) => {
+            let range = match self.resolve_block_range(update, iblock, remaining)? {
+                ResolvedBlockRange::Existing(range) => range,
+                ResolvedBlockRange::NewlyAllocated(range) => {
+                    change = MappingChange::Changed;
                     range
                 }
             };
             debug_assert!(!range.is_empty());
             current_block += range.len();
         }
-        Ok(())
+        Ok(change)
     }
 
     /// Resolves a logical block to a contiguous physical block range.
@@ -143,7 +155,7 @@ impl BlockPtrTree {
     // and allocate. A cursor over the leaf block could eliminate the second walk.
     pub(in inode) fn resolve_block_range(
         &mut self,
-        fs: &Ext4,
+        update: &mut MetadataUpdate<'_>,
         iblock: Iblock,
         max_blocks: u32,
     ) -> Result<ResolvedBlockRange> {
@@ -161,21 +173,23 @@ impl BlockPtrTree {
         // Allocate the missing indirect metadata blocks, plus as many contiguous
         // data blocks as we can place before the current leaf boundary.
         let (indirect_blks, data_blks) = self.planned_allocation(&walk, max_blocks)?;
-        let mut guard = self.allocate_blocks(fs, indirect_blks, data_blks, &walk)?;
-        self.link_allocated_blocks(&guard, &walk)?;
-        guard.commit();
-        Ok(ResolvedBlockRange::NewlyAllocated(
-            guard.data_blocks.clone(),
-        ))
+        let mut guard = self.allocate_blocks(update, indirect_blks, data_blks, &walk)?;
+        self.link_allocated_blocks(&mut guard, &walk)?;
+        Ok(ResolvedBlockRange::NewlyAllocated(guard.commit()))
     }
 
-    /// Truncates blocks to the new byte length (best-effort).
+    /// Frees blocks beyond the new file length on a best-effort basis.
     ///
-    /// This is a best-effort operation. Errors are logged but not propagated.
-    /// Leaked blocks from partial failures are recoverable by e2fsck. Linux
-    /// also follows this practice (see
-    /// <https://elixir.bootlin.com/linux/v7.0/source/fs/ext2/inode.c#L1172>).
-    pub(in inode) fn truncate_to_byte_len(&mut self, fs: &Ext4, new_size: usize) {
+    /// Logs errors and continues with other subtrees when possible.
+    /// If an indirect block cannot be read after its subtree is detached,
+    /// `e2fsck` can reclaim the unreachable blocks.
+    ///
+    /// Reference: <https://elixir.bootlin.com/linux/v7.0/source/fs/ext2/inode.c#L1147-L1158>
+    pub(in inode) fn truncate_to_byte_len(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        new_size: usize,
+    ) {
         // First logical block to free = `ceil(new_size / block_size)`.
         let iblock = match Iblock::try_from(new_size.div_ceil(BLOCK_SIZE)) {
             Ok(ib) => ib,
@@ -194,14 +208,14 @@ impl BlockPtrTree {
         };
 
         if walk.is_direct_data_block() {
-            if let Err(err) = self.truncate_direct_slots(fs, walk.root_slot() as usize) {
+            if let Err(err) = self.truncate_direct_slots(update, walk.root_slot() as usize) {
                 error!("truncate: truncate_direct_slots failed, err: {:?}", err);
             }
-        } else if let Err(err) = self.truncate_indirect_path(fs, &walk) {
+        } else if let Err(err) = self.truncate_indirect_path(update, &walk) {
             error!("truncate: truncate_indirect_path failed, err: {:?}", err);
         }
 
-        self.free_indirect_roots_after(fs, walk.root_slot() as usize);
+        self.free_indirect_roots_after(update, walk.root_slot() as usize);
     }
 
     /// Returns a conservative hole run starting from `iblock`, capped at
@@ -247,8 +261,7 @@ impl BlockPtrTree {
                 }
             } else {
                 let parent_bid = walk.parent_bid_at(hole_level);
-                let mut indirect_block_manager = self.indirect_blocks_manager.lock();
-                let indirect_block = indirect_block_manager.find(parent_bid)?;
+                let indirect_block = self.lock_indirect_block(parent_bid)?;
                 let scan_len = max_blocks.min(ptrs - slot);
                 let scan_end = slot + scan_len;
                 for idx in slot..scan_end {
@@ -271,14 +284,18 @@ impl BlockPtrTree {
         Ok(hole_len.min(max_blocks))
     }
 
-    fn truncate_direct_slots(&mut self, fs: &Ext4, start_idx: usize) -> Result<()> {
+    fn truncate_direct_slots(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        start_idx: usize,
+    ) -> Result<()> {
         let start = start_idx.min(12);
         for idx in start..12 {
             let bid = self.raw_block_ptrs.block_ptrs[idx];
             if bid == 0 {
                 continue;
             }
-            fs.free_blocks(bid, 1)?;
+            update.free_blocks(bid, 1)?;
             self.raw_block_ptrs.block_ptrs[idx] = 0;
             self.raw_block_ptrs.sector_count = self
                 .raw_block_ptrs
@@ -288,7 +305,11 @@ impl BlockPtrTree {
         Ok(())
     }
 
-    fn truncate_indirect_path(&mut self, fs: &Ext4, walk: &BlockPointerWalk) -> Result<()> {
+    fn truncate_indirect_path(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        walk: &BlockPointerWalk,
+    ) -> Result<()> {
         // If the truncation point is exactly at the start of an indirect
         // block (innermost slot = 0), trim trailing zero slots and re-walk the
         // shorter path. This raises the shared level so the whole block can be
@@ -300,11 +321,17 @@ impl BlockPtrTree {
         // by `free_indirect_right_side`.
         let detach_level = self.find_detach_level(walk, &trimmed)?;
 
-        if let Some(detached_bid) = self.detach_subtree_root(walk, &trimmed, detach_level)? {
-            self.free_block_subtree(fs, detached_bid, walk.subtree_indirect_levels(detach_level));
+        if let Some(detached_bid) =
+            self.detach_subtree_root(update, walk, &trimmed, detach_level)?
+        {
+            self.free_block_subtree(
+                update,
+                detached_bid,
+                walk.subtree_indirect_levels(detach_level),
+            );
         }
 
-        self.free_indirect_right_side(fs, walk, &trimmed, detach_level)?;
+        self.free_indirect_right_side(update, walk, &trimmed, detach_level)?;
 
         Ok(())
     }
@@ -328,8 +355,7 @@ impl BlockPtrTree {
         while detach_level > 0 {
             let current_bid = trimmed.parent_bid_at(detach_level);
 
-            let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
-            let block = indirect_blocks_manager.find(current_bid)?;
+            let block = self.lock_indirect_block(current_bid)?;
             let keep_entries = walk.slot_at(detach_level) as usize;
             let mut all_zero = true;
             for idx in 0..keep_entries {
@@ -351,6 +377,7 @@ impl BlockPtrTree {
 
     fn detach_subtree_root(
         &mut self,
+        update: &mut MetadataUpdate<'_>,
         walk: &BlockPointerWalk,
         trimmed: &BlockPointerWalk,
         detach_level: usize,
@@ -365,11 +392,11 @@ impl BlockPtrTree {
             // Subtree root is a slot inside a parent indirect block.
             let parent_bid = trimmed.parent_bid_at(detach_level);
             let slot = walk.slot_at(detach_level) as usize;
-            let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
-            let parent_block = indirect_blocks_manager.find_mut(parent_bid)?;
-            let bid = parent_block.read_bid(slot)?;
-            parent_block.write_bid(slot, 0)?;
-            bid
+            self.edit_indirect(update, self.lock_indirect_block(parent_bid)?, |parent| {
+                let bid = parent.read_bid(slot)?;
+                parent.write_bid(slot, 0)?;
+                Ok(bid)
+            })?
         };
 
         if detached_bid != 0 {
@@ -381,7 +408,7 @@ impl BlockPtrTree {
 
     fn free_indirect_right_side(
         &mut self,
-        fs: &Ext4,
+        update: &mut MetadataUpdate<'_>,
         walk: &BlockPointerWalk,
         trimmed: &BlockPointerWalk,
         detach_level: usize,
@@ -394,30 +421,27 @@ impl BlockPtrTree {
 
             let start_idx = (walk.slot_at(level) as usize) + 1;
             let child_indirect_levels = walk.subtree_indirect_levels(level);
-            // Collect block numbers before releasing the lock; `free_block_subtree`
-            // may re-acquire the indirect block manager recursively.
-            let child_blocks = {
-                let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
-                let block = indirect_blocks_manager.find_mut(current_bid)?;
-                let mut child_blocks = Vec::new();
-                for idx in start_idx..ptrs_per_block {
-                    let bid = block.read_bid(idx)?;
-                    if bid == 0 {
-                        continue;
-                    }
-                    block.write_bid(idx, 0)?;
-                    child_blocks.push(bid);
-                }
-                child_blocks
-            };
+            // Release the parent page lock before visiting any children.
+            let block = self.lock_indirect_block(current_bid)?;
+            let child_blocks = block.children(start_idx)?;
+            if child_blocks.is_empty() {
+                continue;
+            }
+            self.edit_indirect(update, block, |block| {
+                block.0.fill_zeros(
+                    start_idx * size_of::<Ext4Bid>(),
+                    (ptrs_per_block - start_idx) * size_of::<Ext4Bid>(),
+                )?;
+                Ok(())
+            })?;
             for bid in child_blocks {
-                self.free_block_subtree(fs, bid, child_indirect_levels);
+                self.free_block_subtree(update, bid, child_indirect_levels);
             }
         }
         Ok(())
     }
 
-    fn free_indirect_roots_after(&mut self, fs: &Ext4, root_slot: usize) {
+    fn free_indirect_roots_after(&mut self, update: &mut MetadataUpdate<'_>, root_slot: usize) {
         // The conditions are cumulative: truncating before the single-indirect
         // root frees slots 12, 13, and 14; truncating at or before the
         // single-indirect root frees slots 13 and 14; truncating at or before
@@ -426,21 +450,21 @@ impl BlockPtrTree {
             let bid = self.raw_block_ptrs.block_ptrs[12];
             if bid != 0 {
                 self.raw_block_ptrs.block_ptrs[12] = 0;
-                self.free_block_subtree(fs, bid, 1);
+                self.free_block_subtree(update, bid, 1);
             }
         }
         if root_slot <= 12 {
             let bid = self.raw_block_ptrs.block_ptrs[13];
             if bid != 0 {
                 self.raw_block_ptrs.block_ptrs[13] = 0;
-                self.free_block_subtree(fs, bid, 2);
+                self.free_block_subtree(update, bid, 2);
             }
         }
         if root_slot <= 13 {
             let bid = self.raw_block_ptrs.block_ptrs[14];
             if bid != 0 {
                 self.raw_block_ptrs.block_ptrs[14] = 0;
-                self.free_block_subtree(fs, bid, 3);
+                self.free_block_subtree(update, bid, 3);
             }
         }
     }
@@ -466,11 +490,10 @@ impl BlockPtrTree {
         }
         visited_entries.push(top_bid);
 
-        let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
         let mut parent_bid = top_bid;
         for level in 1..num_levels {
-            let next_bid = indirect_blocks_manager
-                .find(parent_bid)?
+            let next_bid = self
+                .lock_indirect_block(parent_bid)?
                 .read_bid(path.slots[level] as usize)?;
             if next_bid == 0 {
                 return Ok(BlockPointerWalk {
@@ -514,8 +537,7 @@ impl BlockPtrTree {
         let start_slot = walk.leaf_slot() as usize;
 
         if walk.is_direct_data_block() {
-            // Direct blocks are stored inline in the inode, so scan forward in
-            // `i_block[]` while the next physical block stays contiguous.
+            // Scan the inode's direct pointers while the physical blocks are contiguous.
             while nr_contiguous_blocks < max_count {
                 let slot = start_slot + nr_contiguous_blocks as usize;
                 let Some(&next_bid) = self.raw_block_ptrs.block_ptrs.get(slot) else {
@@ -530,8 +552,7 @@ impl BlockPtrTree {
             // Indirect cases share the same contiguity rule, but the leaf slots
             // live in the final indirect block reached by the walk.
             let leaf_bid = walk.parent_bid_at(walk.leaf_level());
-            let mut indirect_block_manager = self.indirect_blocks_manager.lock();
-            let leaf_block = indirect_block_manager.find(leaf_bid)?;
+            let leaf_block = self.lock_indirect_block(leaf_bid)?;
             while nr_contiguous_blocks < max_count {
                 let slot = start_slot + nr_contiguous_blocks as usize;
                 let next_bid = leaf_block.read_bid(slot)?;
@@ -542,7 +563,8 @@ impl BlockPtrTree {
             }
         }
 
-        Ok(first_bid..first_bid.saturating_add(nr_contiguous_blocks))
+        let fs = self.fs.upgrade().ok_or_else(|| errno!(EIO))?;
+        fs.validate_data_range(first_bid, nr_contiguous_blocks)
     }
 
     /// Returns how many indirect metadata blocks and data blocks are needed.
@@ -568,12 +590,11 @@ impl BlockPtrTree {
             return Ok((indirect_blks, max_data_blks));
         }
 
-        // The indirect path already exists, so only nr_allocatable_blocks how many consecutive
-        // empty slots remain in the current leaf.
+        // The leaf already exists. Allocation stops at the first occupied slot.
         let start_slot = walk.leaf_slot() as usize;
         let mut nr_allocatable_blocks = 1u32;
         if walk.is_direct_data_block() {
-            // Direct blocks live inline in the inode's `i_block[]`.
+            // The inode itself holds the direct pointers.
             while nr_allocatable_blocks < max_data_blks {
                 let slot = start_slot + nr_allocatable_blocks as usize;
                 let Some(&next_bid) = self.raw_block_ptrs.block_ptrs.get(slot) else {
@@ -587,8 +608,7 @@ impl BlockPtrTree {
         } else {
             // Indirect cases use the final indirect block as the allocation leaf.
             let leaf_bid = walk.parent_bid_at(walk.leaf_level());
-            let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
-            let leaf_block = indirect_blocks_manager.find(leaf_bid)?;
+            let leaf_block = self.lock_indirect_block(leaf_bid)?;
             while nr_allocatable_blocks < max_data_blks {
                 let slot = start_slot + nr_allocatable_blocks as usize;
                 if leaf_block.read_bid(slot)? != 0 {
@@ -602,13 +622,18 @@ impl BlockPtrTree {
     }
 
     /// Frees all blocks in a pointer subtree.
-    fn free_block_subtree(&mut self, fs: &Ext4, block_bid: Ext4Bid, indirect_levels: u32) {
+    fn free_block_subtree(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        block_bid: Ext4Bid,
+        indirect_levels: u32,
+    ) {
         if block_bid == 0 {
             return;
         }
 
         if indirect_levels == 0 {
-            if let Err(err) = fs.free_blocks(block_bid, 1) {
+            if let Err(err) = update.free_blocks(block_bid, 1) {
                 // Best-effort free path logs errors and proceeds.
                 error!(
                     "free_block_subtree: failed to free data block {}: {:?}",
@@ -624,10 +649,16 @@ impl BlockPtrTree {
         }
 
         let child_blocks = {
-            let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
-            match indirect_blocks_manager.read_child_bids(block_bid) {
+            match self
+                .lock_indirect_block(block_bid)
+                .and_then(|block| block.children(0))
+            {
                 Ok(children) => {
-                    indirect_blocks_manager.remove(block_bid);
+                    if let Err(err) = update.retire_metadata_block(block_bid) {
+                        error!("failed to retire indirect block {}: {:?}", block_bid, err);
+                        return;
+                    }
+                    self.dirty_indirect.remove(&block_bid);
                     children
                 }
                 Err(_) => {
@@ -643,10 +674,10 @@ impl BlockPtrTree {
         };
 
         for bid in child_blocks {
-            self.free_block_subtree(fs, bid, indirect_levels - 1);
+            self.free_block_subtree(update, bid, indirect_levels - 1);
         }
 
-        if let Err(err) = fs.free_blocks(block_bid, 1) {
+        if let Err(err) = update.free_blocks(block_bid, 1) {
             error!(
                 "free_block_subtree: failed to free indirect block {}: {:?}",
                 block_bid, err
@@ -665,13 +696,13 @@ impl BlockPtrTree {
     /// placed near the newly allocated metadata when possible. The returned
     /// guard frees all allocated blocks on drop unless `commit` is called after
     /// the blocks have been spliced into the tree.
-    fn allocate_blocks<'a>(
+    fn allocate_blocks<'a, 'fs>(
         &self,
-        fs: &'a Ext4,
+        update: &'a mut MetadataUpdate<'fs>,
         indirect_blks: u32,
         data_blks: u32,
         walk: &BlockPointerWalk,
-    ) -> Result<BlockAllocGuard<'a>> {
+    ) -> Result<BlockAllocGuard<'a, 'fs>> {
         let mut alloc_goal = walk
             .visited_entries
             .last()
@@ -680,11 +711,13 @@ impl BlockPtrTree {
 
         // Allocate the missing indirect metadata first, then place data blocks
         // immediately after the metadata run when possible.
-        let mut guard = BlockAllocGuard::new(fs, indirect_blks);
+        let mut guard = BlockAllocGuard::new(update, indirect_blks);
 
         let mut remaining_indirect_blks = indirect_blks;
         while remaining_indirect_blks > 0 {
-            let allocated = fs.alloc_blocks(remaining_indirect_blks, alloc_goal)?;
+            let allocated = guard
+                .update
+                .alloc_blocks(remaining_indirect_blks, alloc_goal)?;
             debug_assert!(allocated.end >= allocated.start);
             let allocated_count = allocated.end - allocated.start;
             debug_assert!(allocated_count > 0 && allocated_count <= remaining_indirect_blks);
@@ -694,10 +727,10 @@ impl BlockPtrTree {
             guard.extend_indirect_blocks(allocated);
         }
 
-        let data_blocks_range = fs.alloc_blocks(data_blks, alloc_goal)?;
+        let data_blocks_range = guard.update.alloc_blocks(data_blks, alloc_goal)?;
         debug_assert!(data_blocks_range.end >= data_blocks_range.start);
         let allocated_count = data_blocks_range.end - data_blocks_range.start;
-        guard.track_data_blocks(data_blocks_range.clone());
+        guard.track_data_blocks(data_blocks_range);
         debug_assert!(allocated_count > 0 && allocated_count <= data_blks);
 
         // We must wait until the blocks are initialized before we can proceed.
@@ -705,7 +738,7 @@ impl BlockPtrTree {
         //
         // TODO: In the write path, if the entire block is going to be
         // overwritten, we should write the real payload instead of zeroing it.
-        Self::zero_new_blocks(fs, &data_blocks_range)?;
+        Self::zero_new_blocks(guard.update.fs, &guard.data_blocks)?;
 
         Ok(guard)
     }
@@ -726,7 +759,7 @@ impl BlockPtrTree {
     /// Links allocated data and metadata blocks and updates the sector count.
     fn link_allocated_blocks(
         &mut self,
-        guard: &BlockAllocGuard,
+        guard: &mut BlockAllocGuard,
         walk: &BlockPointerWalk,
     ) -> Result<()> {
         let indirect_blocks = &guard.indirect_blocks;
@@ -742,9 +775,9 @@ impl BlockPtrTree {
 
         if indirect_blocks.is_empty() {
             // The path already exists; only fill data pointers into existing slots.
-            self.fill_existing_leaf_slots(walk, data_blocks)?;
+            self.fill_existing_leaf_slots(guard.update, walk, data_blocks)?;
         } else {
-            self.link_new_indirect_chain(walk, indirect_blocks, data_blocks)?;
+            self.link_new_indirect_chain(guard.update, walk, indirect_blocks, data_blocks)?;
         }
 
         self.raw_block_ptrs.sector_count = new_block_count;
@@ -754,6 +787,7 @@ impl BlockPtrTree {
     /// Fills data pointers into existing slots when no new indirect blocks are needed.
     fn fill_existing_leaf_slots(
         &mut self,
+        update: &mut MetadataUpdate<'_>,
         walk: &BlockPointerWalk,
         data_blocks: &Range<Ext4Bid>,
     ) -> Result<()> {
@@ -765,9 +799,9 @@ impl BlockPtrTree {
         } else {
             let parent_bid = walk.parent_bid_at(hole_level);
             let slot = walk.slot_at(hole_level) as usize;
-            let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
-            let parent_block = indirect_blocks_manager.find_mut(parent_bid)?;
-            Self::write_data_range_to_indirect_block(parent_block, slot, data_blocks)?;
+            self.edit_indirect(update, self.lock_indirect_block(parent_bid)?, |parent| {
+                Self::write_data_range_to_indirect_block(parent, slot, data_blocks)
+            })?;
         }
         Ok(())
     }
@@ -775,13 +809,13 @@ impl BlockPtrTree {
     /// Builds a new indirect-block chain and links it into the tree.
     fn link_new_indirect_chain(
         &mut self,
+        update: &mut MetadataUpdate<'_>,
         walk: &BlockPointerWalk,
         indirect_blocks: &[Ext4Bid],
         data_blocks: &Range<Ext4Bid>,
     ) -> Result<()> {
         let hole_level = walk.hole_level();
         let chain_root_bid = indirect_blocks[0];
-        let mut indirect_blocks_manager = self.indirect_blocks_manager.lock();
 
         let result = (|| -> Result<()> {
             // Build the indirect blocks chain: each block points to the next;
@@ -796,14 +830,15 @@ impl BlockPtrTree {
                     .next()
                     .expect("one child level per allocated indirect block");
 
-                let mut block = IndirectBlock::alloc_new(new_bid)?;
                 let start_slot = walk.slot_at(level) as usize;
-                if indirect_blk_idx + 1 == indirect_blocks.len() {
-                    Self::write_data_range_to_indirect_block(&mut block, start_slot, data_blocks)?;
-                } else {
-                    block.write_bid(start_slot, indirect_blocks[indirect_blk_idx + 1])?;
-                }
-                indirect_blocks_manager.insert(block);
+                let block = LockedIndirectBlock(update.fs.lock_new_metadata_page(new_bid)?);
+                self.edit_indirect(update, block, |block| {
+                    if let Some(&child) = indirect_blocks.get(indirect_blk_idx + 1) {
+                        block.write_bid(start_slot, child)
+                    } else {
+                        Self::write_data_range_to_indirect_block(block, start_slot, data_blocks)
+                    }
+                })?;
             }
 
             // Splice the chain root into the parent pointer.
@@ -815,12 +850,13 @@ impl BlockPtrTree {
                 self.raw_block_ptrs.block_ptrs[slot] = chain_root_bid;
             } else {
                 let parent_bid = walk.parent_bid_at(hole_level);
-                let parent_block = indirect_blocks_manager.find_mut(parent_bid)?;
                 let slot = walk.slot_at(hole_level) as usize;
-                if parent_block.read_bid(slot)? != 0 {
-                    return Err(errno!(EIO, "block pointer changed during allocation"));
-                }
-                parent_block.write_bid(slot, chain_root_bid)?;
+                self.edit_indirect(update, self.lock_indirect_block(parent_bid)?, |parent| {
+                    if parent.read_bid(slot)? != 0 {
+                        return Err(errno!(EIO, "block pointer changed during allocation"));
+                    }
+                    parent.write_bid(slot, chain_root_bid)
+                })?;
             }
 
             Ok(())
@@ -829,7 +865,8 @@ impl BlockPtrTree {
         if let Err(err) = result {
             // Evict any indirect blocks already inserted into the cache.
             for &bid in indirect_blocks.iter() {
-                indirect_blocks_manager.remove(bid);
+                self.dirty_indirect.remove(&bid);
+                update.retire_metadata_block(bid)?;
             }
             return Err(err);
         }
@@ -837,11 +874,10 @@ impl BlockPtrTree {
         Ok(())
     }
 
-    /// Writes a contiguous range of allocated data block IDs into direct
-    /// `i_block[]` slots.
+    /// Fills the inode's direct pointer slots with consecutive data block IDs.
     ///
-    /// Callers guarantee that the target slots are zero because `walk_path`
-    /// confirmed the hole and the inode lock is held throughout.
+    /// The caller must hold the inode lock from the initial hole lookup
+    /// through this write so the target slots remain empty.
     fn write_data_range_to_direct_slots(
         &mut self,
         start_slot: usize,
@@ -862,7 +898,7 @@ impl BlockPtrTree {
     ///
     /// The caller must ensure every target slot is unallocated.
     fn write_data_range_to_indirect_block(
-        block: &mut IndirectBlock,
+        block: &LockedIndirectBlock,
         start_slot: usize,
         data_range: &Range<Ext4Bid>,
     ) -> Result<()> {
@@ -873,6 +909,61 @@ impl BlockPtrTree {
             block.write_bid(slot, bid)?;
         }
         Ok(())
+    }
+
+    fn lock_indirect_block(&self, bid: Ext4Bid) -> Result<LockedIndirectBlock> {
+        let fs = self.fs.upgrade().ok_or_else(|| errno!(EIO))?;
+        fs.validate_data_range(bid, 1)?;
+        Ok(LockedIndirectBlock(fs.lock_metadata_page(bid)?))
+    }
+
+    fn edit_indirect<R>(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        block: LockedIndirectBlock,
+        edit_fn: impl FnOnce(&LockedIndirectBlock) -> Result<R>,
+    ) -> Result<R> {
+        let journaled = update.is_journaled();
+        update.edit(&block.0, |page| {
+            if !journaled {
+                page.set_managed_dirty();
+                self.dirty_indirect
+                    .insert(page.metadata().index() as Ext4Bid);
+            }
+            edit_fn(&block)
+        })?
+    }
+}
+
+/// A locked block of indirect pointers. A zero slot denotes a hole.
+///
+/// Drop the block before descending to a child. Changes must go through
+/// `edit_indirect` so they share the owning inode's writeback policy.
+struct LockedIndirectBlock(LockedCachePage);
+
+impl LockedIndirectBlock {
+    fn read_bid(&self, slot: usize) -> Result<Ext4Bid> {
+        Ok(self.0.read_val(Self::slot_offset(slot))?)
+    }
+
+    fn write_bid(&self, slot: usize, bid: Ext4Bid) -> Result<()> {
+        Ok(self.0.write_val(Self::slot_offset(slot), &bid)?)
+    }
+
+    fn slot_offset(slot: usize) -> usize {
+        debug_assert!(slot < PTRS_PER_BLOCK);
+        slot * size_of::<Ext4Bid>()
+    }
+
+    fn children(&self, first: usize) -> Result<Vec<Ext4Bid>> {
+        let mut children = Vec::new();
+        for slot in first..PTRS_PER_BLOCK {
+            let child = self.read_bid(slot)?;
+            if child != 0 {
+                children.push(child);
+            }
+        }
+        Ok(children)
     }
 }
 
@@ -885,9 +976,9 @@ pub(in inode) enum ResolvedBlockRange {
     NewlyAllocated(Range<Ext4Bid>),
 }
 
-/// Full block-pointer path from `i_block[]` to a logical data block.
+/// Full pointer path from the inode to a logical data block.
 ///
-/// `slots[0]` is always the slot in the inode's `i_block[]` array.
+/// `slots[0]` selects a block pointer in the inode.
 /// `slots[1..num_levels]` are the successive slots inside indirect
 /// blocks, from outermost to innermost.
 #[derive(Clone, Copy, Debug)]
@@ -943,7 +1034,7 @@ impl BlockPointerPath {
     }
 }
 
-/// Traversal state from an inode's `i_block[]` array to a logical data block.
+/// Traversal state for the pointer path from the inode to a logical data block.
 ///
 /// The state combines the slot path selected by the logical block index with
 /// the block IDs observed in the on-disk pointer chain.
@@ -952,23 +1043,23 @@ impl BlockPointerPath {
 ///
 /// ```text
 ///   Logical block 0..11 (direct):
-///     levels=1:  i_block[0..12]  →  data block
+///     levels=1:  inode slots 0–11  →  data block
 ///
 ///   Logical block 12..1035 (single indirect):
-///     levels=2:  i_block[12]  →  indirect[slot]  →  data block
+///     levels=2:  inode slot 12  →  indirect[slot]  →  data block
 ///
 ///   Logical block 1036..1049611 (double indirect):
-///     levels=3:  i_block[13]  →  L1[a]  →  L2[b]  →  data block
+///     levels=3:  inode slot 13  →  L1[a]  →  L2[b]  →  data block
 ///
 ///   Logical block 1049612..1074791435 (triple indirect):
-///     levels=4:  i_block[14]  →  L1[a]  →  L2[b]  →  L3[c]  →  data block
+///     levels=4:  inode slot 14  →  L1[a]  →  L2[b]  →  L3[c]  →  data block
 /// ```
 ///
-/// `level` is a 0-based index into this chain: level 0 is always the inode
-/// `i_block[]` slot, and levels 1.. are successive indirect-block slots.
+/// Level zero selects the inode slot. Each subsequent level selects a slot
+/// in the next indirect block.
 #[derive(Debug)]
 struct BlockPointerWalk {
-    /// Slot path from inode `i_block[]` to the target logical block.
+    /// Slot path from the inode to the target logical block.
     ///
     /// This is pure addressing metadata; physical block numbers read while
     /// following the path are recorded in `visited_entries`.
@@ -983,7 +1074,7 @@ struct BlockPointerWalk {
 }
 
 impl BlockPointerWalk {
-    /// Returns the root slot in inode `i_block[]`.
+    /// Returns the inode slot where this path begins.
     fn root_slot(&self) -> u32 {
         self.path.slots[0]
     }
@@ -991,12 +1082,6 @@ impl BlockPointerWalk {
     /// Returns whether this walk names an inline direct data-block slot.
     fn is_direct_data_block(&self) -> bool {
         self.root_slot() < 12
-    }
-
-    /// Returns the total number of levels in the pointer chain.
-    #[cfg(ktest)]
-    fn num_levels(&self) -> usize {
-        self.path.num_levels
     }
 
     /// Returns the slot at the given level of the block pointer tree.
@@ -1076,19 +1161,18 @@ impl BlockPointerWalk {
 }
 
 /// Rollback guard for metadata and data blocks allocated through the block-pointer tree.
-#[derive(Debug)]
-struct BlockAllocGuard<'a> {
-    fs: &'a Ext4,
+struct BlockAllocGuard<'a, 'fs> {
+    update: &'a mut MetadataUpdate<'fs>,
     indirect_blocks: Vec<Ext4Bid>,
     data_blocks: Range<Ext4Bid>,
     committed: bool,
 }
 
-impl<'a> BlockAllocGuard<'a> {
-    fn new(fs: &'a Ext4, indirect_blocks: u32) -> Self {
+impl<'a, 'fs> BlockAllocGuard<'a, 'fs> {
+    fn new(update: &'a mut MetadataUpdate<'fs>, nr_indirect_blocks: u32) -> Self {
         Self {
-            fs,
-            indirect_blocks: Vec::with_capacity(indirect_blocks as usize),
+            update,
+            indirect_blocks: Vec::with_capacity(nr_indirect_blocks as usize),
             data_blocks: Range { start: 0, end: 0 },
             committed: false,
         }
@@ -1103,19 +1187,21 @@ impl<'a> BlockAllocGuard<'a> {
         self.data_blocks = data_blocks;
     }
 
-    fn commit(&mut self) {
+    fn commit(mut self) -> Range<Ext4Bid> {
         self.committed = true;
+        self.data_blocks.clone()
     }
 }
 
-impl Drop for BlockAllocGuard<'_> {
+impl Drop for BlockAllocGuard<'_, '_> {
     fn drop(&mut self) {
         if self.committed {
             return;
         }
 
         for &bid in self.indirect_blocks.iter() {
-            if let Err(err) = self.fs.free_blocks(bid, 1) {
+            if let Err(err) = self.update.free_blocks(bid, 1) {
+                self.update.abort_journal();
                 error!(
                     "failed to free indirect block {} in rollback: {:?}",
                     bid, err
@@ -1127,9 +1213,10 @@ impl Drop for BlockAllocGuard<'_> {
             return;
         }
         let free_result = self
-            .fs
+            .update
             .free_blocks(self.data_blocks.start, self.data_blocks.len() as u32);
         if let Err(err) = free_result {
+            self.update.abort_journal();
             error!("failed to free data blocks in rollback: {:?}", err);
         }
     }
@@ -1149,7 +1236,7 @@ mod test {
     };
 
     fn alloc_single_block(tree: &mut BlockPtrTree, fs: &Ext4, iblock: Iblock) -> Result<Ext4Bid> {
-        let step = tree.resolve_block_range(fs, iblock, 1)?;
+        let step = tree.resolve_block_range(&mut fs.unjournaled_update(), iblock, 1)?;
         let range = match step {
             ResolvedBlockRange::Existing(r) | ResolvedBlockRange::NewlyAllocated(r) => r,
         };
@@ -1181,12 +1268,9 @@ mod test {
     fn make_block_ptr_tree(
         block_ptrs: [u32; RAW_BLOCK_PTRS_LEN],
         sector_count: u32,
-        fs: &Arc<Ext4>,
+        fs: &Ext4,
     ) -> BlockPtrTree {
-        BlockPtrTree::new(
-            RawBlockPtrs::new(sector_count, block_ptrs),
-            Arc::downgrade(fs),
-        )
+        BlockPtrTree::new(fs, RawBlockPtrs::new(sector_count, block_ptrs))
     }
 
     #[ktest]
@@ -1218,7 +1302,7 @@ mod test {
         write_indirect_ptr(disk.as_ref(), triple_l3_bid, 4, triple_data_bid);
 
         let mut block_ptrs = [0u32; RAW_BLOCK_PTRS_LEN];
-        block_ptrs[0] = 11;
+        block_ptrs[0] = 50;
         block_ptrs[12] = indirect_bid;
         block_ptrs[13] = double_l1_bid;
         block_ptrs[14] = triple_l1_bid;
@@ -1226,49 +1310,49 @@ mod test {
 
         // Cover exact transition boundaries across all block-pointer tree levels.
         let direct_walk = block_ptr_tree.walk_at(0).unwrap();
-        assert_eq!(direct_walk.num_levels(), 1);
+        assert_eq!(direct_walk.path.num_levels, 1);
         assert_eq!(direct_walk.root_slot(), 0);
         assert_eq!(direct_walk.max_blocks_in_leaf(u32::MAX), 12);
 
         let direct_last_walk = block_ptr_tree.walk_at(11).unwrap();
-        assert_eq!(direct_last_walk.num_levels(), 1);
+        assert_eq!(direct_last_walk.path.num_levels, 1);
         assert_eq!(direct_last_walk.root_slot(), 11);
         assert_eq!(direct_last_walk.max_blocks_in_leaf(u32::MAX), 1);
 
         let indirect_first_walk = block_ptr_tree.walk_at(12).unwrap();
-        assert_eq!(indirect_first_walk.num_levels(), 2);
+        assert_eq!(indirect_first_walk.path.num_levels, 2);
         assert_eq!(indirect_first_walk.root_slot(), 12);
         assert_eq!(indirect_first_walk.slot_at(1), 0);
 
         let indirect_walk = block_ptr_tree.walk_at(12 + indirect_index).unwrap();
-        assert_eq!(indirect_walk.num_levels(), 2);
+        assert_eq!(indirect_walk.path.num_levels, 2);
         assert_eq!(indirect_walk.root_slot(), 12);
         assert_eq!(indirect_walk.slot_at(1), indirect_index);
 
         let indirect_last_iblock = 12 + ptrs - 1;
         let indirect_last_walk = block_ptr_tree.walk_at(indirect_last_iblock).unwrap();
-        assert_eq!(indirect_last_walk.num_levels(), 2);
+        assert_eq!(indirect_last_walk.path.num_levels, 2);
         assert_eq!(indirect_last_walk.root_slot(), 12);
         assert_eq!(indirect_last_walk.slot_at(1), ptrs - 1);
         assert_eq!(indirect_last_walk.max_blocks_in_leaf(u32::MAX), 1);
 
         let first_double_iblock = 12 + ptrs;
         let first_double_walk = block_ptr_tree.walk_at(first_double_iblock).unwrap();
-        assert_eq!(first_double_walk.num_levels(), 3);
+        assert_eq!(first_double_walk.path.num_levels, 3);
         assert_eq!(first_double_walk.root_slot(), 13);
         assert_eq!(first_double_walk.slot_at(1), 0);
         assert_eq!(first_double_walk.slot_at(2), 0);
 
         let double_iblock = 12 + ptrs + (3 << ptrs_bits) + 4;
         let double_walk = block_ptr_tree.walk_at(double_iblock).unwrap();
-        assert_eq!(double_walk.num_levels(), 3);
+        assert_eq!(double_walk.path.num_levels, 3);
         assert_eq!(double_walk.root_slot(), 13);
         assert_eq!(double_walk.slot_at(1), 3);
         assert_eq!(double_walk.slot_at(2), 4);
 
         let first_triple_iblock = 12 + ptrs + double_blocks;
         let first_triple_walk = block_ptr_tree.walk_at(first_triple_iblock).unwrap();
-        assert_eq!(first_triple_walk.num_levels(), 4);
+        assert_eq!(first_triple_walk.path.num_levels, 4);
         assert_eq!(first_triple_walk.root_slot(), 14);
         assert_eq!(first_triple_walk.slot_at(1), 0);
         assert_eq!(first_triple_walk.slot_at(2), 0);
@@ -1277,14 +1361,14 @@ mod test {
         let triple_iblock =
             12 + ptrs + double_blocks + (2 << (ptrs_bits * 2)) + (3 << ptrs_bits) + 4;
         let triple_walk = block_ptr_tree.walk_at(triple_iblock).unwrap();
-        assert_eq!(triple_walk.num_levels(), 4);
+        assert_eq!(triple_walk.path.num_levels, 4);
         assert_eq!(triple_walk.root_slot(), 14);
         assert_eq!(triple_walk.slot_at(1), 2);
         assert_eq!(triple_walk.slot_at(2), 3);
         assert_eq!(triple_walk.slot_at(3), 4);
 
         // Verify block lookup resolves direct/indirect/double/triple chains.
-        assert_eq!(block_ptr_tree.lookup_block(0).unwrap(), Some(11));
+        assert_eq!(block_ptr_tree.lookup_block(0).unwrap(), Some(50));
         assert_eq!(block_ptr_tree.lookup_block(1).unwrap(), None);
         assert_eq!(
             block_ptr_tree.lookup_block(12 + indirect_index).unwrap(),
@@ -1312,14 +1396,12 @@ mod test {
         write_indirect_ptr(disk.as_ref(), indirect_bid, 3, 90);
 
         let mut block_ptrs = [0u32; RAW_BLOCK_PTRS_LEN];
-        block_ptrs[0] = 11;
-        block_ptrs[1] = 12;
-        block_ptrs[2] = 13;
+        block_ptrs[..3].copy_from_slice(&[50, 51, 52]);
         block_ptrs[12] = indirect_bid;
         let block_ptr_tree = make_block_ptr_tree(block_ptrs, 0, &f.fs);
 
-        assert_eq!(block_ptr_tree.lookup_block_range(0, 4).unwrap(), 11..14);
-        assert_eq!(block_ptr_tree.lookup_block(0).unwrap(), Some(11));
+        assert_eq!(block_ptr_tree.lookup_block_range(0, 4).unwrap(), 50..53);
+        assert_eq!(block_ptr_tree.lookup_block(0).unwrap(), Some(50));
         assert_eq!(block_ptr_tree.lookup_block_range(12, 4).unwrap(), 70..73);
         assert_eq!(block_ptr_tree.lookup_block_range(15, 4).unwrap(), 90..91);
         assert!(block_ptr_tree.lookup_block_range(3, 4).unwrap().is_empty());
@@ -1494,6 +1576,7 @@ mod test {
 
         // Once the first-level child exists, a zero second-level child narrows
         // the hole to the remaining slots in that leaf subtree.
+        f.evict_metadata(triple_l1_bid);
         let triple_l2_bid = 43u32;
         write_indirect_ptr(disk.as_ref(), triple_l1_bid, 2, triple_l2_bid);
         write_indirect_ptr(disk.as_ref(), triple_l2_bid, 3, 0);
@@ -1516,10 +1599,14 @@ mod test {
 
         let mut block_ptr_tree = make_block_ptr_tree([0u32; RAW_BLOCK_PTRS_LEN], 0, &f.fs);
         let free_before = ext2.super_block().read_state().free_blocks_count();
-        block_ptr_tree.allocate_range(ext2, 0, 3).unwrap();
+        block_ptr_tree
+            .allocate_range(&mut ext2.unjournaled_update(), 0, 3)
+            .unwrap();
         let allocated_range = block_ptr_tree.lookup_block_range(0, 3).unwrap();
         // Reusing an already mapped interval must not allocate it again.
-        block_ptr_tree.allocate_range(ext2, 0, 3).unwrap();
+        block_ptr_tree
+            .allocate_range(&mut ext2.unjournaled_update(), 0, 3)
+            .unwrap();
         let free_after = ext2.super_block().read_state().free_blocks_count();
 
         assert_eq!(allocated_range.end - allocated_range.start, 3);
@@ -1540,7 +1627,12 @@ mod test {
             allocated_range.clone()
         );
         assert_eq!(
-            expect_existing(block_ptr_tree.resolve_block_range(ext2, 0, 1).unwrap()).start,
+            expect_existing(
+                block_ptr_tree
+                    .resolve_block_range(&mut ext2.unjournaled_update(), 0, 1)
+                    .unwrap()
+            )
+            .start,
             allocated_range.start
         );
         assert_eq!(
@@ -1550,7 +1642,9 @@ mod test {
         assert_eq!(free_before - free_after, 3);
 
         // Extend an existing prefix across the direct/indirect boundary.
-        block_ptr_tree.allocate_range(ext2, 2, 14).unwrap();
+        block_ptr_tree
+            .allocate_range(&mut ext2.unjournaled_update(), 2, 14)
+            .unwrap();
         for iblock in 0..14 {
             assert!(block_ptr_tree.lookup_block(iblock).unwrap().is_some());
         }
@@ -1578,9 +1672,14 @@ mod test {
 
         let mut block_ptr_tree = make_block_ptr_tree([0u32; RAW_BLOCK_PTRS_LEN], 0, &f.fs);
         let free_before = ext2.super_block().read_state().free_blocks_count();
-        let allocated_range =
-            expect_allocated(block_ptr_tree.resolve_block_range(ext2, 12, 4).unwrap());
-        block_ptr_tree.allocate_range(ext2, 12, 16).unwrap();
+        let allocated_range = expect_allocated(
+            block_ptr_tree
+                .resolve_block_range(&mut ext2.unjournaled_update(), 12, 4)
+                .unwrap(),
+        );
+        block_ptr_tree
+            .allocate_range(&mut ext2.unjournaled_update(), 12, 16)
+            .unwrap();
         let free_after = ext2.super_block().read_state().free_blocks_count();
 
         assert_ne!(block_ptr_tree.raw_block_ptrs.block_ptrs[12], 0);
@@ -1628,7 +1727,10 @@ mod test {
         alloc_single_block(&mut block_ptr_tree, ext2, first_double_iblock + 1).unwrap();
         alloc_single_block(&mut block_ptr_tree, ext2, first_double_iblock + 2).unwrap();
 
-        block_ptr_tree.truncate_to_byte_len(ext2, (first_double_iblock as usize + 1) * BLOCK_SIZE);
+        block_ptr_tree.truncate_to_byte_len(
+            &mut ext2.unjournaled_update(),
+            (first_double_iblock as usize + 1) * BLOCK_SIZE,
+        );
         assert!(
             block_ptr_tree
                 .lookup_block(first_double_iblock)
@@ -1668,7 +1770,7 @@ mod test {
         assert_ne!(block_ptr_tree.raw_block_ptrs.block_ptrs[13], 0);
         assert_ne!(block_ptr_tree.raw_block_ptrs.block_ptrs[14], 0);
 
-        block_ptr_tree.truncate_to_byte_len(ext2, 0);
+        block_ptr_tree.truncate_to_byte_len(&mut ext2.unjournaled_update(), 0);
         assert_eq!(block_ptr_tree.raw_block_ptrs.block_ptrs[12], 0);
         assert_eq!(block_ptr_tree.raw_block_ptrs.block_ptrs[13], 0);
         assert_eq!(block_ptr_tree.raw_block_ptrs.block_ptrs[14], 0);
@@ -1705,7 +1807,7 @@ mod test {
         );
 
         let free_before = ext2.super_block().read_state().free_blocks_count();
-        block_ptr_tree.free_block_subtree(ext2, root, 3);
+        block_ptr_tree.free_block_subtree(&mut ext2.unjournaled_update(), root, 3);
         block_ptr_tree.raw_block_ptrs.block_ptrs[14] = 0;
         let free_after = ext2.super_block().read_state().free_blocks_count();
 

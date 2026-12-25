@@ -5,43 +5,17 @@
 use ostd::mm::io::util::HasVmReaderWriter;
 
 use super::{
-    AllocationMode, ExtentTree, RawBlockPtrs, SECTORS_PER_BLOCK,
-    cache::READ_BATCH_NODES,
+    AllocationMode, ExtentTree, MappingChange, RawBlockPtrs, SECTORS_PER_BLOCK,
     node::{
         EXTERNAL_NODE_CAPACITY, Extent, ExtentIdx, ExtentNode, INLINE_NODE_CAPACITY,
         MAX_EXTENT_DEPTH, MAX_INITIALIZED_EXTENT_LEN, MAX_UNWRITTEN_EXTENT_LEN, NodeEntries,
     },
     path::{ExtentMappingRange, ExtentPath},
 };
-use crate::fs::fs_impls::ext4::{fs::Ext4, prelude::*};
-
-/// A candidate mapping that owns its newly allocated blocks until accepted.
-///
-/// Dropping an unaccepted candidate attempts to release those blocks and logs
-/// cleanup failures.
-pub(in block_mapping) struct PreparedUpdate<'a> {
-    root: ExtentNode,
-    nodes: BTreeMap<Ext4Bid, Arc<ExtentNode>>,
-    removed: Vec<Ext4Bid>,
-    retired: Vec<Range<Ext4Bid>>,
-    allocations: AllocatedBlocks<'a>,
-    sectors: u32,
-    invalidated: Range<Iblock>,
-}
-
-/// Newly allocated blocks released on drop unless their mapping is accepted.
-struct AllocatedBlocks<'a> {
-    fs: &'a Ext4,
-    goal: Option<Ext4Bid>,
-    ranges: Vec<Range<Ext4Bid>>,
-}
-
-/// The effect of suffix pruning on one node.
-enum PruneResult {
-    Unchanged,
-    Removed,
-    Replaced(ExtentNode),
-}
+use crate::{
+    fs::fs_impls::ext4::{fs::Ext4, journal::MetadataUpdate, prelude::*, utils},
+    vm::page_cache::{CachePage, CachePageExt},
+};
 
 impl ExtentTree {
     /// Ensures the range is allocated and initialized, allocating zeroed blocks
@@ -140,19 +114,15 @@ impl ExtentTree {
 
     /// Stages changed nodes, propagating only new indexes or changed first keys.
     fn finish_leaf_update(
-        &self,
-        path: &ExtentPath,
-        update: &mut PreparedUpdate<'_>,
-        mut node: ExtentNode,
+        mut path: ExtentPath,
+        pending: &mut PendingExtentUpdate<'_, '_>,
     ) -> Result<()> {
-        let mut carry = None;
-        for (level_index, level) in path.levels.iter().enumerate().rev() {
-            if node.depth != level.node.depth {
-                unreachable!();
-            }
+        while let Some(level) = path.levels.pop() {
+            let mut node = level.node;
             if let Some(bid) = level.bid {
+                let mut carry = None;
                 if node.len() > node.capacity {
-                    let right_bid = update.metadata_block()?;
+                    let right_bid = pending.alloc_node_block()?;
                     let middle = node.len() / 2;
                     let right_entries = match &mut node.entries {
                         NodeEntries::Leaf(e) => NodeEntries::Leaf(e.split_off(middle)),
@@ -166,26 +136,22 @@ impl ExtentTree {
                     debug_assert!(node.len() <= node.capacity);
                     debug_assert!(right.len() <= right.capacity);
                     carry = Some(ExtentIdx::new(right.first_key().unwrap(), right_bid));
-                    update.nodes.insert(right_bid, Arc::new(right));
+                    pending.nodes.insert(right_bid, right);
                 }
                 let key = node.first_key().unwrap();
-                update.nodes.insert(bid, Arc::new(node));
-                let parent = &path.levels[level_index - 1];
-                let NodeEntries::Index(entries) = &parent.node.entries else {
+                pending.nodes.insert(bid, node);
+                let parent = path.levels.last_mut().unwrap();
+                let NodeEntries::Index(entries) = &mut parent.node.entries else {
                     unreachable!()
                 };
                 let key_changed = entries[parent.slot].block() != key;
                 if !key_changed && carry.is_none() {
                     break;
                 }
-                node = (*parent.node).clone();
-                let NodeEntries::Index(entries) = &mut node.entries else {
-                    unreachable!()
-                };
                 if key_changed {
                     entries[parent.slot] = ExtentIdx::new(key, bid);
                 }
-                if let Some(index) = carry.take() {
+                if let Some(index) = carry {
                     entries.insert(parent.slot + 1, index);
                 }
             } else {
@@ -193,18 +159,18 @@ impl ExtentTree {
                     if node.depth == MAX_EXTENT_DEPTH {
                         return Err(errno!(EFBIG, "extent tree depth limit reached"));
                     }
-                    let bid = update.metadata_block()?;
+                    let bid = pending.alloc_node_block()?;
                     let key = node.first_key().unwrap();
                     node.capacity = EXTERNAL_NODE_CAPACITY;
                     let depth = node.depth + 1;
-                    update.nodes.insert(bid, Arc::new(node));
+                    pending.nodes.insert(bid, node);
                     node = ExtentNode {
                         depth,
                         capacity: INLINE_NODE_CAPACITY,
                         entries: NodeEntries::Index(vec![ExtentIdx::new(key, bid)]),
                     };
                 }
-                update.root = node;
+                pending.root = node;
                 break;
             }
         }
@@ -434,51 +400,213 @@ impl ExtentTree {
         })
     }
 
-    fn validate_update(&self, update: &PreparedUpdate<'_>) -> Result<()> {
-        update.root.validate_addresses(update.allocations.fs)?;
-        for node in update.nodes.values() {
-            node.validate_addresses(update.allocations.fs)?;
+    fn accept_update(&mut self, mut pending: PendingExtentUpdate<'_, '_>) -> Result<()> {
+        pending.validate_and_reserve_node_pages()?;
+        self.accept_validated_update(pending)
+    }
+
+    fn accept_validated_update(&mut self, mut pending: PendingExtentUpdate<'_, '_>) -> Result<()> {
+        for bid in &pending.removed_node_bids {
+            pending.update.retire_metadata_block(*bid)?;
         }
-        Ok(())
-    }
-
-    fn accept_update(&mut self, update: PreparedUpdate<'_>) -> Result<()> {
-        self.validate_update(&update)?;
-        self.accept_validated_update(update)
-    }
-
-    fn accept_validated_update(&mut self, mut update: PreparedUpdate<'_>) -> Result<()> {
-        *self.root_cache.get_mut() = Some(Arc::new(update.root.clone()));
         // Splits and merges preserve mappings outside the logical edit span.
         self.lookup_cache
             .lock()
-            .invalidate(update.invalidated.clone());
-        for bid in &update.removed {
-            self.node_cache.remove(*bid);
+            .invalidate(pending.invalidated_range.clone());
+        for bid in &pending.removed_node_bids {
+            self.dirty_nodes.remove(bid);
         }
-        for (bid, node) in core::mem::take(&mut update.nodes) {
-            self.node_cache.stage(bid, node);
+        for reserved in pending.reserved_pages.drain(..) {
+            let page = reserved.page.lock();
+            let bid = page.metadata().index() as Ext4Bid;
+            let node = &pending.nodes[&bid];
+            debug_assert!(page.is_attached() && page.state().is_managed_dirty());
+            node.write_page(&page);
+            if !pending.update.is_journaled() {
+                self.dirty_nodes.insert(bid, node.depth);
+            }
         }
         let mut root = [0u32; super::RAW_BLOCK_PTRS_LEN];
-        update.root.write_into(root.as_mut_bytes());
+        pending.root.write_into(root.as_mut_bytes());
         // Leaf-only edits need not dirty inode metadata when neither the root
         // nor sector accounting changes.
         if self.raw_block_ptrs.block_ptrs != root
-            || self.raw_block_ptrs.sector_count != update.sectors
+            || self.raw_block_ptrs.sector_count != pending.sectors
         {
-            *self.raw_block_ptrs = RawBlockPtrs::new(update.sectors, root);
+            *self.raw_block_ptrs = RawBlockPtrs::new(pending.sectors, root);
         }
         // All new blocks now belong to this mapping. Drop must not release them.
-        update.allocations.ranges.clear();
-        for range in update.retired {
-            update
-                .allocations
-                .fs
+        pending.allocated.clear();
+        for range in &pending.blocks_to_free {
+            pending
+                .update
                 .free_blocks(range.start, range.end - range.start)?;
         }
         Ok(())
     }
 }
+
+/// A candidate mapping that owns its newly allocated blocks until accepted.
+///
+/// Dropping an unaccepted candidate attempts to release those blocks and logs
+/// cleanup failures.
+pub(in block_mapping) struct PendingExtentUpdate<'a, 'fs> {
+    root: ExtentNode,
+    nodes: BTreeMap<Ext4Bid, ExtentNode>,
+    sectors: u32,
+    invalidated_range: Range<Iblock>,
+    /// Newly allocated physical ranges to free if the candidate is discarded.
+    allocated: Vec<Range<Ext4Bid>>,
+    /// External nodes whose cached and journaled images must be retired.
+    removed_node_bids: Vec<Ext4Bid>,
+    /// Data and node blocks to free only after publishing the new mapping.
+    blocks_to_free: Vec<Range<Ext4Bid>>,
+    reserved_pages: Vec<ReservedNodePage>,
+    allocation_goal: Option<Ext4Bid>,
+    update: &'a mut MetadataUpdate<'fs>,
+}
+
+impl<'a, 'fs> PendingExtentUpdate<'a, 'fs> {
+    fn new(update: &'a mut MetadataUpdate<'fs>, root: ExtentNode, sectors: u32) -> Self {
+        Self {
+            root,
+            nodes: BTreeMap::new(),
+            sectors,
+            invalidated_range: 0..Iblock::MAX,
+            allocated: Vec::new(),
+            removed_node_bids: Vec::new(),
+            blocks_to_free: Vec::new(),
+            reserved_pages: Vec::new(),
+            allocation_goal: None,
+            update,
+        }
+    }
+
+    fn allocate(&mut self, count: u32, goal: Option<Ext4Bid>) -> Result<Range<Ext4Bid>> {
+        let goal = goal
+            .or(self.allocation_goal)
+            .unwrap_or_else(|| self.update.fs.extent_allocation_goal());
+        let range = self.update.alloc_blocks(count, goal)?;
+        self.allocation_goal = Some(range.end);
+        self.allocated.push(range.clone());
+        Ok(range)
+    }
+
+    /// Validates the candidate and reserves write access to its external nodes.
+    ///
+    /// The pages stay attached while the mapping lock is released for a
+    /// file cache resize. Their contents change only when the candidate is accepted.
+    fn validate_and_reserve_node_pages(&mut self) -> Result<()> {
+        let update = &mut *self.update;
+        self.root.validate_addresses(update.fs)?;
+        for node in self.nodes.values() {
+            node.validate_addresses(update.fs)?;
+        }
+        for &bid in self.nodes.keys() {
+            let is_new_block = self.allocated.iter().any(|range| range.contains(&bid));
+            let page = if is_new_block {
+                update.fs.lock_new_metadata_page(bid)?
+            } else {
+                update.fs.lock_metadata_page(bid)?
+            };
+            let restore_clean_on_rollback =
+                !update.is_journaled() && !page.state().is_managed_dirty();
+            if update.is_journaled() {
+                // Reserve write access for every node before publishing any
+                // bytes. The active handle excludes commit until publication.
+                update
+                    .edit(&page, |_| ())
+                    .inspect_err(|_| update.abort_journal())?;
+            } else if restore_clean_on_rollback {
+                page.wait_until_finish_writing_back();
+                page.set_managed_dirty();
+            }
+            self.reserved_pages.push(ReservedNodePage {
+                page: page.unlock(),
+                is_new_block,
+                restore_clean_on_rollback,
+            });
+        }
+        Ok(())
+    }
+
+    fn alloc_node_block(&mut self) -> Result<Ext4Bid> {
+        Ok(self.allocate(1, None)?.start)
+    }
+
+    fn retire_node(&mut self, bid: Ext4Bid) {
+        self.nodes.remove(&bid);
+        self.removed_node_bids.push(bid);
+        self.blocks_to_free.push(bid..bid + 1);
+    }
+
+    fn account(&mut self, old: u32) -> Result<()> {
+        let added: u64 = self
+            .allocated
+            .iter()
+            .map(|r| u64::from(r.end - r.start))
+            .sum();
+        let removed: u64 = self
+            .blocks_to_free
+            .iter()
+            .map(|r| u64::from(r.end - r.start))
+            .sum();
+        let sectors = i128::from(old)
+            + (i128::from(added) - i128::from(removed)) * i128::from(SECTORS_PER_BLOCK);
+        self.sectors = u32::try_from(sectors)
+            .map_err(|_| errno!(EOVERFLOW, "extent sector accounting overflow"))?;
+        Ok(())
+    }
+}
+
+impl Drop for PendingExtentUpdate<'_, '_> {
+    fn drop(&mut self) {
+        for reserved in self.reserved_pages.drain(..) {
+            if reserved.is_new_block {
+                let bid = reserved.page.metadata().index() as Ext4Bid;
+                if let Err(err) = self.update.retire_metadata_block(bid) {
+                    warn!(
+                        "failed to discard unaccepted extent node {}: {:?}",
+                        bid, err
+                    );
+                }
+            } else if reserved.restore_clean_on_rollback {
+                reserved.page.lock().clear_managed_dirty();
+            }
+        }
+        for range in &self.allocated {
+            if let Err(error) = self
+                .update
+                .free_blocks(range.start, range.end - range.start)
+            {
+                self.update.abort_journal();
+                warn!(
+                    "failed to release unaccepted extent blocks {:?}: {:?}",
+                    range, error
+                );
+            }
+        }
+    }
+}
+
+/// An external node page held for a candidate mapping until publication or rollback.
+struct ReservedNodePage {
+    page: CachePage,
+    /// Whether rollback must discard the page along with its newly allocated block.
+    is_new_block: bool,
+    /// For an existing page, whether rollback must restore its clean state.
+    restore_clean_on_rollback: bool,
+}
+
+/// The effect of suffix pruning on one node.
+enum PruneResult {
+    Unchanged,
+    Removed,
+    Replaced(ExtentNode),
+}
+
+// Bound sibling I/O to 128 KiB at a time.
+const READ_BATCH_NODES: usize = 32;
 
 pub(super) const ZERO_BATCH_BLOCKS: usize = 256;
 
@@ -519,81 +647,6 @@ fn zero_new_blocks(fs: &Ext4, block_range: &Range<Ext4Bid>) -> Result<()> {
         start += blocks as u32;
     }
     Ok(())
-}
-
-impl<'a> AllocatedBlocks<'a> {
-    fn new(fs: &'a Ext4) -> Self {
-        Self {
-            fs,
-            goal: None,
-            ranges: Vec::new(),
-        }
-    }
-    fn allocate(&mut self, count: u32, goal: Option<Ext4Bid>) -> Result<Range<Ext4Bid>> {
-        let goal = goal
-            .or(self.goal)
-            .unwrap_or_else(|| self.fs.extent_allocation_goal());
-        let range = self.fs.alloc_blocks(count, goal)?;
-        self.goal = Some(range.end);
-        self.ranges.push(range.clone());
-        Ok(range)
-    }
-}
-
-impl Drop for AllocatedBlocks<'_> {
-    fn drop(&mut self) {
-        for range in &self.ranges {
-            if let Err(error) = self.fs.free_blocks(range.start, range.end - range.start) {
-                warn!(
-                    "failed to release unaccepted extent blocks {:?}: {:?}",
-                    range, error
-                );
-            }
-        }
-    }
-}
-
-impl<'a> PreparedUpdate<'a> {
-    fn new(fs: &'a Ext4, root: ExtentNode, sectors: u32) -> Self {
-        Self {
-            root,
-            nodes: BTreeMap::new(),
-            removed: Vec::new(),
-            retired: Vec::new(),
-            allocations: AllocatedBlocks::new(fs),
-            sectors,
-            invalidated: 0..Iblock::MAX,
-        }
-    }
-
-    fn metadata_block(&mut self) -> Result<Ext4Bid> {
-        Ok(self.allocations.allocate(1, None)?.start)
-    }
-
-    fn retire_node(&mut self, bid: Ext4Bid) {
-        self.nodes.remove(&bid);
-        self.removed.push(bid);
-        self.retired.push(bid..bid + 1);
-    }
-
-    fn account(&mut self, old: u32) -> Result<()> {
-        let added: u64 = self
-            .allocations
-            .ranges
-            .iter()
-            .map(|r| u64::from(r.end - r.start))
-            .sum();
-        let removed: u64 = self
-            .retired
-            .iter()
-            .map(|r| u64::from(r.end - r.start))
-            .sum();
-        let sectors = i128::from(old)
-            + (i128::from(added) - i128::from(removed)) * i128::from(SECTORS_PER_BLOCK);
-        self.sectors = u32::try_from(sectors)
-            .map_err(|_| errno!(EOVERFLOW, "extent sector accounting overflow"))?;
-        Ok(())
-    }
 }
 
 #[cfg(ktest)]

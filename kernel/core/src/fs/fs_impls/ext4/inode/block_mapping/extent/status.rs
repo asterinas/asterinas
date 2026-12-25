@@ -31,6 +31,11 @@ impl LookupCache {
     }
 
     pub(super) fn covers_initialized(&self, range: Range<Iblock>) -> bool {
+        if let Some(extent) = self.last.lookup(range.start)
+            && extent.logical_end() >= u64::from(range.end)
+        {
+            return !extent.is_unwritten();
+        }
         self.status.covers_initialized(range)
     }
 
