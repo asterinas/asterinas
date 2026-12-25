@@ -49,7 +49,11 @@ GDB_PROFILE_INTERVAL ?= 0.1
 # Here are the options for the auto test feature.
 AUTO_TEST ?= none
 # Specify whether to build conformance tests under `test/initramfs/src/conformance`.
+ifeq ($(AUTO_TEST), conformance)
+ENABLE_CONFORMANCE_TEST := true
+else
 ENABLE_CONFORMANCE_TEST ?= false
+endif
 CONFORMANCE_TEST_SUITE ?= ltp
 CONFORMANCE_TEST_WORKDIR ?= /tmp
 # Comma-separated extra blocklists for conformance runners.
@@ -126,6 +130,8 @@ DEV_TRUSTED_PUBLIC_KEY ?= aster-nixos-dev.cachix.org-1:xrCbE2flfliFTQCY/2HeJoT2t
 
 # ========================= End of Makefile options. ==========================
 
+include test/initramfs/ext4.mk
+
 export OSDK_TARGET_ARCH=$(TARGET_ARCH)
 
 SHELL := /bin/bash
@@ -144,7 +150,6 @@ endif
 CARGO_OSDK_TEST_ARGS :=
 
 ifeq ($(AUTO_TEST), conformance)
-ENABLE_CONFORMANCE_TEST := true
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="CONFORMANCE_TEST_SUITE=$(CONFORMANCE_TEST_SUITE)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="CONFORMANCE_TEST_WORKDIR=$(CONFORMANCE_TEST_WORKDIR)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="CONFORMANCE_TEST_EXTRA_BLOCKLISTS=$(CONFORMANCE_TEST_EXTRA_BLOCKLISTS)"

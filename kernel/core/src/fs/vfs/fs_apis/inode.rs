@@ -30,7 +30,7 @@ use crate::{
     },
     security::lsm::hooks as lsm_hooks,
     time::clocks::RealTimeCoarseClock,
-    vm::page_cache::{ErrorRecord, Readahead, VmoHandle},
+    vm::page_cache::{CachePage, ErrorRecord, Readahead, VmoHandle},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -453,6 +453,27 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
     /// Returns the inode's page cache, if it has one.
     fn page_cache(&self) -> Option<VmoHandle> {
         None
+    }
+
+    /// Returns whether a shared write fault must call [`Self::prepare_shared_write`]
+    /// before dirtying a clean page.
+    ///
+    /// The fault handler checks this once per shared write fault. The answer
+    /// must cover all pages of the mapping. Stacked filesystems must forward
+    /// both methods to the inode that supplied the mapped VMO.
+    fn needs_shared_write_preparation(&self) -> bool {
+        false
+    }
+
+    /// Prepares and dirties a file page for writing through a shared mapping.
+    ///
+    /// Called without the page-table lock or page lock when
+    /// [`Self::needs_shared_write_preparation`] returns `true`. Keep the file
+    /// size and block mapping stable while checking attachment and dirtying
+    /// the page under the page lock. The fault handler retries the lookup
+    /// on success, so a detached page can be skipped.
+    fn prepare_shared_write(&self, page: &CachePage) -> Result<()> {
+        Err(errno!(EOPNOTSUPP))
     }
 
     /// Returns the writeback error record to observe for this inode, if exposed.

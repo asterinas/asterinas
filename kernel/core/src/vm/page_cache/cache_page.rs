@@ -9,7 +9,7 @@ use core::{
 use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 use ostd::{
     impl_untyped_frame_meta_for,
-    mm::{Frame, HasPaddr, frame::linked_list::Link},
+    mm::{Frame, HasPaddr, VmIoFill, frame::linked_list::Link},
     sync::WaitQueue,
 };
 
@@ -19,15 +19,19 @@ use crate::prelude::*;
 bitflags! {
     /// The state and auxiliary flags of a cached page.
     ///
-    /// `INITIALIZED`, `DIRTY`, and `EVICTED` encode the page state.
+    /// `INITIALIZED`, `DIRTY`, `MANAGED_DIRTY`, and `EVICTED` encode the page state.
     /// [`LockedCachePage`] holds the page lock (`LOCKED`) during state transitions.
     ///
-    /// | State         | `INITIALIZED` | `DIRTY` | `EVICTED` |
-    /// |---------------|---------------|---------|-----------|
-    /// | Uninitialized | Clear         | Clear   | Clear     |
-    /// | Up to date    | Set           | Clear   | Clear     |
-    /// | Dirty         | Set           | Set     | Clear     |
-    /// | Evicted       | Unchanged     | Clear   | Set       |
+    /// | State         | `INITIALIZED` | `DIRTY` | `MANAGED_DIRTY` | `EVICTED` |
+    /// |---------------|---------------|---------|-----------------|-----------|
+    /// | Uninitialized | Clear         | Clear   | Clear           | Clear     |
+    /// | Up to date    | Set           | Clear   | Clear           | Clear     |
+    /// | Dirty         | Set           | Set     | Clear           | Clear     |
+    /// | Managed dirty | Set           | Clear   | Set             | Clear     |
+    /// | Evicted       | Unchanged     | Clear   | Clear           | Set       |
+    ///
+    /// Setting either dirty flag clears the other in the same atomic update.
+    /// Both dirty states prevent reclaim. Only `DIRTY` allows ordinary writeback.
     ///
     /// Eviction is terminal and preserves `INITIALIZED` so existing readers
     /// can continue to read initialized pages.
@@ -54,7 +58,7 @@ bitflags! {
 
         /// The page is detached or being detached.
         ///
-        /// Set permanently under the page lock once `DIRTY` is clear.
+        /// Set permanently under the page lock once both dirty flags are clear.
         const EVICTED     = 1 << 2;
 
         /// A mutex bit for exclusive page-state transitions.
@@ -75,6 +79,44 @@ bitflags! {
         ///
         /// Set and checked without the page lock.
         const CANCELLED   = 1 << 6;
+
+        /// The cache owner controls writeback of the modified contents.
+        ///
+        /// Ordinary writeback skips the page. The owner can write it back
+        /// directly or mark it `DIRTY` for ordinary writeback.
+        ///
+        /// A managed dirty page **should not** be mapped. Otherwise, a shared
+        /// mapping could remain writable after this flag is set,
+        /// allowing writes to bypass the owner's synchronization.
+        const MANAGED_DIRTY = 1 << 7;
+
+        // Page-state updates must preserve the owner's bits.
+        const _ = OwnerFlags::all().into_page_flags().bits();
+    }
+}
+
+bitflags! {
+    /// Per-page flags defined by the cache owner.
+    ///
+    /// Each page starts with empty flags. Only a [`LockedCachePage`] can access
+    /// them. The owner assigns their meaning and invalidates them as needed,
+    /// including when it changes the page contents.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) struct OwnerFlags: u8 {
+        const _ = !0;
+    }
+}
+
+impl OwnerFlags {
+    // Reserve the high byte of the existing atomic word for the owner.
+    const SHIFT: u32 = u32::BITS - u8::BITS;
+
+    /// Returns a [`PageFlags`] mask with the owner flags in the high byte.
+    ///
+    /// All other bits are zero so callers can set or clear the owner flags
+    /// without changing the page state.
+    const fn into_page_flags(self) -> PageFlags {
+        PageFlags::from_bits_retain((self.bits() as u32) << Self::SHIFT)
     }
 }
 
@@ -107,18 +149,24 @@ impl AtomicPageFlags {
 
 impl PageFlags {
     /// Checks if the page is uninitialized.
-    pub(super) fn is_uninit(self) -> bool {
+    pub(crate) fn is_uninit(self) -> bool {
         !self.contains(Self::INITIALIZED)
     }
 
     /// Checks if the page is initialized, clean, and not evicted.
     pub(super) fn is_up_to_date(self) -> bool {
-        self.contains(Self::INITIALIZED) && !self.intersects(Self::DIRTY | Self::EVICTED)
+        self.contains(Self::INITIALIZED)
+            && !self.intersects(Self::DIRTY | Self::MANAGED_DIRTY | Self::EVICTED)
     }
 
-    /// Checks if the page is marked dirty.
+    /// Checks if the page needs ordinary writeback.
     pub(super) fn is_dirty(self) -> bool {
         self.contains(Self::DIRTY)
+    }
+
+    /// Checks if the owner is withholding this page from ordinary writeback.
+    pub(crate) fn is_managed_dirty(self) -> bool {
+        self.contains(Self::MANAGED_DIRTY)
     }
 
     /// Checks if the page is evicted.
@@ -154,12 +202,12 @@ impl CachePageMeta {
     }
 
     /// Returns the weak owner without extending the lifetime of its contents.
-    pub(super) fn owner(&self) -> &Weak<Vmo> {
+    pub(crate) fn owner(&self) -> &Weak<Vmo> {
         &self.owner
     }
 
     /// Returns the immutable page index within the owner.
-    pub(super) fn index(&self) -> usize {
+    pub(crate) fn index(&self) -> usize {
         self.index
     }
 
@@ -331,8 +379,9 @@ impl CachePageExt for CachePage {
 
 /// A locked cache page that owns its page handle by default.
 ///
-/// The locked page has the exclusive right to perform critical
-/// state transitions (e.g., preparing for I/O).
+/// The lock serializes initialization, dirty-state changes, writeback
+/// submission, and eviction of backed pages. It does not wait for in-flight
+/// writeback or prevent truncation and discard from removing the page.
 ///
 /// Use [`LockedCachePageGuard`] when the lock should borrow an existing
 /// [`CachePage`] instead of taking ownership of it.
@@ -372,6 +421,38 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
         self.page.as_ref().expect("page already taken").borrow()
     }
 
+    /// Returns the owner's flags for this page.
+    pub(crate) fn owner_flags(&self) -> OwnerFlags {
+        let flags = self.metadata().flags.load(Ordering::Relaxed);
+        OwnerFlags::from_bits_retain((flags.bits() >> OwnerFlags::SHIFT) as u8)
+    }
+
+    /// Sets the specified owner flags.
+    pub(crate) fn insert_owner_flags(&self, flags: OwnerFlags) {
+        self.metadata()
+            .flags
+            .fetch_insert(flags.into_page_flags(), Ordering::Relaxed);
+    }
+
+    /// Clears the specified owner flags.
+    pub(crate) fn remove_owner_flags(&self, flags: OwnerFlags) {
+        self.metadata()
+            .flags
+            .fetch_remove(flags.into_page_flags(), Ordering::Relaxed);
+    }
+
+    /// Returns whether a backed page is still attached to its original cache.
+    ///
+    /// Use this after re-locking a retained frame, for example during a
+    /// shared write fault. A positive result holds until unlock only if the
+    /// caller keeps the owner alive and excludes truncation and discard.
+    /// Anonymous pages do not track cancellation.
+    pub(crate) fn is_attached(&self) -> bool {
+        !self
+            .state()
+            .intersects(PageFlags::EVICTED | PageFlags::CANCELLED)
+    }
+
     /// Marks the page's contents as initialized and readable.
     ///
     /// The page retains its current dirty state.
@@ -381,11 +462,18 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
             .fetch_insert(PageFlags::INITIALIZED, Ordering::Release);
     }
 
+    /// Initializes the entire page with zeros without marking it dirty.
+    pub(crate) fn init_zeroed(&self) {
+        debug_assert!(self.state().is_uninit());
+        self.fill_zeros(0, PAGE_SIZE).unwrap();
+        self.set_initialized();
+    }
+
     /// Clears the page's dirty flag.
     ///
     /// The caller must ensure modified contents are retained for writeback
     /// or may be discarded.
-    pub(crate) fn clear_dirty(&self) {
+    pub(super) fn clear_dirty(&self) {
         self.metadata()
             .flags
             .fetch_remove(PageFlags::DIRTY, Ordering::Release);
@@ -398,7 +486,32 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
     pub(crate) fn set_dirty(&self) {
         self.metadata()
             .flags
-            .fetch_insert(PageFlags::INITIALIZED | PageFlags::DIRTY, Ordering::Release);
+            .update(Ordering::Release, Ordering::Relaxed, |flags| {
+                (flags | PageFlags::INITIALIZED | PageFlags::DIRTY) - PageFlags::MANAGED_DIRTY
+            });
+    }
+
+    /// Marks a page initialized and dirty under the owner's control.
+    ///
+    /// The owner takes responsibility for any pending ordinary writeback.
+    /// Use [`Self::set_dirty`] to return it to the page cache or
+    /// [`Self::clear_managed_dirty`] when no further write is needed.
+    pub(crate) fn set_managed_dirty(&self) {
+        self.metadata()
+            .flags
+            .update(Ordering::Release, Ordering::Relaxed, |flags| {
+                (flags | PageFlags::INITIALIZED | PageFlags::MANAGED_DIRTY) - PageFlags::DIRTY
+            });
+    }
+
+    /// Marks a managed dirty page clean.
+    ///
+    /// Use this after the owner has persisted the contents or cancelled
+    /// an edit that left a previously clean page unchanged.
+    pub(crate) fn clear_managed_dirty(&self) {
+        self.metadata()
+            .flags
+            .fetch_remove(PageFlags::MANAGED_DIRTY, Ordering::Release);
     }
 
     /// Marks the page as evicted.
@@ -410,7 +523,11 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
     /// Initialization state is preserved, and existing writeback must still
     /// be waited on.
     pub(super) fn set_evicted(&self) {
-        debug_assert!(!self.state().is_dirty());
+        debug_assert!(
+            !self
+                .state()
+                .intersects(PageFlags::DIRTY | PageFlags::MANAGED_DIRTY)
+        );
         self.metadata()
             .flags
             .fetch_insert(PageFlags::EVICTED, Ordering::Release);
@@ -444,7 +561,10 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
     /// Restores the pending writeback responsibility before releasing the lock.
     fn rollback_writeback(&self) {
         if let Some(stage) = self.writeback {
-            self.set_dirty();
+            // Managed pages stay with their owner for retry.
+            if !self.state().is_managed_dirty() {
+                self.set_dirty();
+            }
             if matches!(stage, WritebackStage::Submitting) {
                 self.clear_writing_back();
             }

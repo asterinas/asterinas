@@ -121,9 +121,7 @@ mod test {
             0,
             0,
         ];
-        let mapping =
-            BlockMapping::new_extent(RawBlockPtrs::new(32, root), Arc::downgrade(&f.fs), 100006)
-                .unwrap();
+        let mapping = BlockMapping::new_extent(&f.fs, RawBlockPtrs::new(32, root), 100006).unwrap();
         let mut iter = mapping.iter_io_ranges(0..100002).unwrap();
         assert_eq!(
             iter.next().unwrap(),
@@ -192,12 +190,9 @@ mod test {
             0,
             0,
         ];
-        let mapping = BlockMapping::new_extent(
-            RawBlockPtrs::new(8, root),
-            Arc::downgrade(&f.fs),
-            Iblock::MAX as usize,
-        )
-        .unwrap();
+        let mapping =
+            BlockMapping::new_extent(&f.fs, RawBlockPtrs::new(8, root), Iblock::MAX as usize)
+                .unwrap();
         let mut iter = mapping
             .iter_io_ranges(Iblock::MAX - 1..Iblock::MAX)
             .unwrap();
@@ -224,17 +219,12 @@ mod test {
                 let mut block_ptrs = [0u32; RAW_BLOCK_PTRS_LEN];
                 block_ptrs[0..3].copy_from_slice(&[50, 51, 52]);
                 block_ptrs[7..9].copy_from_slice(&[60, 61]);
-                BlockMapping::new_indirect(
-                    RawBlockPtrs::new(40, block_ptrs),
-                    Arc::downgrade(&f.fs),
-                    9,
-                )
+                BlockMapping::new_indirect(&f.fs, RawBlockPtrs::new(40, block_ptrs), 9)
             } else {
                 // Inline header followed by (logical, length, physical) records:
                 // [0, 3) -> [50, 53), [7, 9) -> [60, 62).
                 let root = [0x0002_f30a, 4, 0, 0, 3, 50, 7, 2, 60, 0, 0, 0, 0, 0, 0];
-                BlockMapping::new_extent(RawBlockPtrs::new(40, root), Arc::downgrade(&f.fs), 9)
-                    .unwrap()
+                BlockMapping::new_extent(&f.fs, RawBlockPtrs::new(40, root), 9).unwrap()
             };
             let fs_refs = Arc::strong_count(&f.fs);
             let mut iter = mapping.iter_io_ranges(0..9).unwrap();

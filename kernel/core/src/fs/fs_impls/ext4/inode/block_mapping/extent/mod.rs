@@ -2,33 +2,41 @@
 
 //! Per-inode EXT4 extent mapping.
 
-#![short_vis_path::add(inode)]
+#![short_vis_path::add(ext4, inode)]
 
 use self::{
     node::{Extent, ExtentNode},
     path::ExtentMappingRange,
 };
-use super::{AllocationMode, RawBlockPtrs};
-use crate::fs::fs_impls::ext4::{
-    fs::Ext4, inode::RAW_BLOCK_PTRS_LEN, prelude::*, utils::ranges_overlap,
-};
+use super::{AllocationMode, MappingChange, RawBlockPtrs};
+use crate::fs::fs_impls::ext4::{fs::Ext4, inode::RAW_BLOCK_PTRS_LEN, prelude::*};
 
-mod cache;
 mod mutation;
 mod node;
 mod path;
+mod reader;
+mod readonly;
 mod status;
-pub(super) use mutation::PreparedUpdate;
+pub(super) use mutation::PendingExtentUpdate;
 pub(super) use path::ExtentRangeCursor;
+pub(in ext4) use reader::{ExtentReader, OnDemandExtentReader};
+pub(in ext4) use readonly::ExtentMapSnapshot;
+
+// An insertion can edit every external node, split each once, and move
+// the inline root to one new block. Each new block (including the data
+// run) can charge a different bitmap and group descriptor.
+const DEPTH: usize = node::MAX_EXTENT_DEPTH as usize;
+pub(super) const INSERT_CREDITS: usize = DEPTH + 3 * (DEPTH + 1) + 2;
+pub(super) const CONVERSION_CREDITS: usize = INSERT_CREDITS - 2;
 
 /// An inode's EXT4 extent mapping and sector accounting.
 ///
-/// The root occupies the inode's 60-byte `i_block` field. A depth-zero root
-/// contains extents directly; a deeper root contains indexes to child nodes.
+/// The root occupies the inode's 60-byte block pointer area. A depth-zero
+/// root contains extents directly. Deeper roots hold indexes to child nodes.
 /// Roots and external indexes can address up to five external levels:
 ///
 /// ```text
-/// inode.i_block
+/// Root in inode
 /// +------------------+     depth = 0
 /// | header | extents |--------------------------> data blocks
 /// +------------------+
@@ -46,17 +54,22 @@ pub(super) use path::ExtentRangeCursor;
 /// New data blocks are zeroed or kept unwritten until initialized.
 /// Accounts for data and tree blocks in 512-byte sectors.
 ///
-/// Failed preparation preserves the old mapping; failed cleanup after a mapping
-/// change may leave blocks allocated. External nodes must be written
-/// before the root is staged in the inode table.
-/// Written/unwritten extents and 32-bit physical addresses are supported;
-/// metadata updates are neither journaled nor crash-atomic.
+/// Failed preparation preserves the old mapping. Failed cleanup after a
+/// mapping change may leave blocks allocated.
+///
+/// On a journaled mount, external nodes and the inode-resident root commit
+/// together. Otherwise external nodes must reach disk before the root is
+/// staged in the inode table.
+/// Written/unwritten extents and 32-bit physical addresses are supported.
+///
+/// Reference: <https://docs.kernel.org/filesystems/ext4/ifork.html#extent-tree>
 #[derive(Debug)]
 pub(in inode) struct ExtentTree {
     raw_block_ptrs: Dirty<RawBlockPtrs>,
     allocation_goal: Option<Ext4Bid>,
-    node_cache: cache::ExtentNodeCache,
-    root_cache: Mutex<Option<Arc<ExtentNode>>>,
+    /// Physical block number to node depth for pending unjournaled writes.
+    /// Depth zero identifies leaves, which must reach disk before their parents.
+    dirty_nodes: BTreeMap<Ext4Bid, u16>,
     lookup_cache: Mutex<status::LookupCache>,
 }
 
@@ -65,13 +78,12 @@ impl ExtentTree {
     ///
     /// This validates the inline root. External nodes are loaded and validated
     /// when an operation traverses or rewrites the tree.
-    pub(super) fn new(raw_block_ptrs: RawBlockPtrs) -> Result<Self> {
+    pub(in inode) fn new(raw_block_ptrs: RawBlockPtrs) -> Result<Self> {
         Self::validate_root(&raw_block_ptrs.block_ptrs)?;
         Ok(Self {
             raw_block_ptrs: Dirty::new(raw_block_ptrs),
             allocation_goal: None,
-            node_cache: cache::ExtentNodeCache::new(),
-            root_cache: Mutex::new(None),
+            dirty_nodes: BTreeMap::new(),
             lookup_cache: Mutex::new(status::LookupCache::default()),
         })
     }
@@ -102,7 +114,29 @@ impl ExtentTree {
 
     /// Returns whether the root or external extent nodes need writeback.
     pub(super) fn has_dirty_metadata(&self) -> bool {
-        self.is_inode_dirty() || self.node_cache.is_dirty()
+        self.is_inode_dirty() || !self.dirty_nodes.is_empty()
+    }
+
+    /// Writes dirty external nodes from leaves towards the root.
+    ///
+    /// Mapping edits are excluded until each submitted batch has completed.
+    /// Keep failed batches and their parents pending for the next sync.
+    pub(super) fn sync_metadata(&mut self, fs: &Ext4) -> Result<()> {
+        let mut pending: Vec<_> = self
+            .dirty_nodes
+            .iter()
+            .map(|(&bid, &depth)| (depth, bid))
+            .collect();
+        pending.sort_unstable();
+        for level in pending.chunk_by(|a, b| a.0 == b.0) {
+            for batch in level.chunks(32) {
+                fs.write_metadata_pages(batch.iter().map(|&(_, bid)| bid))?;
+                for &(_, bid) in batch {
+                    self.dirty_nodes.remove(&bid);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Clears only the dirty flag for the inode-resident root and sector count.
@@ -111,11 +145,6 @@ impl ExtentTree {
     /// and clears their dirty flags on successful completion.
     pub(super) fn clear_inode_dirty(&mut self) {
         self.raw_block_ptrs.clear_dirty();
-    }
-
-    /// Writes dirty external nodes from leaves towards the root.
-    pub(super) fn sync_metadata(&self, fs: &Ext4) -> Result<()> {
-        self.node_cache.sync(fs)
     }
 }
 
@@ -144,50 +173,6 @@ impl ExtentTree {
             ExtentMappingRange::Mapped { extent, .. } => Ok(Some(extent)),
             ExtentMappingRange::Hole(_) => Ok(None),
         }
-    }
-
-    /// Validates a physical range referenced by an inode extent tree.
-    fn validate_extent_block_range(fs: &Ext4, start: Ext4Bid, count: u32) -> Result<()> {
-        let sb = fs.super_block();
-        if !sb.is_data_block_valid(start, count) {
-            return Err(errno!(EUCLEAN, "extent block range is outside filesystem"));
-        }
-
-        let end = start
-            .checked_add(count)
-            .ok_or_else(|| errno!(EUCLEAN, "extent block range overflow"))?;
-        let blocks_per_group = sb.nr_blocks_per_group();
-        let first_data_block = sb.first_data_block();
-        let mut current = start;
-        while current < end {
-            let group_idx = ((current - first_data_block) / blocks_per_group) as usize;
-            if group_idx >= sb.nr_block_groups() as usize {
-                return Err(errno!(EUCLEAN, "extent block group is outside filesystem"));
-            }
-            let group = fs.block_group(group_idx);
-            let group_end = end.min(group.last_block() + 1);
-            let range = current..group_end;
-            if sb.has_super_block(group_idx) {
-                let super_block = sb.bid(group_idx)..sb.bid(group_idx) + 1;
-                let descriptors_start = sb.group_descriptors_bid(group_idx);
-                let descriptors =
-                    descriptors_start..descriptors_start + sb.group_descriptor_blocks_count();
-                if ranges_overlap(&range, &super_block) || ranges_overlap(&range, &descriptors) {
-                    return Err(errno!(
-                        EUCLEAN,
-                        "extent block range overlaps superblock metadata"
-                    ));
-                }
-            }
-            if !group.is_data_area_range(range) {
-                return Err(errno!(
-                    EUCLEAN,
-                    "extent block range overlaps filesystem metadata"
-                ));
-            }
-            current = group_end;
-        }
-        Ok(())
     }
 }
 

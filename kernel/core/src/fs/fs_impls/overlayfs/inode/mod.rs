@@ -96,7 +96,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::page_cache::{ErrorRecord, Readahead, VmoHandle},
+    vm::page_cache::{CachePage, ErrorRecord, Readahead, VmoHandle},
 };
 
 pub(super) struct OverlayInode {
@@ -449,6 +449,20 @@ impl Inode for OverlayInode {
 
     fn page_cache(&self) -> Option<VmoHandle> {
         self.page_cache_impl()
+    }
+
+    fn needs_shared_write_preparation(&self) -> bool {
+        // Only a writable open permits shared writes, and it completes data
+        // copy-up before mmap, so the mapped VMO belongs to the upper inode.
+        self.writable_upper()
+            .real_inode()
+            .needs_shared_write_preparation()
+    }
+
+    fn prepare_shared_write(&self, page: &CachePage) -> Result<()> {
+        self.writable_upper()
+            .real_inode()
+            .prepare_shared_write(page)
     }
 
     fn writeback_error_record(&self) -> Option<Arc<ErrorRecord>> {

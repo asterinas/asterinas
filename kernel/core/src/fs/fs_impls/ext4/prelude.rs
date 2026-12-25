@@ -15,7 +15,7 @@ pub(super) use aster_block::{
 };
 pub(super) use io_util::batch::IoBatch;
 pub(super) use ostd::{
-    mm::{Frame, FrameAllocOptions, Segment, USegment, VmIo, VmIoFill},
+    mm::{VmIo, VmIoFill},
     sync::{RwMutex, RwMutexReadGuard, RwMutexWriteGuard},
 };
 

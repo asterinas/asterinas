@@ -20,7 +20,7 @@
 //!   with page-fault and mapping code.
 //! - [`CachePage`] stores cached page contents, while
 //!   [`cache_page::PageFlags`] records whether those contents are uninitialized,
-//!   clean, or dirty.
+//!   clean, dirty, or managed dirty.
 //! - [`PageCacheBackend`] is the storage-facing contract used
 //!   to make a page readable or durable. [`BlockAsPageCacheBackend`] is a
 //!   helper interface for backends that can satisfy that contract with
@@ -41,6 +41,25 @@
 //! Stay at [`PageCache`] when the caller is operating in filesystem terms. Drop
 //! to [`VmoHandle`] only when code needs the lower-level memory-object interface
 //! directly, such as `mmap` setup or page-fault handling.
+//!
+//! # Accessing a single page
+//!
+//! Use [`PageCache::lock_page`] to inspect or edit an existing page and
+//! [`PageCache::lock_new_page`] to initialize a new page with zeros.
+//! Both return the current page with its lock held. With a live backend,
+//! reclaim and explicit eviction need that lock to detach the page.
+//!
+//! From lookup through unlock, the filesystem must keep the cache and backend
+//! alive and the mapping from page index to backing storage stable.
+//! Exclude truncation and [`PageCache::decommit_page`], since both can remove
+//! the page from the cache before waiting for its lock.
+//! For an anonymous cache, also exclude [`PageCache::evict_range`],
+//! which discards pages without locking them.
+//!
+//! A retained [`CachePage`] keeps the frame alive even if another page takes
+//! its place in the cache. Look up the index again before editing it.
+//! If an operation requires the original frame, lock that frame and check
+//! [`LockedCachePage::is_attached`] under the same filesystem locks.
 //!
 //! # Synchronization Model
 //!
@@ -90,9 +109,16 @@
 //!    yet enforced at the page cache layer or the Rust type level (i.e.,
 //!    [`PageCache`] operations do not yet take `&mut self`).
 //!
-//!  - Explicit `flush` and `evict` are called by filesystems while holding at
-//!    least the inode read lock. Background reclaim uses a separate `reclaim`
-//!    interface without holding a filesystem or inode lock.
+//!  - For file data, explicit `flush` and `evict` require at least the inode
+//!    read lock.
+//!
+//!  - For metadata, `flush` can run without an inode lock if the filesystem
+//!    keeps the cache alive, excludes user mappings, and keeps the page-to-block
+//!    mapping stable throughout writeback.
+//!
+//!  - Background reclaim skips offsets covered by a registered shared or
+//!    private mapping, even before a fault installs a page-table entry.
+//!    It holds the reverse-mapping lock through removal to exclude new mappings.
 //!
 //!  - For interactions between page faults and page cache management, the
 //!    correct order of multiple locks is important to ensure that the cached
@@ -127,7 +153,7 @@ mod reclaim;
 mod tests;
 mod vmo;
 
-pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
+pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage, OwnerFlags};
 pub(crate) use error_record::{ErrorObserver, ErrorRecord};
 pub use readahead::Readahead;
 pub(super) use reclaim::init_in_first_kthread;
@@ -184,6 +210,61 @@ impl PageCache {
         Ok(Self(VmoOptions::new_anon(size).alloc()?))
     }
 
+    /// Locks the current, initialized page at page index `index`.
+    ///
+    /// This may sleep while reading from the backend or waiting for the page
+    /// lock.
+    ///
+    /// Until unlock, keep the cache and backend alive and prevent truncation,
+    /// decommit, and reuse of this index.
+    /// The page lock alone does not exclude writes through existing user mappings.
+    /// See [Accessing a single page](crate::vm::page_cache#accessing-a-single-page).
+    pub(crate) fn lock_page(&self, index: usize) -> Result<LockedCachePage> {
+        self.0.lock_page(index)
+    }
+
+    /// Locks a new, zero-filled page at `index` without reading from the backend.
+    ///
+    /// In addition to the requirements of [`Self::lock_page`], exclude other
+    /// users of this index and [decommit](Self::decommit_page) any old page first.
+    ///
+    /// Returns `EEXIST` if the page is already initialized and `EINVAL` if
+    /// the cache has no backend or the index is out of bounds.
+    pub(crate) fn lock_new_page(&self, index: usize) -> Result<LockedCachePage> {
+        let vmo = self.0.as_backed_vmo().ok_or_else(|| errno!(EINVAL))?;
+        let page = vmo.lock_uninit_page(index)?.ok_or_else(|| errno!(EEXIST))?;
+        page.init_zeroed();
+        Ok(page)
+    }
+
+    /// Submits a read on a cache miss.
+    ///
+    /// Wait for the batch and use [`Self::lock_page`] to access the data.
+    /// Completion does not prevent eviction.
+    pub(crate) fn read_page_async(&self, index: usize, batch: &mut IoBatch) -> Result<()> {
+        let vmo = self.0.as_backed_vmo().ok_or_else(|| errno!(EINVAL))?;
+        vmo.read_page_async(index, batch)
+    }
+
+    /// Decommits the page at `index` without starting writeback.
+    ///
+    /// This removes the page even if it is dirty or managed dirty, then waits
+    /// for its lock and any outstanding writeback.
+    /// The caller must exclude other users of this index until the call returns.
+    ///
+    /// Returns `EINVAL` if the cache has no live backend or the index is out of bounds.
+    pub(crate) fn decommit_page(&self, index: usize) -> Result<()> {
+        let vmo = self.0.as_backed_vmo().ok_or_else(|| errno!(EINVAL))?;
+        if index >= self.size() / PAGE_SIZE {
+            return Err(errno!(EINVAL));
+        }
+
+        let start = index * PAGE_SIZE;
+        let rmap = self.0.rmap.lock();
+        let pages = self.0.pages.lock();
+        vmo.decommit_pages(rmap, pages, &(start..start + PAGE_SIZE))
+    }
+
     /// Returns the wrapped [`VmoHandle`].
     pub(crate) fn as_vmo(&self) -> &VmoHandle {
         &self.0
@@ -199,20 +280,18 @@ impl PageCache {
 
     /// Resizes the page-cache capacity to cover a new file size.
     ///
-    /// `new_file_size` is the post-resize file size requested by the filesystem.
-    /// The underlying cache capacity is rounded up to page boundaries. If the
-    /// new size is smaller than the current size, pages that fall entirely
-    /// within the truncated range will be decommitted (freed). For the page
-    /// that is only partially truncated (i.e., the page containing the new
-    /// boundary), the truncated portion will be filled with zeros instead.
+    /// The cache capacity is `new_file_size` rounded up to a page boundary.
+    /// Growing the file zeroes newly exposed bytes in the old partial page.
+    /// Shrinking it zeroes discarded bytes in the last retained page
+    /// and decommits pages beyond it.
     ///
-    /// The `old_file_size` must be the file length before this resize. It is
-    /// used to determine the boundary of previously valid data so that only the
-    /// discarded range within a partially truncated tail page is zero-filled.
+    /// Filesystems that can identify pages backed by zeros can use
+    /// [`Self::resize_with_tail`] to avoid unnecessary allocation and writeback.
     ///
-    /// Extending the page cache does not eagerly allocate pages and therefore
-    /// cannot return an error. Shrinking may fail because it can zero-fill or
-    /// decommit existing pages.
+    /// New pages are allocated lazily on extension. Extending the page cache
+    /// can still fail when reading the old tail page or zeroing newly exposed
+    /// bytes. Shrinking may fail because it can zero-fill or decommit existing
+    /// pages.
     ///
     /// # Size Synchronization
     ///
@@ -255,15 +334,41 @@ impl PageCache {
     /// assert_eq!(page_cache.size(), PAGE_SIZE);
     /// ```
     pub(crate) fn resize(&mut self, new_file_size: usize, old_file_size: usize) -> Result<()> {
+        self.resize_with_tail(new_file_size, old_file_size, |_| {
+            Ok(TailBacking::MayContainData)
+        })
+    }
+
+    /// Resizes the cache like [`Self::resize`], consulting the filesystem about
+    /// the partial page that needs zeroing.
+    ///
+    /// If a partial page needs zeroing, calls `tail_backing_fn` once with its
+    /// page index before taking cache locks or changing the capacity.
+    /// An error from the callback leaves the cache unchanged.
+    /// Keep the mapping stable through the resize, including against
+    /// writeback that could allocate a block.
+    ///
+    /// Return [`TailBacking::ReadsAsZero`] only when a fresh backend read would
+    /// supply zeros for the whole page. In this case, only a resident page
+    /// is updated and its dirty state is preserved.
+    pub(crate) fn resize_with_tail(
+        &mut self,
+        new_file_size: usize,
+        old_file_size: usize,
+        tail_backing_fn: impl FnOnce(usize) -> Result<TailBacking>,
+    ) -> Result<()> {
         let vmo = &self.0;
         assert!(vmo.flags.contains(VmoFlags::RESIZABLE));
 
-        if new_file_size < old_file_size && !new_file_size.is_multiple_of(PAGE_SIZE) {
-            let fill_zero_end = old_file_size.min(new_file_size.align_up(PAGE_SIZE));
-            self.fill_zeros(new_file_size..fill_zero_end)?;
-        } else if new_file_size > old_file_size && !old_file_size.is_multiple_of(PAGE_SIZE) {
-            let fill_zero_end = new_file_size.min(old_file_size.align_up(PAGE_SIZE));
-            self.fill_zeros(old_file_size..fill_zero_end)?;
+        let start = new_file_size.min(old_file_size);
+        let end = new_file_size
+            .max(old_file_size)
+            .min(start.align_up(PAGE_SIZE));
+        if start < end {
+            match tail_backing_fn(start / PAGE_SIZE)? {
+                TailBacking::MayContainData => self.fill_zeros(start..end)?,
+                TailBacking::ReadsAsZero => self.zero_cached_tail(start..end)?,
+            }
         }
 
         let rmap = if new_file_size < old_file_size {
@@ -290,6 +395,24 @@ impl PageCache {
             }
         }
 
+        Ok(())
+    }
+
+    /// Zeros part of a page whose backend already supplies zeros.
+    fn zero_cached_tail(&self, range: Range<usize>) -> Result<()> {
+        let Some(page) = self.0.lock_cached_page(range.start / PAGE_SIZE) else {
+            return Ok(());
+        };
+        let state = page.state();
+        if state.is_managed_dirty() {
+            return Err(errno!(EBUSY, "managed pages require explicit write access"));
+        }
+
+        // A shared mapping may have dirtied the page before block allocation.
+        // Preserve those writes outside the range and leave the dirty bit intact.
+        if !state.is_uninit() {
+            page.fill_zeros(range.start % PAGE_SIZE, range.len())?;
+        }
         Ok(())
     }
 
@@ -411,6 +534,17 @@ impl VmIo for PageCache {
         self.0.write(offset, reader)?;
         Ok(())
     }
+}
+
+/// The contents a backend would supply for the tail page during [`PageCache::resize_with_tail`].
+///
+/// The cached page may contain newer data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TailBacking {
+    /// The backend may contain data. Zero the range through the normal write path.
+    MayContainData,
+    /// The backend supplies zeros for the entire page. Only cached bytes need updating.
+    ReadsAsZero,
 }
 
 /// A storage backend for a backed [`PageCache`].
@@ -816,8 +950,7 @@ fn prepare_read_page(locked_page: LockedCachePage) -> (BioSegment, BioCompleteFn
 
     let complete_fn = Box::new(move |status| {
         if status == BioStatus::Zeros {
-            locked_page.fill_zeros(0, PAGE_SIZE).unwrap();
-            locked_page.set_initialized();
+            locked_page.init_zeroed();
         } else if status == BioStatus::Complete {
             locked_page.set_initialized();
         }

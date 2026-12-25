@@ -190,18 +190,8 @@ bitflags! {
 pub(crate) enum VmoCommitError {
     /// A general error occurred during the commit operation.
     Err(Error),
-    /// The commit operation requires backend I/O for the page at `index`.
+    /// Committing `index` may block on backend I/O or the page lock.
     NeedIo { index: usize },
-}
-
-impl VmoCommitError {
-    /// Returns the page index whose commit is pending on I/O.
-    pub(crate) fn pending_index(&self) -> Result<usize> {
-        match self {
-            Self::NeedIo { index } => Ok(*index),
-            Self::Err(e) => Err(*e),
-        }
-    }
 }
 
 impl From<Error> for VmoCommitError {
@@ -245,12 +235,13 @@ pub(crate) enum VmoMapMode {
 
 impl VmoMapMode {
     /// Ensures that the page can be mapped to a page table.
-    fn ensure(self, page: CachePage) {
+    fn ensure(self, page: &CachePage) {
         let state = page.state();
         // We shouldn't reach this point if the page is not initialized. `CommitMode::Read`
         // should have been specified earlier to either read the page from the backend
         // storage or report an error if reading fails.
         debug_assert!(!state.is_uninit());
+        debug_assert!(!state.is_managed_dirty());
 
         if state.is_evicted() && self.is_shared() {
             // Wait for detachment before the fault retries the current entry.
@@ -269,6 +260,8 @@ impl VmoMapMode {
     /// when mapping `page`. See also the "Map modes" section in [`Vmo::try_commit_page`].
     fn try_ensure(self, page_idx: usize, page: &CachePage) -> Result<Self, VmoCommitError> {
         let state = page.state();
+        debug_assert!(!state.is_managed_dirty());
+
         if state.is_uninit() || (state.is_evicted() && self.is_shared()) {
             return Err(VmoCommitError::NeedIo { index: page_idx });
         }
@@ -308,8 +301,32 @@ impl Vmo {
     /// For VMOs with a backend this may perform synchronous I/O.
     pub(crate) fn commit_on(self: &Arc<Self>, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
         let page = self.commit_on_internal(page_idx, CommitMode::Read)?;
-        map_mode.ensure(page);
+        map_mode.ensure(&page);
         Ok(())
+    }
+
+    /// Locks the current, initialized page for filesystem access.
+    pub(super) fn lock_page(self: &Arc<Self>, index: usize) -> Result<LockedCachePage> {
+        if let Some(backed_vmo) = self.as_backed_vmo() {
+            return backed_vmo.lock_attached_page(index, CommitMode::Read);
+        }
+
+        Ok(self.commit_on_anonymous(index)?.lock())
+    }
+
+    /// Locks a resident page without allocating it or starting a read.
+    ///
+    /// Waits for an in-progress initializer. The page may still be
+    /// uninitialized if the read failed.
+    pub(super) fn lock_cached_page(&self, index: usize) -> Option<LockedCachePage> {
+        loop {
+            let page = self.pages.load(&disable_preempt(), index as u64)?.clone();
+            // Eviction may have won the race between lookup and lock.
+            let page = page.lock();
+            if page.is_attached() {
+                return Some(page);
+            }
+        }
     }
 
     fn commit_on_internal(
@@ -602,7 +619,7 @@ impl Vmo {
     /// Converts this VMO to a backend VMO wrapper if it has a backend.
     ///
     /// Returns `None` if this is an anonymous VMO or its backend has expired.
-    pub(super) fn as_backed_vmo(self: &Arc<Self>) -> Option<BackedVmo<'_>> {
+    pub(crate) fn as_backed_vmo(self: &Arc<Self>) -> Option<BackedVmo<'_>> {
         self.backend.as_ref().and_then(|weak_backend| {
             weak_backend
                 .upgrade()
@@ -856,7 +873,7 @@ impl PageSelection {
         let state = page.state();
         match self {
             PageSelection::Flush if state.is_dirty() => true,
-            PageSelection::Flush if state.is_uninit() => false,
+            PageSelection::Flush if state.is_uninit() || state.is_managed_dirty() => false,
             PageSelection::Flush if let Some(locked_page) = page.try_lock_guard() => {
                 // Submission may have rolled back after the initial state read.
                 locked_page.state().is_dirty() || locked_page.is_writing_back()
@@ -873,6 +890,34 @@ impl PageSelection {
 }
 
 impl<'a> BackedVmo<'a> {
+    /// Returns the owning filesystem's aggregate writeback error record.
+    pub(crate) fn fs_error_record(&self) -> &Arc<ErrorRecord> {
+        self.backend.fs_error_record()
+    }
+
+    /// Locks a page for initialization, or returns `None` if it already has valid contents.
+    pub(super) fn lock_uninit_page(&self, index: usize) -> Result<Option<LockedCachePage>> {
+        let page = self.lock_attached_page(index, CommitMode::SkipInit)?;
+        Ok(page.state().is_uninit().then_some(page))
+    }
+
+    /// Retries if reclaim or eviction detached the page between lookup and lock.
+    fn lock_attached_page(&self, index: usize, mode: CommitMode) -> Result<LockedCachePage> {
+        loop {
+            let page = self.commit_on_internal(index, mode)?.lock();
+            if page.is_attached() {
+                return Ok(page);
+            }
+        }
+    }
+
+    pub(super) fn read_page_async(&self, index: usize, batch: &mut IoBatch) -> Result<()> {
+        if let Some(page) = self.lock_uninit_page(index)? {
+            self.backend.read_page_async(index, page, batch)?;
+        }
+        Ok(())
+    }
+
     /// Reads a byte range, advancing readahead at cache misses and markers.
     fn read(
         &self,
@@ -1024,6 +1069,9 @@ impl<'a> BackedVmo<'a> {
                     break;
                 }
 
+                if state.is_managed_dirty() {
+                    return Err(errno!(EBUSY, "managed pages require explicit write access"));
+                }
                 let written_size = match locked_page
                     .writer()
                     .skip(*page_offset)
@@ -1053,7 +1101,7 @@ impl<'a> BackedVmo<'a> {
     }
 
     /// Writes back dirty pages in the specified byte range to the backend storage.
-    pub(super) fn flush_dirty_pages(&self, range: &Range<usize>) -> Result<()> {
+    pub(crate) fn flush_dirty_pages(&self, range: &Range<usize>) -> Result<()> {
         if range.start >= self.size() {
             return Ok(());
         }
@@ -1195,9 +1243,9 @@ impl<'a> BackedVmo<'a> {
 
     /// Decommits pages with a backend in the specified byte range.
     ///
-    /// Dirty pages in the range are discarded without being written back. If a
-    /// page is already under writeback, decommit waits for that writeback to
-    /// finish before removing the page from the `XArray`.
+    /// Removes the pages from the `XArray` before waiting for their locks
+    /// and outstanding writeback. Dirty contents are discarded without
+    /// starting new writeback.
     pub(super) fn decommit_pages(
         &self,
         mut locked_rmap: MutexGuard<Rmap>,
