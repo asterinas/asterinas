@@ -153,7 +153,7 @@ mod reclaim;
 mod tests;
 mod vmo;
 
-pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage};
+pub(crate) use cache_page::{CachePage, CachePageExt, CachePageMeta, LockedCachePage, OwnerFlags};
 pub(crate) use error_record::{ErrorObserver, ErrorRecord};
 pub use readahead::Readahead;
 pub(super) use reclaim::init_in_first_kthread;
