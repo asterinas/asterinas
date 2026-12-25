@@ -499,7 +499,11 @@ impl VmMapping {
                         TlbFlushOp::for_range(va).perform_on_current();
                         return Ok(());
                     }
-                    assert!(is_write);
+                    if !is_write {
+                        // Forced reads (e.g., via `ptrace`) can reach here on unreadable pages
+                        // (e.g., `PROT_NONE`). The page is present, which is all they need.
+                        return Ok(());
+                    }
 
                     // For shared mappings, ensure that the VMO allows the page to be written.
                     if self.map_mode.is_shared()
@@ -521,7 +525,14 @@ impl VmMapping {
                     // frame. We can directly map the frame as writable without copying.
                     let only_reference = frame.reference_count() == 1;
 
-                    let new_flags = PageFlags::W | PageFlags::ACCESSED | PageFlags::DIRTY;
+                    // Forced writes (e.g., via `ptrace`) can reach here on non-writable mappings.
+                    // They break COW but must not make the page writable to the user.
+                    //
+                    // Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/mm/memory.c#L3625>
+                    let mut new_flags = PageFlags::ACCESSED | PageFlags::DIRTY;
+                    if self.perms.contains(VmPerms::WRITE) {
+                        new_flags |= PageFlags::W;
+                    }
 
                     if self.map_mode.is_shared() || only_reference {
                         cursor.protect_next(PAGE_SIZE, |flags, _cache| {
