@@ -43,6 +43,10 @@ RUN --mount=type=cache,target=/root/.cache/nix \
     make riscv64_pkgs VERBOSE=0 \
     && make nix_gc
 
+# Build loongarch64 packages
+RUN make loongarch64_pkgs VERBOSE=0 \
+    && make nix_gc
+
 # Build x86_64 packages
 RUN --mount=type=cache,target=/root/.cache/nix \
     make x86_64_pkgs VERBOSE=0 \
