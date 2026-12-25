@@ -17,6 +17,8 @@
 #![warn(missing_docs)]
 
 extern crate alloc;
+#[doc(hidden)]
+pub extern crate core as __core;
 #[macro_use]
 extern crate ostd_pod;
 

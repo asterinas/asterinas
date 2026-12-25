@@ -266,7 +266,7 @@ macro_rules! __dynamic_debug_branch {
         // choose whether the safe formatting block below executes.
         #[allow(unsafe_code)]
         unsafe {
-            core::arch::asm!(
+            $crate::__core::arch::asm!(
                 "2: .byte 0xe9",
                 ".long {early} - . - 4",
                 ".pushsection .static_branch_sites,\"a\",@progbits",
