@@ -17,18 +17,55 @@ jobs:
   llm-coding-agents:
     runs-on: self-hosted
     timeout-minutes: 120
+    env:
+      DEV_IMAGE: asterinas/kernel-dev:0.19.0-20261012
+      CODEX_DIR: test/nixos/tests/llm-coding-agents/codex
+      CODEX_ARCHIVE: target/codex/codex-nextest-archive.tar.zst
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build and run the Codex suite
+      - name: Compute the nextest archive cache key
+        id: archive-cache-key
+        shell: bash
+        run: |
+          inputs_sha=$(cat "$CODEX_DIR/source.nix" "$CODEX_DIR/build-nextest-archive.sh" \
+            flake.lock distro/nixpkgs.nix | sha256sum | cut -d' ' -f1)
+          echo "key=codex-nextest-archive-$DEV_IMAGE-$(uname -m)-$inputs_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the nextest archive from cache
+        id: archive-cache
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: ${{ env.CODEX_ARCHIVE }}
+          key: ${{ steps.archive-cache-key.outputs.key }}
+
+      - name: Build the Codex nextest archive
+        if: steps.archive-cache.outputs.cache-hit != 'true'
         uses: maus007/docker-run-action-fork@v1
         with:
-          image: asterinas/kernel-dev:0.19.0-20261012
+          image: ${{ env.DEV_IMAGE }}
           options: --privileged -v /dev:/dev -v ${{ github.workspace }}:/root/asterinas
           run: >-
             set -e;
             test/nixos/tests/llm-coding-agents/codex/build-nextest-archive.sh;
-            rm -rf target/codex/target;
+            rm -rf target/codex/target
+
+      - name: Save the nextest archive to cache
+        if: steps.archive-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: ${{ env.CODEX_ARCHIVE }}
+          key: ${{ steps.archive-cache-key.outputs.key }}
+
+      - name: Build the image and run the Codex suite
+        uses: maus007/docker-run-action-fork@v1
+        with:
+          image: ${{ env.DEV_IMAGE }}
+          options: --privileged -v /dev:/dev -v ${{ github.workspace }}:/root/asterinas
+          run: >-
+            set -e;
             make nixos NIXOS_TEST_SUITE=llm-coding-agents NIXOS_DISK_SIZE_IN_MB=40960 RELEASE=1;
             SMP=4 MEM=16G make run_nixos NIXOS_TEST_SUITE=llm-coding-agents NIXOS_TEST_TIMEOUT=60min
 

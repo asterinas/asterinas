@@ -25,7 +25,8 @@ fetches the official tarball from it and uses the same nixpkgs as the image
 (the one pinned by `distro/nixpkgs.nix`), so the test binaries use the NixOS
 glibc. It writes `target/codex/codex-nextest-archive.tar.zst`, so enabling
 another case in `testcases/all.txt` does not require rebuilding it. CI runs
-this script before `make nixos`.
+this script before `make nixos` only when the archive is not restored from
+the cache (see "CI usage" below).
 
 The `llm-coding-agents` `extra_config.nix` reads the same `source.nix` for the
 source tree baked into the image, extracts the archive, and adds the source
@@ -67,12 +68,19 @@ Only `kind = test` suites are listed.
 
 ## CI usage
 
-Daily and manual runs build the nextest archive and the NixOS image, then
-run the `llm-coding-agents` suite on a self-hosted runner. `codex_full_suite`
-runs the enabled cases in `testcases/all.txt`:
+Daily and manual runs run the `llm-coding-agents` suite on a self-hosted
+runner. `codex_full_suite` runs the enabled cases in `testcases/all.txt`:
 
 ```sh
 test/nixos/tests/llm-coding-agents/codex/build-nextest-archive.sh
 make nixos NIXOS_TEST_SUITE=llm-coding-agents NIXOS_DISK_SIZE_IN_MB=40960 RELEASE=1
 SMP=4 MEM=16G make run_nixos NIXOS_TEST_SUITE=llm-coding-agents \
   NIXOS_TEST_TIMEOUT=60min
+```
+
+The nextest archive is kept in the GitHub Actions cache (`actions/cache`),
+keyed by `source.nix`, `build-nextest-archive.sh`, `flake.lock` and
+`distro/nixpkgs.nix`, i.e., by everything that determines its content.
+CI restores it before the steps above, runs `build-nextest-archive.sh` only
+on a cache miss, and saves a freshly built archive back to the cache right
+after it is built, before `make nixos`.
