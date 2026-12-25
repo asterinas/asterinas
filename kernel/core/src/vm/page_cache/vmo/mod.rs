@@ -190,18 +190,8 @@ bitflags! {
 pub(crate) enum VmoCommitError {
     /// A general error occurred during the commit operation.
     Err(Error),
-    /// The commit operation requires backend I/O for the page at `index`.
+    /// Committing `index` may block on backend I/O or the page lock.
     NeedIo { index: usize },
-}
-
-impl VmoCommitError {
-    /// Returns the page index whose commit is pending on I/O.
-    pub(crate) fn pending_index(&self) -> Result<usize> {
-        match self {
-            Self::NeedIo { index } => Ok(*index),
-            Self::Err(e) => Err(*e),
-        }
-    }
 }
 
 impl From<Error> for VmoCommitError {
@@ -245,7 +235,7 @@ pub(crate) enum VmoMapMode {
 
 impl VmoMapMode {
     /// Ensures that the page can be mapped to a page table.
-    fn ensure(self, page: CachePage) {
+    fn ensure(self, page: &CachePage) {
         let state = page.state();
         // We shouldn't reach this point if the page is not initialized. `CommitMode::Read`
         // should have been specified earlier to either read the page from the backend
@@ -311,7 +301,7 @@ impl Vmo {
     /// For VMOs with a backend this may perform synchronous I/O.
     pub(crate) fn commit_on(self: &Arc<Self>, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
         let page = self.commit_on_internal(page_idx, CommitMode::Read)?;
-        map_mode.ensure(page);
+        map_mode.ensure(&page);
         Ok(())
     }
 
