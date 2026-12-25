@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::sync::atomic::{self, Ordering};
+
 use super::super::{
     LsmFlags, LsmModule,
     hooks::{AlienAccessContext, CapableContext, LsmAlienAccessHook, LsmCapabilityHook},
@@ -7,7 +9,7 @@ use super::super::{
 use crate::{
     prelude::*,
     process::{
-        UserNamespace,
+        Dumpable, UserNamespace,
         credentials::capabilities::CapSet,
         posix_thread::{
             PosixThread,
@@ -70,14 +72,16 @@ impl LsmAlienAccessHook for CapabilityLsm {
             ),
         };
 
+        let target_process = context.target().process();
         let target_cred = context.target().credentials();
-        let target_user_ns = context.target().process().user_ns().lock().clone();
+        let target_user_ns = target_process.user_ns().lock().clone();
         let target_permitted = target_cred.permitted_capset();
 
         let is_allowed = match context.mode().kind() {
             // Self-requested tracing (`PTRACE_TRACEME`) authorizes the parent via
             // same-user-namespace capability containment without requiring
-            // matching UIDs/GIDs (see `ptrace(2)` and `capabilities(7)`).
+            // matching UIDs/GIDs or user dumpability (see `ptrace(2)` and
+            // `capabilities(7)`).
             AlienAccessKind::TraceMe => has_capability_containment(
                 context.accessor(),
                 caller_caps,
@@ -85,9 +89,9 @@ impl LsmAlienAccessHook for CapabilityLsm {
                 &target_user_ns,
             ),
             AlienAccessKind::Read | AlienAccessKind::Attach => {
-                // Check UID/GID ownership and same-user-namespace capability
-                // containment per Linux ptrace access rules (see `ptrace(2)` and
-                // `capabilities(7)`).
+                // Check UID/GID ownership, dumpability, and same-user-namespace
+                // capability containment per Linux ptrace access rules (see
+                // `ptrace(2)`, `prctl(2)`, and `capabilities(7)`).
                 let caller_is_same = caller_uid == target_cred.euid()
                     && caller_uid == target_cred.suid()
                     && caller_uid == target_cred.ruid()
@@ -95,7 +99,21 @@ impl LsmAlienAccessHook for CapabilityLsm {
                     && caller_gid == target_cred.sgid()
                     && caller_gid == target_cred.rgid();
 
+                // Pairs with the release fences in `Process::clear_dumpable_for_cred_change()`
+                // and `execve`'s `apply_exec_cred` so that observing updated target
+                // credentials cannot be paired with a stale dumpable state.
+                atomic::fence(Ordering::Acquire);
+
+                // Per Linux `ptrace(2)` behavior for exiting processes, a target that
+                // has already dropped its address space on exit (`None`) skips only the
+                // dumpability requirement while UID/GID and capability containment still
+                // apply, without reacquiring the VMAR lock.
+                let is_dumpable = target_process
+                    .dumpable()
+                    .is_none_or(|dumpable| dumpable == Dumpable::User);
+
                 caller_is_same
+                    && is_dumpable
                     && has_capability_containment(
                         context.accessor(),
                         caller_caps,

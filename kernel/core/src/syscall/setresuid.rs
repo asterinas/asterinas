@@ -33,7 +33,7 @@ pub(super) fn sys_setresuid(
     debug!("ruid = {:?}, euid = {:?}, suid = {:?}", ruid, euid, suid);
 
     let credentials = ctx.credentials_mut();
-    credentials.set_resuid(ruid, euid, suid)?;
+    credentials.set_resuid(&ctx.process, ruid, euid, suid)?;
 
     Ok(SyscallReturn::Return(0))
 }

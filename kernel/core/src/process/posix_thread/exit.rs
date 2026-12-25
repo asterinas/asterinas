@@ -109,6 +109,20 @@ fn exit_internal(
     // before `wake_robust_list` reads it.
     robust_list::wake_robust_list(posix_thread, thread_local);
 
+    // Detach `file_table` (along with `fs` and `ns_proxy`) before `remove_exited` so the
+    // `posix_process.tasks()` mutex establishes a happens-before edge from every exiting
+    // thread's teardown (including `wake_robust_list`) to `exit_process()` ->
+    // `detach_dumpable_on_exit()` and `execve` -> `apply_exec_cred()`. A concurrent
+    // `pidfd_getfd` or `get_robust_list` observing the detached or restored dumpable state
+    // therefore cannot observe an exiting thread's open `file_table` or non-zero
+    // `robust_list`.
+    drop_after!(posix_thread.file_table().lock().take());
+    drop_after!(posix_thread.fs.write().take());
+    drop_after!(posix_thread.ns_proxy().lock().take());
+    drop_after!(thread_local.remove_file_table());
+    drop_after!(thread_local.remove_fs());
+    drop_after!(thread_local.remove_ns_proxy());
+
     let is_last_thread = posix_process.tasks().lock().remove_exited(&current_task);
 
     // `VmWriter::atomic_compare_exchange` uses relaxed ordering and `wake_clear_ctid` clears
@@ -126,16 +140,8 @@ fn exit_internal(
         pid_table::pid_table_mut().remove_thread(posix_thread.tid());
     }
 
-    // Drop fields in `PosixThread`.
-    drop_after!(posix_thread.file_table().lock().take());
-    drop_after!(posix_thread.fs.write().take());
-    drop_after!(posix_thread.ns_proxy().lock().take());
-
-    // Drop fields in `ThreadLocal`.
+    // Drop the VMAR after `wake_clear_ctid`, which still accesses user memory through it.
     drop_after!(thread_local.vmar().borrow_mut().take());
-    drop_after!(thread_local.remove_file_table());
-    drop_after!(thread_local.remove_fs());
-    drop_after!(thread_local.remove_ns_proxy());
 
     if is_last_thread {
         exit_process(&posix_process);
