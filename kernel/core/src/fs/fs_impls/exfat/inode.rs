@@ -88,6 +88,14 @@ pub(crate) struct ExfatInode {
     extension: Extension,
 }
 
+impl Drop for ExfatInode {
+    fn drop(&mut self) {
+        if let Err(err) = self.inner.get_mut().reclaim_if_deleted() {
+            warn!("failed to reclaim a deleted exFAT inode: {:?}", err);
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ExfatInodeInner {
     /// Inode number.
@@ -604,7 +612,28 @@ impl ExfatInodeInner {
         Ok(())
     }
 
-    fn free_all_clusters(&mut self, fs_guard: &MutexGuard<()>) -> Result<()> {
+    /// Frees the clusters of a deleted inode.
+    ///
+    /// This is called when the last reference to the inode is dropped,
+    /// which may happen while the file system lock is held (e.g., in `rename`).
+    /// So this method must not acquire that lock.
+    /// The clusters are only reachable from this inode,
+    /// and `remove_clusters_from_tail` locks the bitmap.
+    fn reclaim_if_deleted(&mut self) -> Result<()> {
+        if !self.is_deleted || self.num_clusters() == 0 {
+            return Ok(());
+        }
+        // There is nothing to reclaim if the file system itself is gone.
+        let Some(_fs) = self.fs.upgrade() else {
+            return Ok(());
+        };
+
+        // Discard the cached pages first,
+        // so that they cannot be written back to clusters that have been reused.
+        self.page_cache.resize(0, self.size)?;
+        self.size = 0;
+        self.size_allocated = 0;
+
         let num_clusters = self.num_clusters();
         self.start_chain
             .remove_clusters_from_tail(num_clusters, self.is_sync())
@@ -863,18 +892,6 @@ impl ExfatInode {
         }
 
         Ok(write_len)
-    }
-
-    // TODO: Should be called when inode is evicted from fs.
-    pub(super) fn reclaim_space(&self) -> Result<()> {
-        let inner = self.inner.write();
-        let fs = inner.fs();
-        let fs_guard = fs.lock();
-        let mut inner = self.inner.write();
-        let old_size = inner.size;
-        inner.page_cache.resize(0, old_size)?;
-        inner.resize(0, &fs_guard)?;
-        Ok(())
     }
 
     pub(super) fn hash_index(&self) -> usize {
