@@ -651,7 +651,9 @@ impl Path {
         let Some(mountpoint) = self.mount.mountpoint() else {
             return Err(errno!(EINVAL, "the mount has been detached"));
         };
-        let parent_mount = self.mount.parent().unwrap().upgrade().unwrap();
+        let Some(parent_mount) = self.mount.parent().and_then(|parent| parent.upgrade()) else {
+            return Err(errno!(EINVAL, "the mount has been detached"));
+        };
         let child_mount = parent_mount.do_unmount(&mountpoint, &mut topology_guard)?;
 
         Ok(child_mount)
