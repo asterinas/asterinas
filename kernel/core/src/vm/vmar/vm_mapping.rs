@@ -483,6 +483,35 @@ impl VmMapping {
         required_perms: VmPerms,
         rss_delta: &mut RssDelta,
     ) -> Result<()> {
+        let is_write = required_perms.contains(VmPerms::WRITE);
+        let prepare_inode = if self.map_mode.is_shared() && is_write {
+            self.inode()
+                .filter(|inode| inode.needs_shared_write_preparation())
+        } else {
+            None
+        };
+
+        // Request `SharedRead` to avoid dirtying a clean page before the inode
+        // prepares it. An already dirty page still grants SharedWrite.
+        let vmo_mode = if prepare_inode.is_some() {
+            VmoMapMode::SharedRead
+        } else {
+            self.vmo_map_mode_from_is_write(is_write)
+        };
+
+        let prepare_page_fn = || self.prepare_page(page_aligned_addr, is_write, vmo_mode);
+
+        // Both operations can sleep. Run each without the page-table lock
+        // and retry the lookup under the lock. After I/O, only a page that
+        // is still clean needs the inode's help with a shared write.
+        let handle_pending_fn = |err| match err {
+            FaultError::NeedIo { index } => self.vmo().unwrap().commit_on(index, vmo_mode),
+            FaultError::NeedPrepare(page) => prepare_inode
+                .expect("shared write preparation requires an inode")
+                .prepare_shared_write(&page),
+            FaultError::Err(err) => Err(err),
+        };
+
         'retry: loop {
             let preempt_guard = disable_preempt();
             let mut cursor = vm_space.cursor_mut(
@@ -491,7 +520,6 @@ impl VmMapping {
             )?;
 
             let (va, item) = cursor.query().unwrap();
-            let is_write = required_perms.contains(VmPerms::WRITE);
             match item {
                 Some(VmQueriedItem::MappedRam { frame, mut prop }) => {
                     if VmPerms::from(prop.flags).contains(required_perms) {
@@ -504,16 +532,12 @@ impl VmMapping {
 
                     // For shared mappings, ensure that the VMO allows the page to be written.
                     if self.map_mode.is_shared()
-                        && let MappedMemory::Vmo(vmo) = &self.mapped_mem
-                        && let Err(err) = vmo.get_committed_frame(
-                            page_aligned_addr - self.map_to_addr,
-                            VmoMapMode::SharedWrite,
-                        )
+                        && self.vmo().is_some()
+                        && let Err(err) = prepare_page_fn()
                     {
-                        let index = err.pending_index()?;
                         drop(cursor);
                         drop(preempt_guard);
-                        vmo.commit_on(index, VmoMapMode::SharedWrite)?;
+                        handle_pending_fn(err)?;
                         continue 'retry;
                     }
 
@@ -554,16 +578,12 @@ impl VmMapping {
                 }
                 None => {
                     // Map a new frame to the page fault address.
-                    let (frame, is_readonly) = match self.prepare_page(page_aligned_addr, is_write)
-                    {
+                    let (frame, is_readonly) = match prepare_page_fn() {
                         Ok((frame, is_readonly)) => (frame, is_readonly),
                         Err(err) => {
-                            let index = err.pending_index()?;
                             drop(cursor);
                             drop(preempt_guard);
-                            self.vmo()
-                                .unwrap()
-                                .commit_on(index, self.vmo_map_mode_from_is_write(is_write))?;
+                            handle_pending_fn(err)?;
                             continue 'retry;
                         }
                     };
@@ -598,7 +618,8 @@ impl VmMapping {
         &self,
         page_aligned_addr: Vaddr,
         is_write: bool,
-    ) -> Result<(UFrame, bool), VmoCommitError> {
+        vmo_mode: VmoMapMode,
+    ) -> Result<(UFrame, bool), FaultError> {
         let mut is_readonly = false;
 
         let vmo = match &self.mapped_mem {
@@ -609,7 +630,7 @@ impl VmMapping {
             }
             MappedMemory::Device(_) => {
                 // Device memory is populated when the memory mapping is created.
-                return Err(VmoCommitError::Err(errno!(
+                return Err(FaultError::Err(errno!(
                     EFAULT,
                     "device memory page faults cannot be resolved",
                 )));
@@ -622,8 +643,15 @@ impl VmMapping {
             return Ok((FrameAllocOptions::new().alloc_frame()?.into(), is_readonly));
         }
 
-        let (page, mode) =
-            vmo.get_committed_frame(page_offset, self.vmo_map_mode_from_is_write(is_write))?;
+        let (page, mode) = match vmo.get_committed_frame(page_offset, vmo_mode) {
+            Ok(result) => result,
+            Err(VmoCommitError::NeedIo { index }) => return Err(FaultError::NeedIo { index }),
+            Err(VmoCommitError::Err(err)) => return Err(FaultError::Err(err)),
+        };
+        if self.map_mode.is_shared() && is_write && mode != VmoMapMode::SharedWrite {
+            return Err(FaultError::NeedPrepare(page));
+        }
+
         if !self.map_mode.is_shared() && is_write {
             // Write access to private VMO-backed mapping. Performs COW directly.
             Ok((util::duplicate_frame(&page)?, is_readonly))
@@ -1008,7 +1036,7 @@ impl MappedVmo {
     ///
     /// This method may involve I/O operations if the VMO needs to fetch
     /// a page from the underlying page cache.
-    pub(crate) fn commit_on(&self, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
+    fn commit_on(&self, page_idx: usize, map_mode: VmoMapMode) -> Result<()> {
         self.vmo.commit_on(page_idx, map_mode)
     }
 
@@ -1068,6 +1096,26 @@ impl Drop for MappedVmo {
         if self.is_writable_tracked {
             self.vmo.writable_mapping_status().decrement();
         }
+    }
+}
+
+/// An error or pending operation encountered while preparing a page.
+enum FaultError {
+    Err(Error),
+    NeedIo { index: usize },
+    NeedPrepare(CachePage),
+}
+
+impl From<Error> for FaultError {
+    fn from(err: Error) -> Self {
+        Self::Err(err)
+    }
+}
+
+impl From<ostd::Error> for FaultError {
+    #[track_caller]
+    fn from(err: ostd::Error) -> Self {
+        Self::Err(err.into())
     }
 }
 
