@@ -1,19 +1,18 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(sk_unbound));
+	ASSERT_SUCC(close(sk_unbound));
 
-	CHECK(close(sk_bound));
+	ASSERT_SUCC(close(sk_bound));
 
-	CHECK(close(sk_listen));
+	ASSERT_SUCC(close(sk_listen));
 
-	CHECK(close(sk_connected));
+	ASSERT_SUCC(close(sk_connected));
 
-	CHECK(close(sk_accepted));
+	ASSERT_SUCC(close(sk_accepted));
 
-	CHECK(unlink(BOUND_ADDR.sun_path));
+	ASSERT_SUCC(unlink(BOUND_ADDR.sun_path));
 
-	CHECK(unlink(LISTEN_ADDR.sun_path));
+	ASSERT_SUCC(unlink(LISTEN_ADDR.sun_path));
 }
-END_SETUP()

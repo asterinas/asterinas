@@ -18,11 +18,10 @@
 
 static int fd = -1;
 
-FN_SETUP(prepare)
+FN_BEFORE_ALL(prepare)
 {
-	fd = CHECK(open(TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
 }
-END_SETUP()
 
 FN_TEST(both_omitted_ignores_path_and_flags)
 {
@@ -30,10 +29,9 @@ FN_TEST(both_omitted_ignores_path_and_flags)
 		{ .tv_sec = 1234567899, .tv_nsec = UTIME_OMIT },
 		{ .tv_sec = 1234567898, .tv_nsec = UTIME_OMIT },
 	};
-	TEST_SUCC(utimensat(AT_FDCWD, TEST_FILE, times, 0xdeadbeef));
-	TEST_SUCC(utimensat(AT_FDCWD, "/tmp/nonexistent_file", times, 0));
+	ASSERT_SUCC(utimensat(AT_FDCWD, TEST_FILE, times, 0xdeadbeef));
+	ASSERT_SUCC(utimensat(AT_FDCWD, "/tmp/nonexistent_file", times, 0));
 }
-END_TEST()
 
 FN_TEST(at_empty_path_updates_times)
 {
@@ -41,13 +39,12 @@ FN_TEST(at_empty_path_updates_times)
 		{ .tv_sec = 1234567890, .tv_nsec = 0 },
 		{ .tv_sec = 1234567891, .tv_nsec = 0 },
 	};
-	TEST_SUCC(utimensat(fd, "", times, AT_EMPTY_PATH));
+	ASSERT_SUCC(utimensat(fd, "", times, AT_EMPTY_PATH));
 
 	struct stat st;
-	TEST_RES(fstat(fd, &st), st.st_atim.tv_sec == 1234567890 &&
-					 st.st_mtim.tv_sec == 1234567891);
+	ASSERT_RES(fstat(fd, &st), st.st_atim.tv_sec == 1234567890 &&
+					   st.st_mtim.tv_sec == 1234567891);
 }
-END_TEST()
 
 FN_TEST(empty_path_without_flag_returns_enoent)
 {
@@ -55,9 +52,8 @@ FN_TEST(empty_path_without_flag_returns_enoent)
 		{ .tv_sec = 1, .tv_nsec = 0 },
 		{ .tv_sec = 1, .tv_nsec = 0 },
 	};
-	TEST_ERRNO(utimensat(fd, "", times, 0), ENOENT);
+	ASSERT_ERRNO(utimensat(fd, "", times, 0), ENOENT);
 }
-END_TEST()
 
 FN_TEST(legacy_null_pathname)
 {
@@ -65,13 +61,12 @@ FN_TEST(legacy_null_pathname)
 		{ .tv_sec = 1000000000, .tv_nsec = 0 },
 		{ .tv_sec = 1000000001, .tv_nsec = 0 },
 	};
-	TEST_SUCC(syscall(SYS_utimensat, fd, NULL, times, 0));
+	ASSERT_SUCC(syscall(SYS_utimensat, fd, NULL, times, 0));
 
 	struct stat st;
-	TEST_RES(fstat(fd, &st), st.st_atim.tv_sec == 1000000000 &&
-					 st.st_mtim.tv_sec == 1000000001);
+	ASSERT_RES(fstat(fd, &st), st.st_atim.tv_sec == 1000000000 &&
+					   st.st_mtim.tv_sec == 1000000001);
 }
-END_TEST()
 
 FN_TEST(legacy_null_pathname_with_nonzero_flag_returns_einval)
 {
@@ -79,55 +74,54 @@ FN_TEST(legacy_null_pathname_with_nonzero_flag_returns_einval)
 		{ .tv_sec = 1, .tv_nsec = 0 },
 		{ .tv_sec = 1, .tv_nsec = 0 },
 	};
-	TEST_ERRNO(syscall(SYS_utimensat, fd, NULL, times, AT_SYMLINK_NOFOLLOW),
-		   EINVAL);
+	ASSERT_ERRNO(syscall(SYS_utimensat, fd, NULL, times,
+			     AT_SYMLINK_NOFOLLOW),
+		     EINVAL);
 }
-END_TEST()
 
 FN_TEST(legacy_null_pathname_with_o_path_returns_ebadf)
 {
-	int opath_fd = TEST_SUCC(open(TEST_FILE, O_PATH));
+	int opath_fd = ASSERT_SUCC(open(TEST_FILE, O_PATH));
 	struct timespec times[2] = {
 		{ .tv_sec = 10, .tv_nsec = 0 },
 		{ .tv_sec = 20, .tv_nsec = 0 },
 	};
 
-	TEST_ERRNO(syscall(SYS_utimensat, opath_fd, NULL, times, 0), EBADF);
-	TEST_SUCC(syscall(SYS_utimensat, opath_fd, "", times, AT_EMPTY_PATH));
+	ASSERT_ERRNO(syscall(SYS_utimensat, opath_fd, NULL, times, 0), EBADF);
+	ASSERT_SUCC(syscall(SYS_utimensat, opath_fd, "", times, AT_EMPTY_PATH));
 
-	TEST_SUCC(close(opath_fd));
+	ASSERT_SUCC(close(opath_fd));
 }
-END_TEST()
 
 FN_TEST(at_empty_path_on_o_path_symlink_updates_symlink)
 {
 	const char *symlink_path = "/tmp/utimensat_symlink";
-	TEST_SUCC(symlink(TEST_FILE, symlink_path));
-	int sym_fd = TEST_SUCC(open(symlink_path, O_PATH | O_NOFOLLOW));
+	ASSERT_SUCC(symlink(TEST_FILE, symlink_path));
+	int sym_fd = ASSERT_SUCC(open(symlink_path, O_PATH | O_NOFOLLOW));
 
 	struct timespec times[2] = {
 		{ .tv_sec = 1500000000, .tv_nsec = 0 },
 		{ .tv_sec = 1500000001, .tv_nsec = 0 },
 	};
-	TEST_SUCC(utimensat(sym_fd, "", times,
-			    AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW));
+	ASSERT_SUCC(utimensat(sym_fd, "", times,
+			      AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW));
 
 	struct stat sym_st;
-	TEST_RES(fstatat(AT_FDCWD, symlink_path, &sym_st, AT_SYMLINK_NOFOLLOW),
-		 sym_st.st_atim.tv_sec == 1500000000 &&
-			 sym_st.st_mtim.tv_sec == 1500000001);
+	ASSERT_RES(fstatat(AT_FDCWD, symlink_path, &sym_st,
+			   AT_SYMLINK_NOFOLLOW),
+		   sym_st.st_atim.tv_sec == 1500000000 &&
+			   sym_st.st_mtim.tv_sec == 1500000001);
 
-	TEST_SUCC(close(sym_fd));
-	TEST_SUCC(unlink(symlink_path));
+	ASSERT_SUCC(close(sym_fd));
+	ASSERT_SUCC(unlink(symlink_path));
 }
-END_TEST()
 
 #define TEST_UID 1000
 
 static void become_user(uid_t uid)
 {
-	CHECK(setresgid(uid, uid, uid));
-	CHECK(setresuid(uid, uid, uid));
+	ASSERT_SUCC(setresgid(uid, uid, uid));
+	ASSERT_SUCC(setresuid(uid, uid, uid));
 }
 
 static int child_exit_ok(pid_t pid)
@@ -140,49 +134,46 @@ static int child_exit_ok(pid_t pid)
 
 FN_TEST(non_owner_without_write_cannot_touch)
 {
-	TEST_SUCC(chown(TEST_FILE, 0, 0));
-	TEST_SUCC(chmod(TEST_FILE, 0644));
+	ASSERT_SUCC(chown(TEST_FILE, 0, 0));
+	ASSERT_SUCC(chmod(TEST_FILE, 0644));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		CHECK_WITH(utime(TEST_FILE, NULL),
+		ASSERT_RES(utime(TEST_FILE, NULL),
 			   _ret == -1 && errno == EACCES);
 		_exit(EXIT_SUCCESS);
 	}
-	TEST_RES(child_exit_ok(pid), _ret);
+	ASSERT_RES(child_exit_ok(pid), _ret);
 }
-END_TEST()
 
 FN_TEST(non_owner_with_write_can_touch)
 {
-	TEST_SUCC(chown(TEST_FILE, 0, 0));
-	TEST_SUCC(chmod(TEST_FILE, 0666));
+	ASSERT_SUCC(chown(TEST_FILE, 0, 0));
+	ASSERT_SUCC(chmod(TEST_FILE, 0666));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		CHECK(utime(TEST_FILE, NULL));
+		ASSERT_SUCC(utime(TEST_FILE, NULL));
 		_exit(EXIT_SUCCESS);
 	}
-	TEST_RES(child_exit_ok(pid), _ret);
+	ASSERT_RES(child_exit_ok(pid), _ret);
 }
-END_TEST()
 
 FN_TEST(owner_without_write_can_touch)
 {
-	TEST_SUCC(chown(TEST_FILE, TEST_UID, TEST_UID));
-	TEST_SUCC(chmod(TEST_FILE, 0444));
+	ASSERT_SUCC(chown(TEST_FILE, TEST_UID, TEST_UID));
+	ASSERT_SUCC(chmod(TEST_FILE, 0444));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		CHECK(utime(TEST_FILE, NULL));
+		ASSERT_SUCC(utime(TEST_FILE, NULL));
 		_exit(EXIT_SUCCESS);
 	}
-	TEST_RES(child_exit_ok(pid), _ret);
+	ASSERT_RES(child_exit_ok(pid), _ret);
 }
-END_TEST()
 
 FN_TEST(two_utime_now_values_are_a_touch_request)
 {
@@ -191,19 +182,18 @@ FN_TEST(two_utime_now_values_are_a_touch_request)
 		{ .tv_sec = 0, .tv_nsec = UTIME_NOW },
 	};
 
-	TEST_SUCC(chown(TEST_FILE, 0, 0));
-	TEST_SUCC(chmod(TEST_FILE, 0644));
+	ASSERT_SUCC(chown(TEST_FILE, 0, 0));
+	ASSERT_SUCC(chmod(TEST_FILE, 0644));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		CHECK_WITH(utimensat(AT_FDCWD, TEST_FILE, times, 0),
+		ASSERT_RES(utimensat(AT_FDCWD, TEST_FILE, times, 0),
 			   _ret == -1 && errno == EACCES);
 		_exit(EXIT_SUCCESS);
 	}
-	TEST_RES(child_exit_ok(pid), _ret);
+	ASSERT_RES(child_exit_ok(pid), _ret);
 }
-END_TEST()
 
 FN_TEST(non_owner_cannot_set_explicit_times)
 {
@@ -212,19 +202,18 @@ FN_TEST(non_owner_cannot_set_explicit_times)
 		{ .tv_sec = 200, .tv_nsec = 0 },
 	};
 
-	TEST_SUCC(chown(TEST_FILE, 0, 0));
-	TEST_SUCC(chmod(TEST_FILE, 0666));
+	ASSERT_SUCC(chown(TEST_FILE, 0, 0));
+	ASSERT_SUCC(chmod(TEST_FILE, 0666));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_user(TEST_UID);
-		CHECK_WITH(utimensat(AT_FDCWD, TEST_FILE, times, 0),
+		ASSERT_RES(utimensat(AT_FDCWD, TEST_FILE, times, 0),
 			   _ret == -1 && errno == EPERM);
 		_exit(EXIT_SUCCESS);
 	}
-	TEST_RES(child_exit_ok(pid), _ret);
+	ASSERT_RES(child_exit_ok(pid), _ret);
 }
-END_TEST()
 
 FN_TEST(cap_fowner_can_set_explicit_times)
 {
@@ -234,15 +223,13 @@ FN_TEST(cap_fowner_can_set_explicit_times)
 	};
 
 	/* The regression test process is root but not this inode's owner. */
-	TEST_SUCC(chown(TEST_FILE, TEST_UID, TEST_UID));
-	TEST_SUCC(chmod(TEST_FILE, 0000));
-	TEST_SUCC(utimensat(AT_FDCWD, TEST_FILE, times, 0));
+	ASSERT_SUCC(chown(TEST_FILE, TEST_UID, TEST_UID));
+	ASSERT_SUCC(chmod(TEST_FILE, 0000));
+	ASSERT_SUCC(utimensat(AT_FDCWD, TEST_FILE, times, 0));
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(fd));
-	CHECK(unlink(TEST_FILE));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(TEST_FILE));
 }
-END_SETUP()

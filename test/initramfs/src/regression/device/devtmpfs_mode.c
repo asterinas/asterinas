@@ -41,11 +41,10 @@ FN_TEST(rdev_and_mode)
 		const struct device_node *node = &device_nodes[i];
 		struct stat stat_buf;
 
-		TEST_RES(stat(node->path, &stat_buf),
-			 S_ISCHR(stat_buf.st_mode) &&
-				 stat_buf.st_rdev ==
-					 makedev(node->major, node->minor) &&
-				 (stat_buf.st_mode & 0777) == node->mode);
+		ASSERT_RES(stat(node->path, &stat_buf),
+			   S_ISCHR(stat_buf.st_mode) &&
+				   stat_buf.st_rdev ==
+					   makedev(node->major, node->minor) &&
+				   (stat_buf.st_mode & 0777) == node->mode);
 	}
 }
-END_TEST()

@@ -21,89 +21,83 @@ static char path[64];
 static int file;
 static int anon;
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	struct stat original, current;
 
-	CHECK(unshare(CLONE_NEWNS));
-	CHECK(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
 
 	// Use a fresh tmpfs because the underlying filesystem may not
 	// support O_TMPFILE.
-	CHECK_WITH(mkdtemp(dir), _ret != NULL);
-	CHECK(mount("tmpfs", dir, "tmpfs", 0, NULL));
+	ASSERT_RES(mkdtemp(dir), _ret != NULL);
+	ASSERT_SUCC(mount("tmpfs", dir, "tmpfs", 0, NULL));
 
 	snprintf(named, sizeof(named), "%s/file", dir);
-	file = CHECK(open(named, O_CREAT | O_EXCL | O_RDWR, 0600));
-	anon = CHECK(open(dir, O_TMPFILE | O_RDWR, 0600));
+	file = ASSERT_SUCC(open(named, O_CREAT | O_EXCL | O_RDWR, 0600));
+	anon = ASSERT_SUCC(open(dir, O_TMPFILE | O_RDWR, 0600));
 
 	snprintf(path, sizeof(path), "/proc/self/fd/%d", anon);
 
 	// Ensure that the procfs path resolves to the anonymous file.
-	CHECK(fstat(anon, &original));
-	CHECK_WITH(stat(path, &current),
+	ASSERT_SUCC(fstat(anon, &original));
+	ASSERT_RES(stat(path, &current),
 		   _ret == 0 && original.st_dev == current.st_dev &&
 			   original.st_ino == current.st_ino);
 
 	// Create a separate source mount for testing error precedence.
 	snprintf(src, sizeof(src), "%s/src", dir);
-	CHECK(mkdir(src, 0700));
-	CHECK(mount("tmpfs", src, "tmpfs", 0, NULL));
+	ASSERT_SUCC(mkdir(src, 0700));
+	ASSERT_SUCC(mount("tmpfs", src, "tmpfs", 0, NULL));
 	snprintf(src_file, sizeof(src_file), "%s/src/file", dir);
-	int fd = CHECK(open(src_file, O_CREAT | O_EXCL | O_RDWR, 0600));
-	CHECK(close(fd));
+	int fd = ASSERT_SUCC(open(src_file, O_CREAT | O_EXCL | O_RDWR, 0600));
+	ASSERT_SUCC(close(fd));
 }
-END_SETUP()
 
 FN_TEST(bind_mount_rejects_anonymous_files)
 {
 	struct stat original, current;
 
-	TEST_ERRNO(mount(named, path, NULL, MS_BIND, NULL), ENOENT);
-	TEST_ERRNO(mount(path, named, NULL, MS_BIND, NULL), ENOENT);
+	ASSERT_ERRNO(mount(named, path, NULL, MS_BIND, NULL), ENOENT);
+	ASSERT_ERRNO(mount(path, named, NULL, MS_BIND, NULL), ENOENT);
 
 	// The failed bind mounts must leave the named file unchanged.
-	CHECK(fstat(file, &original));
-	TEST_RES(stat(named, &current),
-		 _ret == 0 && original.st_dev == current.st_dev &&
-			 original.st_ino == current.st_ino);
+	ASSERT_SUCC(fstat(file, &original));
+	ASSERT_RES(stat(named, &current),
+		   _ret == 0 && original.st_dev == current.st_dev &&
+			   original.st_ino == current.st_ino);
 }
-END_TEST()
 
 FN_TEST(bind_mount_file_type_error_precedence)
 {
 	// An anonymous target takes precedence over a type mismatch,
 	// while an anonymous source does not.
-	TEST_ERRNO(mount(src, path, NULL, MS_BIND, NULL), ENOENT);
-	TEST_ERRNO(mount(path, src, NULL, MS_BIND, NULL), ENOTDIR);
+	ASSERT_ERRNO(mount(src, path, NULL, MS_BIND, NULL), ENOENT);
+	ASSERT_ERRNO(mount(path, src, NULL, MS_BIND, NULL), ENOTDIR);
 }
-END_TEST()
 
-FN_SETUP(make_source_unbindable)
+FN_BEFORE_ALL(make_source_unbindable)
 {
-	CHECK(mount(NULL, src, NULL, MS_UNBINDABLE, NULL));
+	ASSERT_SUCC(mount(NULL, src, NULL, MS_UNBINDABLE, NULL));
 }
-END_SETUP()
 
 FN_TEST(bind_mount_unbindable_source_error_precedence)
 {
 	// An anonymous target also takes precedence over an unbindable
 	// source mount when the file types match.
-	TEST_ERRNO(mount(src_file, named, NULL, MS_BIND, NULL), EINVAL);
-	TEST_ERRNO(mount(src_file, path, NULL, MS_BIND, NULL), ENOENT);
+	ASSERT_ERRNO(mount(src_file, named, NULL, MS_BIND, NULL), EINVAL);
+	ASSERT_ERRNO(mount(src_file, path, NULL, MS_BIND, NULL), ENOENT);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(unlink(src_file));
-	CHECK(umount(src));
-	CHECK(rmdir(src));
+	ASSERT_SUCC(unlink(src_file));
+	ASSERT_SUCC(umount(src));
+	ASSERT_SUCC(rmdir(src));
 
-	CHECK(close(anon));
-	CHECK(close(file));
-	CHECK(unlink(named));
-	CHECK(umount(dir));
-	CHECK(rmdir(dir));
+	ASSERT_SUCC(close(anon));
+	ASSERT_SUCC(close(file));
+	ASSERT_SUCC(unlink(named));
+	ASSERT_SUCC(umount(dir));
+	ASSERT_SUCC(rmdir(dir));
 }
-END_SETUP()

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
-#ifndef BLOCK_DEVICE_H
-#define BLOCK_DEVICE_H
+#ifndef REGRESSION_BLOCK_H
+#define REGRESSION_BLOCK_H
 
 /*
  * Utilities to operate block devices, which work in both guest Asterinas and
@@ -17,6 +17,7 @@
  * close_block_device(), respectively.
  */
 
+#include <errno.h>
 #include <sys/mount.h>
 #include <stdio.h>
 #include <fcntl.h>
@@ -55,7 +56,7 @@ static int close_block_device(int fd)
 #include <sys/ioctl.h>
 #include <linux/loop.h>
 
-#include "test.h"
+#include "../test.h"
 
 static int open_block_device(enum block_device dev)
 {
@@ -66,34 +67,35 @@ static int open_block_device(enum block_device dev)
 	img_fd = -1;
 	switch (dev) {
 	case BLOCK_VDA_EXT2:
-		img_fd = CHECK(open("./test/initramfs/build/ext2.img", O_RDWR));
+		img_fd = ASSERT_SUCC(
+			open("./test/initramfs/build/ext2.img", O_RDWR));
 		break;
 	case BLOCK_VDB_EXFAT:
-		img_fd =
-			CHECK(open("./test/initramfs/build/exfat.img", O_RDWR));
+		img_fd = ASSERT_SUCC(
+			open("./test/initramfs/build/exfat.img", O_RDWR));
 		break;
 	case BLOCK_VDC_EXT2:
-		img_fd = CHECK(
+		img_fd = ASSERT_SUCC(
 			open("./test/initramfs/build/ltp_dev.img", O_RDWR));
 		break;
 	}
 
-	ctrl_fd = CHECK(open("/dev/loop-control", O_RDWR));
-	id = CHECK(ioctl(ctrl_fd, LOOP_CTL_GET_FREE));
-	CHECK(close(ctrl_fd));
+	ctrl_fd = ASSERT_SUCC(open("/dev/loop-control", O_RDWR));
+	id = ASSERT_SUCC(ioctl(ctrl_fd, LOOP_CTL_GET_FREE));
+	ASSERT_SUCC(close(ctrl_fd));
 
 	snprintf(loop_path, sizeof(loop_path), "/dev/loop%d", id);
-	loop_fd = CHECK(open(loop_path, O_RDWR));
-	CHECK(ioctl(loop_fd, LOOP_SET_FD, img_fd));
-	CHECK(close(img_fd));
+	loop_fd = ASSERT_SUCC(open(loop_path, O_RDWR));
+	ASSERT_SUCC(ioctl(loop_fd, LOOP_SET_FD, img_fd));
+	ASSERT_SUCC(close(img_fd));
 
 	return loop_fd;
 }
 
 static int close_block_device(int fd)
 {
-	CHECK(ioctl(fd, LOOP_CLR_FD));
-	CHECK(close(fd));
+	ASSERT_SUCC(ioctl(fd, LOOP_CLR_FD));
+	ASSERT_SUCC(close(fd));
 
 	return 0;
 }
@@ -114,4 +116,4 @@ static int __attribute__((unused)) umount_block_device(const char *path)
 	return umount(path);
 }
 
-#endif /* BLOCK_DEVICE_H */
+#endif /* REGRESSION_BLOCK_H */

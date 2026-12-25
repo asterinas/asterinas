@@ -24,26 +24,25 @@ FN_TEST(process_pipe_available_probe)
 	int pending = -1;
 	char buf[4] = { 0 };
 
-	TEST_SUCC(pipe(fildes));
+	ASSERT_SUCC(pipe(fildes));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(close(fildes[0]));
-		CHECK_WITH(write(fildes[1], "abc", 3), _ret == 3);
+		ASSERT_SUCC(close(fildes[0]));
+		ASSERT_RES(write(fildes[1], "abc", 3), _ret == 3);
 		_exit(0);
 	}
 
-	TEST_SUCC(close(fildes[1]));
-	TEST_RES(waitpid(pid, NULL, 0), _ret == pid);
+	ASSERT_SUCC(close(fildes[1]));
+	ASSERT_RES(waitpid(pid, NULL, 0), _ret == pid);
 
-	TEST_RES(fstat(fildes[0], &stat_buf), S_ISFIFO(stat_buf.st_mode));
+	ASSERT_RES(fstat(fildes[0], &stat_buf), S_ISFIFO(stat_buf.st_mode));
 
-	TEST_RES(ioctl(fildes[0], FIONREAD, &pending), pending == 3);
-	TEST_ERRNO(lseek(fildes[0], 0, SEEK_CUR), ESPIPE);
+	ASSERT_RES(ioctl(fildes[0], FIONREAD, &pending), pending == 3);
+	ASSERT_ERRNO(lseek(fildes[0], 0, SEEK_CUR), ESPIPE);
 
-	TEST_RES(read(fildes[0], buf, sizeof(buf)),
-		 _ret == 3 && memcmp(buf, "abc", 3) == 0);
+	ASSERT_RES(read(fildes[0], buf, sizeof(buf)),
+		   _ret == 3 && memcmp(buf, "abc", 3) == 0);
 
-	TEST_SUCC(close(fildes[0]));
+	ASSERT_SUCC(close(fildes[0]));
 }
-END_TEST()

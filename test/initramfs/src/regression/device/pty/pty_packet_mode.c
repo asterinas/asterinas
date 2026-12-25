@@ -16,12 +16,12 @@ struct pollfd pfd;
 
 #define POLL_EVENTS (POLLIN | POLLOUT | POLLRDHUP | POLLPRI | POLLRDNORM)
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
-	CHECK(openpty(&master, &slave, NULL, NULL, NULL));
+	ASSERT_SUCC(openpty(&master, &slave, NULL, NULL, NULL));
 
 	struct termios term;
-	CHECK(tcgetattr(slave, &term));
+	ASSERT_SUCC(tcgetattr(slave, &term));
 
 	// Disable canonical mode and echoing.
 	term.c_lflag &= ~(ICANON | ECHO);
@@ -34,42 +34,39 @@ FN_SETUP(init)
 	term.c_cc[VSTOP] = '\023';
 	term.c_cc[VSTART] = '\021';
 
-	CHECK(tcsetattr(slave, TCSANOW, &term));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
 	pfd.fd = master;
 	pfd.events = POLL_EVENTS;
 }
-END_SETUP()
 
 FN_TEST(set_get_packet_mode)
 {
 	int packet_mode;
-	TEST_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 0);
-	TEST_ERRNO(ioctl(slave, TIOCGPKT, &packet_mode), ENOTTY);
+	ASSERT_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 0);
+	ASSERT_ERRNO(ioctl(slave, TIOCGPKT, &packet_mode), ENOTTY);
 
 	packet_mode = 1;
-	TEST_SUCC(ioctl(master, TIOCPKT, &packet_mode));
-	TEST_ERRNO(ioctl(slave, TIOCPKT, &packet_mode), ENOTTY);
+	ASSERT_SUCC(ioctl(master, TIOCPKT, &packet_mode));
+	ASSERT_ERRNO(ioctl(slave, TIOCPKT, &packet_mode), ENOTTY);
 
-	TEST_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
-	TEST_ERRNO(ioctl(slave, TIOCGPKT, &packet_mode), ENOTTY);
+	ASSERT_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
+	ASSERT_ERRNO(ioctl(slave, TIOCGPKT, &packet_mode), ENOTTY);
 }
-END_TEST()
 
 FN_TEST(read_write)
 {
 	char buf[1] = { 'a' };
-	TEST_SUCC(write(master, buf, sizeof(buf)));
+	ASSERT_SUCC(write(master, buf, sizeof(buf)));
 	char read_buf[128] = { 0 };
-	TEST_RES(read(slave, read_buf, sizeof(read_buf)), _ret == 1);
-	TEST_SUCC(write(slave, buf, sizeof(buf)));
+	ASSERT_RES(read(slave, read_buf, sizeof(read_buf)), _ret == 1);
+	ASSERT_SUCC(write(slave, buf, sizeof(buf)));
 
-	TEST_RES(read(master, read_buf, 1), _ret == 1 && read_buf[0] == 0);
-	TEST_RES(read(master, read_buf, 1), _ret == 1 && read_buf[0] == 0);
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 2 && read_buf[0] == 0 && read_buf[1] == 'a');
+	ASSERT_RES(read(master, read_buf, 1), _ret == 1 && read_buf[0] == 0);
+	ASSERT_RES(read(master, read_buf, 1), _ret == 1 && read_buf[0] == 0);
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 2 && read_buf[0] == 0 && read_buf[1] == 'a');
 }
-END_TEST()
 
 FN_TEST(pkt_ioctl)
 {
@@ -77,116 +74,110 @@ FN_TEST(pkt_ioctl)
 	// should generate a TIOCPKT_IOCTL control packet on the master.
 
 	struct termios term;
-	TEST_SUCC(tcgetattr(slave, &term));
+	ASSERT_SUCC(tcgetattr(slave, &term));
 	term.c_lflag |= EXTPROC;
-	TEST_SUCC(tcsetattr(slave, TCSANOW, &term));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
-	TEST_RES(poll(&pfd, 1, -1),
-		 pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
+	ASSERT_RES(poll(&pfd, 1, -1),
+		   pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
 
 	char read_buf[128] = { 0 };
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 1 && read_buf[0] == TIOCPKT_IOCTL);
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 1 && read_buf[0] == TIOCPKT_IOCTL);
 
-	TEST_SUCC(tcgetattr(slave, &term));
+	ASSERT_SUCC(tcgetattr(slave, &term));
 	term.c_lflag &= ~EXTPROC;
-	TEST_SUCC(tcsetattr(slave, TCSANOW, &term));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
 	char buf[1] = { 'a' };
-	TEST_SUCC(write(slave, buf, sizeof(buf)));
-	TEST_RES(poll(&pfd, 1, -1),
-		 pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
+	ASSERT_SUCC(write(slave, buf, sizeof(buf)));
+	ASSERT_RES(poll(&pfd, 1, -1),
+		   pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
 
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 1 && read_buf[0] == TIOCPKT_IOCTL);
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 2 && read_buf[0] == 0 && read_buf[1] == 'a');
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 1 && read_buf[0] == TIOCPKT_IOCTL);
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 2 && read_buf[0] == 0 && read_buf[1] == 'a');
 }
-END_TEST()
 
 FN_TEST(pkt_nostop)
 {
 	// Disabling IXON on the slave should generate a TIOCPKT_NOSTOP packet.
 
 	struct termios term;
-	TEST_SUCC(tcgetattr(slave, &term));
+	ASSERT_SUCC(tcgetattr(slave, &term));
 	term.c_iflag &= ~IXON;
-	TEST_SUCC(tcsetattr(slave, TCSANOW, &term));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
-	TEST_RES(poll(&pfd, 1, -1),
-		 pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
+	ASSERT_RES(poll(&pfd, 1, -1),
+		   pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
 
 	char buf[1] = { 'a' };
-	TEST_SUCC(write(slave, buf, sizeof(buf)));
+	ASSERT_SUCC(write(slave, buf, sizeof(buf)));
 	char read_buf[128] = { 0 };
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 1 && read_buf[0] == TIOCPKT_NOSTOP);
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 1 && read_buf[0] == TIOCPKT_NOSTOP);
 
-	TEST_RES(poll(&pfd, 1, -1),
-		 pfd.revents == (POLLIN | POLLOUT | POLLRDNORM));
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 2 && read_buf[1] == 'a');
+	ASSERT_RES(poll(&pfd, 1, -1),
+		   pfd.revents == (POLLIN | POLLOUT | POLLRDNORM));
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 2 && read_buf[1] == 'a');
 }
-END_TEST()
 
 FN_TEST(pkt_dostop)
 {
 	// Enabling IXON on the slave should generate a TIOCPKT_DOSTOP packet.
 
 	struct termios term;
-	TEST_SUCC(tcgetattr(slave, &term));
+	ASSERT_SUCC(tcgetattr(slave, &term));
 	term.c_iflag |= IXON;
-	TEST_SUCC(tcsetattr(slave, TCSANOW, &term));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
-	TEST_RES(poll(&pfd, 1, -1),
-		 pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
+	ASSERT_RES(poll(&pfd, 1, -1),
+		   pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
 
 	char read_buf[128] = { 0 };
-	TEST_RES(read(master, read_buf, sizeof(read_buf)),
-		 _ret == 1 && read_buf[0] == TIOCPKT_DOSTOP);
+	ASSERT_RES(read(master, read_buf, sizeof(read_buf)),
+		   _ret == 1 && read_buf[0] == TIOCPKT_DOSTOP);
 }
-END_TEST()
 
 FN_TEST(close_and_reopen_slave)
 {
 	// Closing the pty slave will not reset the packet status.
 
 	struct termios term;
-	TEST_SUCC(tcgetattr(slave, &term));
+	ASSERT_SUCC(tcgetattr(slave, &term));
 	term.c_lflag |= EXTPROC;
-	TEST_SUCC(tcsetattr(slave, TCSANOW, &term));
+	ASSERT_SUCC(tcsetattr(slave, TCSANOW, &term));
 
-	TEST_RES(poll(&pfd, 1, -1),
-		 pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
+	ASSERT_RES(poll(&pfd, 1, -1),
+		   pfd.revents == (POLLIN | POLLPRI | POLLOUT | POLLRDNORM));
 
-	TEST_SUCC(close(slave));
+	ASSERT_SUCC(close(slave));
 
 	int packet_mode;
-	TEST_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
+	ASSERT_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
 
-	slave = TEST_SUCC(ioctl(master, TIOCGPTPEER, NULL));
-	TEST_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
+	slave = ASSERT_SUCC(ioctl(master, TIOCGPTPEER, NULL));
+	ASSERT_RES(ioctl(master, TIOCGPKT, &packet_mode), packet_mode == 1);
 
 	char buf[128];
-	TEST_RES(read(master, buf, sizeof(buf)),
-		 _ret == 1 && buf[0] == TIOCPKT_IOCTL);
+	ASSERT_RES(read(master, buf, sizeof(buf)),
+		   _ret == 1 && buf[0] == TIOCPKT_IOCTL);
 }
-END_TEST()
 
 FN_TEST(no_data_read)
 {
-	int flags = TEST_SUCC(fcntl(master, F_GETFL, 0));
-	TEST_SUCC(fcntl(master, F_SETFL, flags | O_NONBLOCK));
+	int flags = ASSERT_SUCC(fcntl(master, F_GETFL, 0));
+	ASSERT_SUCC(fcntl(master, F_SETFL, flags | O_NONBLOCK));
 
 	char buf[1];
-	TEST_ERRNO(read(master, buf, 1), EAGAIN);
-	TEST_SUCC(close(slave));
-	TEST_ERRNO(read(master, buf, 1), EIO);
+	ASSERT_ERRNO(read(master, buf, 1), EAGAIN);
+	ASSERT_SUCC(close(slave));
+	ASSERT_ERRNO(read(master, buf, 1), EIO);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(master));
+	ASSERT_SUCC(close(master));
 }
-END_SETUP()

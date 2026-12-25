@@ -8,7 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "test.h"
+#include "../test.h"
 
 static inline int __read_cap_data(struct __user_cap_data_struct cap_data[2])
 {
@@ -22,7 +22,7 @@ static inline int __read_cap_data(struct __user_cap_data_struct cap_data[2])
 
 static inline void read_cap_data(struct __user_cap_data_struct cap_data[2])
 {
-	CHECK(__read_cap_data(cap_data));
+	ASSERT_SUCC(__read_cap_data(cap_data));
 }
 
 static inline int
@@ -39,7 +39,7 @@ __write_cap_data(const struct __user_cap_data_struct cap_data[2])
 static inline void
 write_cap_data(const struct __user_cap_data_struct cap_data[2])
 {
-	CHECK(__write_cap_data(cap_data));
+	ASSERT_SUCC(__write_cap_data(cap_data));
 }
 
 static inline void drop_capability(int capability)

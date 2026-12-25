@@ -26,35 +26,35 @@ socklen_t sockaddr_len = sizeof(struct sockaddr_in);
 
 void set_nonblocking(int fd)
 {
-	int flags = CHECK(fcntl(fd, F_GETFL, 0));
-	CHECK(fcntl(fd, F_SETFL, flags | O_NONBLOCK));
+	int flags = ASSERT_SUCC(fcntl(fd, F_GETFL, 0));
+	ASSERT_SUCC(fcntl(fd, F_SETFL, flags | O_NONBLOCK));
 }
 
-FN_SETUP(create_and_bind)
+FN_BEFORE_ALL(create_and_bind)
 {
-	sk_sender = CHECK(socket(AF_INET, SOCK_DGRAM, 0));
-	sk_receiver = CHECK(socket(AF_INET, SOCK_DGRAM, 0));
+	sk_sender = ASSERT_SUCC(socket(AF_INET, SOCK_DGRAM, 0));
+	sk_receiver = ASSERT_SUCC(socket(AF_INET, SOCK_DGRAM, 0));
 
 	memset(&sender_addr, 0, sockaddr_len);
 	sender_addr.sin_family = AF_INET;
 	sender_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	sender_addr.sin_port = htons(SENDER_PORT);
-	CHECK(bind(sk_sender, (struct sockaddr *)&sender_addr, sockaddr_len));
+	ASSERT_SUCC(
+		bind(sk_sender, (struct sockaddr *)&sender_addr, sockaddr_len));
 
 	memset(&receiver_addr, 0, sockaddr_len);
 	receiver_addr.sin_family = AF_INET;
 	receiver_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	receiver_addr.sin_port = htons(RECEIVER_PORT);
-	CHECK(bind(sk_receiver, (struct sockaddr *)&receiver_addr,
-		   sockaddr_len));
+	ASSERT_SUCC(bind(sk_receiver, (struct sockaddr *)&receiver_addr,
+			 sockaddr_len));
 
 	set_nonblocking(sk_sender);
 	set_nonblocking(sk_receiver);
 
-	CHECK(connect(sk_sender, (struct sockaddr *)&receiver_addr,
-		      sockaddr_len));
+	ASSERT_SUCC(connect(sk_sender, (struct sockaddr *)&receiver_addr,
+			    sockaddr_len));
 }
-END_SETUP()
 
 bool check_len(char buffers[][MAX_BUFFER_SIZE], struct mmsghdr *msgs)
 {
@@ -101,14 +101,14 @@ FN_TEST(sendmmsg)
 		msgs[i].msg_len = 0x12345;
 	}
 
-	TEST_RES(sendmmsg(sk_sender, msgs, NUM_MESSAGES, 0),
-		 _ret == NUM_MESSAGES - 1 && check_len(buffers, msgs));
+	ASSERT_RES(sendmmsg(sk_sender, msgs, NUM_MESSAGES, 0),
+		   _ret == NUM_MESSAGES - 1 && check_len(buffers, msgs));
 
 	struct msghdr msghdr;
 	char recv_buffers[NUM_MESSAGES][MAX_BUFFER_SIZE];
 	for (int i = 0; i < NUM_MESSAGES; ++i) {
 		if (i == NUM_MESSAGES - 1) {
-			TEST_ERRNO(recvmsg(sk_receiver, &msghdr, 0), EAGAIN);
+			ASSERT_ERRNO(recvmsg(sk_receiver, &msghdr, 0), EAGAIN);
 			break;
 		}
 
@@ -122,9 +122,8 @@ FN_TEST(sendmmsg)
 		msghdr.msg_iovlen = 1;
 		msghdr.msg_control = NULL;
 		msghdr.msg_controllen = 0;
-		TEST_RES(recvmsg(sk_receiver, &msghdr, 0),
-			 _ret == strlen(buffers[i]) &&
-				 (strcmp(buffers[i], recv_buffers[i]) == 0));
+		ASSERT_RES(recvmsg(sk_receiver, &msghdr, 0),
+			   _ret == strlen(buffers[i]) &&
+				   (strcmp(buffers[i], recv_buffers[i]) == 0));
 	}
 }
-END_TEST()

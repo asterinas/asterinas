@@ -68,11 +68,11 @@ void signal_handler(int sig, siginfo_t *info, void *ucontext)
 
 	ucontext_t *uc = (ucontext_t *)ucontext;
 
-	CHECK(on_sig_stack(uc));
+	ASSERT_SUCC(on_sig_stack(uc));
 
 	if (recursion_level == 1) {
 		stack_t old_stack_tmp;
-		CHECK(sigaltstack(NULL, &old_stack_tmp));
+		ASSERT_SUCC(sigaltstack(NULL, &old_stack_tmp));
 		old_stack = old_stack_tmp;
 	}
 
@@ -83,7 +83,7 @@ void signal_handler(int sig, siginfo_t *info, void *ucontext)
 	recursion_level--;
 }
 
-FN_SETUP(setup)
+FN_BEFORE_ALL(setup)
 {
 	struct sigaction sa;
 
@@ -91,28 +91,25 @@ FN_SETUP(setup)
 	sa.sa_sigaction = signal_handler;
 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART | SA_NODEFER;
 
-	CHECK(sigaction(SIGUSR1, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGUSR1, &sa, NULL));
 
-	g_alt_stack_base = CHECK(malloc(ALT_STACK_SIZE));
+	g_alt_stack_base = ASSERT_SUCC(malloc(ALT_STACK_SIZE));
 }
-END_SETUP()
 
 FN_TEST(default_stack)
 {
 	stack_t default_stack;
 	memset(&default_stack, 0, sizeof(default_stack));
 
-	TEST_RES(sigaltstack(NULL, &default_stack),
-		 default_stack.ss_size == 0 && default_stack.ss_sp == 0 &&
-			 default_stack.ss_flags == SS_DISABLE);
+	ASSERT_RES(sigaltstack(NULL, &default_stack),
+		   default_stack.ss_size == 0 && default_stack.ss_sp == 0 &&
+			   default_stack.ss_flags == SS_DISABLE);
 }
-END_TEST()
 
 FN_TEST(raise_with_sigstack_disabled)
 {
-	TEST_SUCC(raise(SIGUSR1));
+	ASSERT_SUCC(raise(SIGUSR1));
 }
-END_TEST()
 
 FN_TEST(alt_stack)
 {
@@ -122,37 +119,35 @@ FN_TEST(alt_stack)
 	alt_stack.ss_size = ALT_STACK_SIZE;
 	alt_stack.ss_flags = 0;
 
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
 	sigstack_enabled = true;
 }
-END_TEST()
 
 FN_TEST(raise_with_sigstack_enabled)
 {
-	TEST_RES(raise(SIGUSR1), old_stack.ss_flags == SS_ONSTACK &&
-					 old_stack.ss_sp == g_alt_stack_base &&
-					 old_stack.ss_size == ALT_STACK_SIZE);
+	ASSERT_RES(raise(SIGUSR1),
+		   old_stack.ss_flags == SS_ONSTACK &&
+			   old_stack.ss_sp == g_alt_stack_base &&
+			   old_stack.ss_size == ALT_STACK_SIZE);
 }
-END_TEST()
 
 FN_TEST(flag_ss_disable)
 {
 	stack_t alt_stack;
 	memset(&alt_stack, 0, sizeof(alt_stack));
-	TEST_SUCC(sigaltstack(NULL, &alt_stack));
+	ASSERT_SUCC(sigaltstack(NULL, &alt_stack));
 
 	alt_stack.ss_flags = SS_DISABLE;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
 	stack_flags = SS_DISABLE;
 
-	TEST_RES(raise(SIGUSR1), old_stack.ss_flags == SS_DISABLE);
+	ASSERT_RES(raise(SIGUSR1), old_stack.ss_flags == SS_DISABLE);
 
 	memset(&alt_stack, 0, sizeof(alt_stack));
-	TEST_RES(sigaltstack(NULL, &alt_stack),
-		 alt_stack.ss_flags == SS_DISABLE && alt_stack.ss_size == 0 &&
-			 alt_stack.ss_sp == 0);
+	ASSERT_RES(sigaltstack(NULL, &alt_stack),
+		   alt_stack.ss_flags == SS_DISABLE && alt_stack.ss_size == 0 &&
+			   alt_stack.ss_sp == 0);
 }
-END_TEST()
 
 FN_TEST(flag_ss_autodisarm)
 {
@@ -163,17 +158,16 @@ FN_TEST(flag_ss_autodisarm)
 	alt_stack.ss_size = ALT_STACK_SIZE;
 	alt_stack.ss_flags = SS_AUTODISARM;
 
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
 	stack_flags = SS_AUTODISARM;
 
-	TEST_RES(raise(SIGUSR1), old_stack.ss_flags == SS_DISABLE);
+	ASSERT_RES(raise(SIGUSR1), old_stack.ss_flags == SS_DISABLE);
 	memset(&alt_stack, 0, sizeof(alt_stack));
-	TEST_RES(sigaltstack(NULL, &alt_stack),
-		 alt_stack.ss_flags == SS_AUTODISARM &&
-			 alt_stack.ss_size == ALT_STACK_SIZE &&
-			 alt_stack.ss_sp == g_alt_stack_base);
+	ASSERT_RES(sigaltstack(NULL, &alt_stack),
+		   alt_stack.ss_flags == SS_AUTODISARM &&
+			   alt_stack.ss_size == ALT_STACK_SIZE &&
+			   alt_stack.ss_sp == g_alt_stack_base);
 }
-END_TEST()
 
 static volatile stack_t current_stack;
 
@@ -191,44 +185,42 @@ FN_TEST(stack_flags_in_uc_context)
 	sa.sa_sigaction = signal_handler2;
 	sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
 
-	TEST_SUCC(sigaction(SIGUSR2, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGUSR2, &sa, NULL));
 
 	stack_t alt_stack;
 	memset(&alt_stack, 0, sizeof(alt_stack));
 
 	alt_stack.ss_flags = SS_ONSTACK;
-	TEST_ERRNO(sigaltstack(&alt_stack, NULL), ENOMEM);
+	ASSERT_ERRNO(sigaltstack(&alt_stack, NULL), ENOMEM);
 	alt_stack.ss_sp = g_alt_stack_base;
 	alt_stack.ss_size = ALT_STACK_SIZE;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
-	TEST_RES(raise(SIGUSR2), current_stack.ss_flags == SS_ONSTACK);
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_RES(raise(SIGUSR2), current_stack.ss_flags == SS_ONSTACK);
 
 	alt_stack.ss_flags = SS_AUTODISARM;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
-	TEST_RES(raise(SIGUSR2), current_stack.ss_flags == SS_AUTODISARM);
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_RES(raise(SIGUSR2), current_stack.ss_flags == SS_AUTODISARM);
 
 	alt_stack.ss_flags = SS_DISABLE;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
-	TEST_RES(raise(SIGUSR2), current_stack.ss_flags == SS_DISABLE);
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_RES(raise(SIGUSR2), current_stack.ss_flags == SS_DISABLE);
 
 	alt_stack.ss_flags = SS_ONSTACK | SS_AUTODISARM;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
-	TEST_RES(raise(SIGUSR2),
-		 current_stack.ss_flags == (SS_ONSTACK | SS_AUTODISARM));
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_RES(raise(SIGUSR2),
+		   current_stack.ss_flags == (SS_ONSTACK | SS_AUTODISARM));
 
 	alt_stack.ss_flags = SS_DISABLE | SS_AUTODISARM;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
-	TEST_RES(raise(SIGUSR2),
-		 current_stack.ss_flags == (SS_DISABLE | SS_AUTODISARM));
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_RES(raise(SIGUSR2),
+		   current_stack.ss_flags == (SS_DISABLE | SS_AUTODISARM));
 
 	alt_stack.ss_flags = 0;
-	TEST_SUCC(sigaltstack(&alt_stack, NULL));
-	TEST_RES(raise(SIGUSR2), current_stack.ss_flags == 0);
+	ASSERT_SUCC(sigaltstack(&alt_stack, NULL));
+	ASSERT_RES(raise(SIGUSR2), current_stack.ss_flags == 0);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
 	free(g_alt_stack_base);
 }
-END_SETUP()

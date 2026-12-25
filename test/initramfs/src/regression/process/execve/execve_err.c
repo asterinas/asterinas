@@ -37,7 +37,7 @@ static const unsigned char illegal_instr[] = { 0x00, 0x00, 0x00, 0x00 };
 #error "unsupported architecture"
 #endif
 
-FN_SETUP(init_exec)
+FN_BEFORE_ALL(init_exec)
 {
 	elf.ehdr.e_ident[EI_MAG0] = ELFMAG0;
 	elf.ehdr.e_ident[EI_MAG1] = ELFMAG1;
@@ -63,15 +63,14 @@ FN_SETUP(init_exec)
 	elf.phdr[0].p_filesz = PAGE_SIZE;
 	elf.phdr[0].p_memsz = PAGE_SIZE;
 }
-END_SETUP()
 
 static void write_all(const char *filename, void *buf, size_t len)
 {
 	int fd;
 
-	fd = CHECK(open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0755));
-	CHECK_WITH(write(fd, buf, len), _ret == len);
-	CHECK(close(fd));
+	fd = ASSERT_SUCC(open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0755));
+	ASSERT_RES(write(fd, buf, len), _ret == len);
+	ASSERT_SUCC(close(fd));
 }
 
 static int do_execve(void)
@@ -91,13 +90,13 @@ static int do_execve_good(void)
 
 	memcpy(elf.buf, illegal_instr, sizeof(illegal_instr));
 
-	pid = CHECK(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(do_execve());
+		ASSERT_SUCC(do_execve());
 		exit(EXIT_FAILURE);
 	}
 
-	CHECK_WITH(wait(&status), _ret == pid);
+	ASSERT_RES(wait(&status), _ret == pid);
 	if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGILL)
 		return -1;
 
@@ -107,9 +106,8 @@ static int do_execve_good(void)
 FN_TEST(good_exec)
 {
 	// First of all, verify that `elf` is a good ELF.
-	TEST_RES(do_execve_good(), _ret == 0);
+	ASSERT_RES(do_execve_good(), _ret == 0);
 }
-END_TEST()
 
 FN_TEST(bad_magic)
 {
@@ -117,19 +115,17 @@ FN_TEST(bad_magic)
 
 	for (i = 0; i < SELFMAG; ++i) {
 		++elf.ehdr.e_ident[i];
-		TEST_ERRNO(do_execve(), ENOEXEC);
+		ASSERT_ERRNO(do_execve(), ENOEXEC);
 		--elf.ehdr.e_ident[i];
 	}
 }
-END_TEST()
 
 FN_TEST(bad_machine)
 {
 	++elf.ehdr.e_machine;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	--elf.ehdr.e_machine;
 }
-END_TEST()
 
 FN_TEST(bad_type)
 {
@@ -137,10 +133,9 @@ FN_TEST(bad_type)
 
 	old = elf.ehdr.e_type;
 	elf.ehdr.e_type = ET_CORE;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	elf.ehdr.e_type = old;
 }
-END_TEST()
 
 FN_TEST(bad_phoff)
 {
@@ -148,22 +143,20 @@ FN_TEST(bad_phoff)
 
 	old = elf.ehdr.e_phoff;
 	elf.ehdr.e_phoff = sizeof(elf);
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	elf.ehdr.e_phoff = old;
 }
-END_TEST()
 
 FN_TEST(bad_phentsize)
 {
 	++elf.ehdr.e_phentsize;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	--elf.ehdr.e_phentsize;
 
 	--elf.ehdr.e_phentsize;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	++elf.ehdr.e_phentsize;
 }
-END_TEST()
 
 FN_TEST(bad_phnum)
 {
@@ -171,16 +164,15 @@ FN_TEST(bad_phnum)
 
 	old = elf.ehdr.e_phnum;
 	elf.ehdr.e_phnum = 0;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	elf.ehdr.e_phnum = old;
 }
-END_TEST()
 
 static unsigned int push_interp(const char *interpreter_path)
 {
 	unsigned int i;
 
-	i = CHECK_WITH(elf.ehdr.e_phnum++,
+	i = ASSERT_RES(elf.ehdr.e_phnum++,
 		       _ret < sizeof(elf.phdr) / sizeof(elf.phdr[0]));
 	elf.phdr[i].p_type = PT_INTERP;
 	elf.phdr[i].p_offset = offsetof(struct custom_elf, buf);
@@ -193,7 +185,7 @@ static unsigned int push_interp(const char *interpreter_path)
 
 static void pop_interp(void)
 {
-	CHECK_WITH(--elf.ehdr.e_phnum, _ret >= 1);
+	ASSERT_RES(--elf.ehdr.e_phnum, _ret >= 1);
 }
 
 FN_TEST(interp_too_long)
@@ -202,10 +194,9 @@ FN_TEST(interp_too_long)
 
 	i = push_interp("/dev/zero");
 	elf.phdr[i].p_filesz = 0x1000000;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	pop_interp();
 }
-END_TEST()
 
 FN_TEST(interp_missing_nul)
 {
@@ -213,10 +204,9 @@ FN_TEST(interp_missing_nul)
 
 	i = push_interp("/dev/zero");
 	--elf.phdr[i].p_filesz;
-	TEST_ERRNO(do_execve(), ENOEXEC);
+	ASSERT_ERRNO(do_execve(), ENOEXEC);
 	pop_interp();
 }
-END_TEST()
 
 FN_TEST(interp_trunc_eof)
 {
@@ -224,10 +214,9 @@ FN_TEST(interp_trunc_eof)
 
 	i = push_interp("/dev/zero");
 	elf.phdr[i].p_offset = sizeof(elf) - 1;
-	TEST_ERRNO(do_execve(), EIO);
+	ASSERT_ERRNO(do_execve(), EIO);
 	pop_interp();
 }
-END_TEST()
 
 FN_TEST(interp_overflow_end)
 {
@@ -239,28 +228,25 @@ FN_TEST(interp_overflow_end)
 
 	for (j = 9; j <= 12; ++j) {
 		elf.phdr[i].p_filesz = j;
-		TEST_ERRNO(do_execve(), EINVAL);
+		ASSERT_ERRNO(do_execve(), EINVAL);
 	}
 
 	pop_interp();
 }
-END_TEST()
 
 FN_TEST(interp_doesnt_exist)
 {
 	push_interp("/tmp/file_doesnt_exist");
-	TEST_ERRNO(do_execve(), ENOENT);
+	ASSERT_ERRNO(do_execve(), ENOENT);
 	pop_interp();
 }
-END_TEST()
 
 FN_TEST(interp_bad_perm)
 {
 	push_interp("/dev/zero");
-	TEST_ERRNO(do_execve(), EACCES);
+	ASSERT_ERRNO(do_execve(), EACCES);
 	pop_interp();
 }
-END_TEST()
 
 FN_TEST(interp_bad_format)
 {
@@ -268,24 +254,24 @@ FN_TEST(interp_bad_format)
 
 	push_interp("/tmp/my_lib");
 
-	fd = TEST_SUCC(open("/tmp/my_lib", O_WRONLY | O_CREAT | O_TRUNC, 0755));
-	TEST_RES(write(fd, "#!", 2), _ret == 2);
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(
+		open("/tmp/my_lib", O_WRONLY | O_CREAT | O_TRUNC, 0755));
+	ASSERT_RES(write(fd, "#!", 2), _ret == 2);
+	ASSERT_SUCC(close(fd));
 
-	TEST_ERRNO(do_execve(), EIO);
+	ASSERT_ERRNO(do_execve(), EIO);
 
-	TEST_SUCC(truncate("/tmp/my_lib", PAGE_SIZE));
-	TEST_ERRNO(do_execve(), ELIBBAD);
+	ASSERT_SUCC(truncate("/tmp/my_lib", PAGE_SIZE));
+	ASSERT_ERRNO(do_execve(), ELIBBAD);
 
 	push_interp("/tmp/my_lib");
-	TEST_ERRNO(do_execve(), ELIBBAD);
+	ASSERT_ERRNO(do_execve(), ELIBBAD);
 	pop_interp();
 
-	TEST_SUCC(unlink("/tmp/my_lib"));
+	ASSERT_SUCC(unlink("/tmp/my_lib"));
 
 	pop_interp();
 }
-END_TEST()
 
 // FIXME: Linux drops the old MM before creating new mappings. Any failures
 // during the creation of new mappings result in a fatal signal, causing the
@@ -318,7 +304,7 @@ static void get_tracee_regs(pid_t pid, struct user_regs_struct *regs)
 {
 	struct iovec iov = { .iov_base = regs, .iov_len = sizeof(*regs) };
 
-	CHECK_WITH(ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRSTATUS, &iov),
+	ASSERT_RES(ptrace(PTRACE_GETREGSET, pid, (void *)NT_PRSTATUS, &iov),
 		   iov.iov_len == sizeof(*regs));
 }
 
@@ -356,36 +342,36 @@ static int do_execve_fatal(void)
 
 	write_all(EXE_PATH, &elf, sizeof(elf));
 
-	pid = CHECK(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(ptrace(PTRACE_TRACEME));
-		CHECK(raise(SIGSTOP));
+		ASSERT_SUCC(ptrace(PTRACE_TRACEME));
+		ASSERT_SUCC(raise(SIGSTOP));
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnonnull"
-		CHECK(execve(EXE_PATH, NULL, NULL));
+		ASSERT_SUCC(execve(EXE_PATH, NULL, NULL));
 #pragma GCC diagnostic pop
 		exit(EXIT_FAILURE);
 	}
 
-	CHECK_WITH(wait(&status), _ret == pid && WIFSTOPPED(status) &&
+	ASSERT_RES(wait(&status), _ret == pid && WIFSTOPPED(status) &&
 					  WSTOPSIG(status) == SIGSTOP);
 
 	// Wait until `execve` starts.
-	CHECK(ptrace(PTRACE_SYSCALL, pid, NULL, NULL));
-	CHECK_WITH(wait(&status), _ret == pid && WIFSTOPPED(status) &&
+	ASSERT_SUCC(ptrace(PTRACE_SYSCALL, pid, NULL, NULL));
+	ASSERT_RES(wait(&status), _ret == pid && WIFSTOPPED(status) &&
 					  WSTOPSIG(status) == SIGTRAP);
 
 	// Wait until `execve` completes.
-	CHECK(ptrace(PTRACE_SYSCALL, pid, NULL, NULL));
-	CHECK_WITH(wait(&status), _ret == pid && WIFSTOPPED(status) &&
+	ASSERT_SUCC(ptrace(PTRACE_SYSCALL, pid, NULL, NULL));
+	ASSERT_RES(wait(&status), _ret == pid && WIFSTOPPED(status) &&
 					  WSTOPSIG(status) == SIGTRAP);
 
 	// Get `execve` results.
 	get_tracee_regs(pid, &regs);
-	CHECK_WITH(get_syscall_number(&regs), _ret == __NR_execve);
+	ASSERT_RES(get_syscall_number(&regs), _ret == __NR_execve);
 
-	CHECK(ptrace(PTRACE_DETACH, pid, NULL, NULL));
-	CHECK_WITH(wait(&status), _ret == pid && WIFSIGNALED(status) &&
+	ASSERT_SUCC(ptrace(PTRACE_DETACH, pid, NULL, NULL));
+	ASSERT_RES(wait(&status), _ret == pid && WIFSIGNALED(status) &&
 					  WTERMSIG(status) == SIGSEGV);
 
 	errno = get_syscall_errno(&regs);
@@ -397,18 +383,16 @@ static int do_execve_fatal(void)
 FN_TEST(unaglined_offset)
 {
 	++elf.phdr[0].p_offset;
-	TEST_ERRNO(do_execve_fatal(), EINVAL);
+	ASSERT_ERRNO(do_execve_fatal(), EINVAL);
 	--elf.phdr[0].p_offset;
 }
-END_TEST()
 
 FN_TEST(unaligned_vaddr)
 {
 	++elf.phdr[0].p_vaddr;
-	TEST_ERRNO(do_execve_fatal(), EINVAL);
+	ASSERT_ERRNO(do_execve_fatal(), EINVAL);
 	--elf.phdr[0].p_vaddr;
 }
-END_TEST()
 
 FN_TEST(overflow_offset_plus_filesz)
 {
@@ -418,14 +402,13 @@ FN_TEST(overflow_offset_plus_filesz)
 
 	elf.phdr[0].p_offset = (~(Elf64_Off)0 & ~(PAGE_SIZE - 1)) +
 			       (elf.phdr[0].p_offset & (PAGE_SIZE - 1));
-	TEST_ERRNO(do_execve_fatal(), EINVAL);
+	ASSERT_ERRNO(do_execve_fatal(), EINVAL);
 
 	elf.phdr[0].p_offset -= PAGE_SIZE;
-	TEST_ERRNO(do_execve_fatal(), EOVERFLOW);
+	ASSERT_ERRNO(do_execve_fatal(), EOVERFLOW);
 
 	elf.phdr[0].p_offset = old;
 }
-END_TEST()
 
 FN_TEST(overflow_vaddr_plus_memsz)
 {
@@ -436,13 +419,12 @@ FN_TEST(overflow_vaddr_plus_memsz)
 
 	elf.phdr[0].p_memsz = ~(Elf64_Xword)0 - elf.phdr[0].p_vaddr;
 	for (i = 0; i < 3; ++i) {
-		TEST_ERRNO(do_execve_fatal(), ENOMEM);
+		ASSERT_ERRNO(do_execve_fatal(), ENOMEM);
 		++elf.phdr[0].p_memsz;
 	}
 
 	elf.phdr[0].p_memsz = old;
 }
-END_TEST()
 
 FN_TEST(underflow_vaddr)
 {
@@ -450,10 +432,9 @@ FN_TEST(underflow_vaddr)
 
 	old = elf.phdr[0].p_vaddr;
 	elf.phdr[0].p_vaddr = PAGE_SIZE;
-	TEST_ERRNO(do_execve_fatal(), EPERM);
+	ASSERT_ERRNO(do_execve_fatal(), EPERM);
 	elf.phdr[0].p_vaddr = old;
 }
-END_TEST()
 
 FN_TEST(memsz_larger_than_filesz)
 {
@@ -467,20 +448,18 @@ FN_TEST(memsz_larger_than_filesz)
 	// succeed. See
 	// <https://github.com/asterinas/asterinas/blob/9c4f644bd9287da1815a13115fbdfa914d8426f0/kernel/src/vm/vmar/vm_mapping.rs#L443-L447>.
 #ifndef __asterinas__
-	TEST_ERRNO(do_execve_fatal(), EFAULT);
+	ASSERT_ERRNO(do_execve_fatal(), EFAULT);
 #endif
 	elf.phdr[0].p_memsz -= PAGE_SIZE;
 	elf.phdr[0].p_filesz -= PAGE_SIZE - 1;
 }
-END_TEST()
 
 FN_TEST(filesz_larger_than_memsz)
 {
 	--elf.phdr[0].p_memsz;
-	TEST_ERRNO(do_execve_fatal(), EINVAL);
+	ASSERT_ERRNO(do_execve_fatal(), EINVAL);
 	++elf.phdr[0].p_memsz;
 }
-END_TEST()
 
 // ==========================
 // Below are tests for ET_DYN
@@ -492,10 +471,9 @@ FN_TEST(good_dyn)
 
 	// First of all, verify that `elf` is a good ELF.
 	elf.ehdr.e_type = ET_DYN;
-	TEST_RES(do_execve_good(), _ret == 0);
+	ASSERT_RES(do_execve_good(), _ret == 0);
 	elf.ehdr.e_type = old_type;
 }
-END_TEST()
 
 FN_TEST(bad_align)
 {
@@ -507,16 +485,15 @@ FN_TEST(bad_align)
 
 	// 2048 is smaller than PAGE_SIZE.
 	elf.phdr[0].p_align = 2048;
-	TEST_RES(do_execve_good(), _ret == 0);
+	ASSERT_RES(do_execve_good(), _ret == 0);
 
 	// 2047 is not a power of two.
 	elf.phdr[0].p_align = 2047;
-	TEST_RES(do_execve_good(), _ret == 0);
+	ASSERT_RES(do_execve_good(), _ret == 0);
 
 	elf.phdr[0].p_align = old;
 	elf.ehdr.e_type = old_type;
 }
-END_TEST()
 
 FN_TEST(large_align)
 {
@@ -527,10 +504,10 @@ FN_TEST(large_align)
 	old = elf.phdr[0].p_align;
 
 	elf.phdr[0].p_align = 1ul << 21;
-	TEST_RES(do_execve_good(), _ret == 0);
+	ASSERT_RES(do_execve_good(), _ret == 0);
 
 	elf.phdr[0].p_align = 1ul << 42;
-	TEST_RES(do_execve_good(), _ret == 0);
+	ASSERT_RES(do_execve_good(), _ret == 0);
 
 	elf.phdr[0].p_align = 1ul << 63;
 	// FIXME: p_align exceeds the size of the user address space.
@@ -541,18 +518,16 @@ FN_TEST(large_align)
 	// [2]: https://elixir.bootlin.com/linux/v6.19-rc2/source/fs/binfmt_elf.c#L1185
 	// [3]: https://elixir.bootlin.com/linux/v6.19-rc2/source/fs/binfmt_elf.c#L1188
 #ifdef __asterinas__
-	TEST_ERRNO(do_execve_fatal(), ENOMEM);
+	ASSERT_ERRNO(do_execve_fatal(), ENOMEM);
 #else
-	TEST_ERRNO(do_execve_fatal(), EPERM);
+	ASSERT_ERRNO(do_execve_fatal(), EPERM);
 #endif
 
 	elf.phdr[0].p_align = old;
 	elf.ehdr.e_type = old_type;
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(unlink(EXE_PATH));
+	ASSERT_SUCC(unlink(EXE_PATH));
 }
-END_SETUP()

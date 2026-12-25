@@ -49,7 +49,7 @@ static int trap_trace(void)
 	return 0;
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	struct sigaction sa;
 
@@ -58,15 +58,13 @@ FN_SETUP(init)
 	sa.sa_flags = SA_SIGINFO;
 	sigemptyset(&sa.sa_mask);
 
-	CHECK(sigaction(SIGTRAP, &sa, NULL));
+	ASSERT_SUCC(sigaction(SIGTRAP, &sa, NULL));
 }
-END_SETUP()
 
 FN_TEST(sigtrap)
 {
-	TEST_RES(trap_brkpt(),
-		 trap_brkpt_received == 1 && last_si_addr == NULL);
-	TEST_RES(trap_trace(),
-		 trap_trace_received == 1 && last_si_addr != NULL);
+	ASSERT_RES(trap_brkpt(),
+		   trap_brkpt_received == 1 && last_si_addr == NULL);
+	ASSERT_RES(trap_trace(),
+		   trap_trace_received == 1 && last_si_addr != NULL);
 }
-END_TEST()

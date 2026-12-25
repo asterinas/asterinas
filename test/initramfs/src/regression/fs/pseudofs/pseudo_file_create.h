@@ -27,43 +27,42 @@ int epoll_fd, event_fd, timer_fd, signal_fd, inotify_fd, pid_fd, mem_fd;
 int ns_uts_fd;
 pid_t child;
 
-FN_SETUP(create)
+FN_BEFORE_ALL(create)
 {
-	CHECK(pipe(pipe_1));
-	CHECK(pipe(pipe_2));
-	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sock));
+	ASSERT_SUCC(pipe(pipe_1));
+	ASSERT_SUCC(pipe(pipe_2));
+	ASSERT_SUCC(socketpair(AF_UNIX, SOCK_STREAM, 0, sock));
 
-	epoll_fd = CHECK(epoll_create1(EPOLL_CLOEXEC));
-	event_fd = CHECK(eventfd(0, EFD_CLOEXEC));
-	timer_fd = CHECK(timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC));
-	inotify_fd = CHECK(inotify_init1(0));
-	mem_fd = CHECK(memfd_create("test_memfd", MFD_CLOEXEC));
+	epoll_fd = ASSERT_SUCC(epoll_create1(EPOLL_CLOEXEC));
+	event_fd = ASSERT_SUCC(eventfd(0, EFD_CLOEXEC));
+	timer_fd = ASSERT_SUCC(timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC));
+	inotify_fd = ASSERT_SUCC(inotify_init1(0));
+	mem_fd = ASSERT_SUCC(memfd_create("test_memfd", MFD_CLOEXEC));
 
 	sigset_t mask;
-	CHECK(sigemptyset(&mask));
-	CHECK(sigaddset(&mask, SIGUSR1));
-	signal_fd = CHECK(signalfd(-1, &mask, SFD_CLOEXEC));
+	ASSERT_SUCC(sigemptyset(&mask));
+	ASSERT_SUCC(sigaddset(&mask, SIGUSR1));
+	signal_fd = ASSERT_SUCC(signalfd(-1, &mask, SFD_CLOEXEC));
 
-	child = CHECK(fork());
+	child = ASSERT_SUCC(fork());
 	if (child == 0) {
 		pause();
 		exit(-1);
 	}
-	pid_fd = CHECK(syscall(SYS_pidfd_open, child, 0));
+	pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child, 0));
 
-	ns_uts_fd = CHECK(open("/proc/self/ns/uts", O_RDONLY));
+	ns_uts_fd = ASSERT_SUCC(open("/proc/self/ns/uts", O_RDONLY));
 }
-END_SETUP()
 
 static void __attribute__((unused)) fd_path(int fd, char *buf, size_t buflen)
 {
-	CHECK_WITH(snprintf(buf, buflen, "/proc/self/fd/%d", fd),
+	ASSERT_RES(snprintf(buf, buflen, "/proc/self/fd/%d", fd),
 		   _ret > 0 && _ret < buflen);
 }
 
 static void __attribute__((unused)) fdinfo_path(int fd, char *buf,
 						size_t buflen)
 {
-	CHECK_WITH(snprintf(buf, buflen, "/proc/self/fdinfo/%d", fd),
+	ASSERT_RES(snprintf(buf, buflen, "/proc/self/fdinfo/%d", fd),
 		   _ret > 0 && _ret < buflen);
 }

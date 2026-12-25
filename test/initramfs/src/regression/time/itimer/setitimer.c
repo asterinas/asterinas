@@ -14,13 +14,12 @@
 
 static sigset_t signals, old_mask;
 
-FN_SETUP(block_alarm)
+FN_BEFORE_ALL(block_alarm)
 {
-	CHECK(sigemptyset(&signals));
-	CHECK(sigaddset(&signals, SIGALRM));
-	CHECK(sigprocmask(SIG_BLOCK, &signals, &old_mask));
+	ASSERT_SUCC(sigemptyset(&signals));
+	ASSERT_SUCC(sigaddset(&signals, SIGALRM));
+	ASSERT_SUCC(sigprocmask(SIG_BLOCK, &signals, &old_mask));
 }
-END_SETUP()
 
 static int64_t elapsed_ns(const struct timespec *start,
 			  const struct timespec *end)
@@ -35,37 +34,37 @@ FN_TEST(periodic_timer_delivery)
 	struct itimerval timer = { .it_value = { .tv_sec = 1 },
 				   .it_interval = { .tv_sec = 1 } };
 
-	TEST_SUCC(clock_gettime(CLOCK_MONOTONIC, &start));
-	TEST_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
+	ASSERT_SUCC(clock_gettime(CLOCK_MONOTONIC, &start));
+	ASSERT_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
 
 	for (int i = 0; i < TARGET_COUNT; i++) {
 		/* Blocking SIGALRM avoids handler races; a missing tick is bounded. */
 		struct timespec timeout = { .tv_sec = 2 };
-		TEST_RES(sigtimedwait(&signals, NULL, &timeout),
-			 _ret == SIGALRM);
+		ASSERT_RES(sigtimedwait(&signals, NULL, &timeout),
+			   _ret == SIGALRM);
 
 		struct timespec now;
 		int64_t expected_ns = (i + 1) * NS_PER_SEC;
-		TEST_RES(clock_gettime(CLOCK_MONOTONIC, &now),
-			 _ret == 0 && elapsed_ns(&start, &now) >= expected_ns &&
-				 elapsed_ns(&start, &now) <
-					 expected_ns + MAX_LATENESS_NS);
+		ASSERT_RES(clock_gettime(CLOCK_MONOTONIC, &now),
+			   _ret == 0 &&
+				   elapsed_ns(&start, &now) >= expected_ns &&
+				   elapsed_ns(&start, &now) <
+					   expected_ns + MAX_LATENESS_NS);
 
 		struct itimerval state;
-		TEST_RES(getitimer(ITIMER_REAL, &state),
-			 _ret == 0 && state.it_interval.tv_sec == 1 &&
-				 state.it_interval.tv_usec == 0 &&
-				 state.it_value.tv_sec == 0 &&
-				 state.it_value.tv_usec >= 0 &&
-				 state.it_value.tv_usec < 1000000);
+		ASSERT_RES(getitimer(ITIMER_REAL, &state),
+			   _ret == 0 && state.it_interval.tv_sec == 1 &&
+				   state.it_interval.tv_usec == 0 &&
+				   state.it_value.tv_sec == 0 &&
+				   state.it_value.tv_usec >= 0 &&
+				   state.it_value.tv_usec < 1000000);
 	}
 
 	timer = (struct itimerval){ 0 };
-	TEST_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
-	TEST_RES(getitimer(ITIMER_REAL, &timer),
-		 _ret == 0 && timer.it_value.tv_sec == 0 &&
-			 timer.it_value.tv_usec == 0 &&
-			 timer.it_interval.tv_sec == 0 &&
-			 timer.it_interval.tv_usec == 0);
+	ASSERT_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
+	ASSERT_RES(getitimer(ITIMER_REAL, &timer),
+		   _ret == 0 && timer.it_value.tv_sec == 0 &&
+			   timer.it_value.tv_usec == 0 &&
+			   timer.it_interval.tv_sec == 0 &&
+			   timer.it_interval.tv_usec == 0);
 }
-END_TEST()

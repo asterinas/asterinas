@@ -14,10 +14,10 @@ static int read_fdinfo_mnt_id(int fd)
 
 	int mnt_id = -1;
 	while (fgets(line, sizeof(line), f)) {
-		if (CHECK(sscanf(line, "mnt_id:\t%d", &mnt_id)) == 1)
+		if (ASSERT_SUCC(sscanf(line, "mnt_id:\t%d", &mnt_id)) == 1)
 			break;
 	}
-	CHECK(fclose(f));
+	ASSERT_SUCC(fclose(f));
 
 	return mnt_id;
 }
@@ -40,20 +40,19 @@ FN_TEST(pseudo_mount)
 	int nr_groups = sizeof(groups) / sizeof(groups[0]);
 
 	for (int i = 0; i < nr_groups; i++) {
-		int base = TEST_SUCC(read_fdinfo_mnt_id(groups[i].fds[0]));
+		int base = ASSERT_SUCC(read_fdinfo_mnt_id(groups[i].fds[0]));
 		for (int j = 1; j < groups[i].nr; j++) {
-			TEST_RES(read_fdinfo_mnt_id(groups[i].fds[j]),
-				 _ret == base);
+			ASSERT_RES(read_fdinfo_mnt_id(groups[i].fds[j]),
+				   _ret == base);
 		}
 		groups[i].mnt_id = base;
 	}
 
 	for (int i = 0; i < nr_groups; i++) {
 		for (int j = i + 1; j < nr_groups; j++) {
-			TEST_RES(0, groups[i].mnt_id != groups[j].mnt_id);
+			ASSERT_RES(0, groups[i].mnt_id != groups[j].mnt_id);
 		}
 	}
 }
-END_TEST()
 
 #include "pseudo_file_cleanup.h"

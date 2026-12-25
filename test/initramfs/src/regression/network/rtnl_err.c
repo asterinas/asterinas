@@ -15,23 +15,23 @@ static int sk_unbound;
 static int sk_bound;
 static int sk_connected;
 
-FN_SETUP(setup)
+FN_BEFORE_ALL(setup)
 {
-	sk_unbound = CHECK(
+	sk_unbound = ASSERT_SUCC(
 		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
 
-	sk_bound = CHECK(
+	sk_bound = ASSERT_SUCC(
 		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
 	sk_addr.nl_pid = C_PORT;
-	CHECK(bind(sk_bound, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
+	ASSERT_SUCC(
+		bind(sk_bound, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
 
-	sk_connected = CHECK(
+	sk_connected = ASSERT_SUCC(
 		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
 	sk_addr.nl_pid = S_PORT;
-	CHECK(connect(sk_connected, (struct sockaddr *)&sk_addr,
-		      sizeof(sk_addr)));
+	ASSERT_SUCC(connect(sk_connected, (struct sockaddr *)&sk_addr,
+			    sizeof(sk_addr)));
 }
-END_SETUP()
 
 FN_TEST(getsockname)
 {
@@ -39,19 +39,18 @@ FN_TEST(getsockname)
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = 0;
 
-	TEST_RES(getsockname(sk_unbound, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid == 0xbeef);
+	ASSERT_RES(getsockname(sk_unbound, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid == 0xbeef);
 
-	TEST_RES(getsockname(sk_unbound, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid == 0);
+	ASSERT_RES(getsockname(sk_unbound, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid == 0);
 
-	TEST_RES(getsockname(sk_bound, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid == C_PORT);
+	ASSERT_RES(getsockname(sk_bound, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid == C_PORT);
 
-	TEST_RES(getsockname(sk_connected, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid != C_PORT);
+	ASSERT_RES(getsockname(sk_connected, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid != C_PORT);
 }
-END_TEST()
 
 FN_TEST(getpeername)
 {
@@ -59,92 +58,87 @@ FN_TEST(getpeername)
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = sizeof(saddr);
 
-	TEST_RES(getpeername(sk_unbound, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid == 0);
+	ASSERT_RES(getpeername(sk_unbound, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid == 0);
 
-	TEST_RES(getpeername(sk_bound, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid == 0);
+	ASSERT_RES(getpeername(sk_bound, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid == 0);
 
-	TEST_RES(getpeername(sk_connected, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid == S_PORT);
+	ASSERT_RES(getpeername(sk_connected, psaddr, &addrlen),
+		   addrlen == sizeof(saddr) && saddr.nl_pid == S_PORT);
 }
-END_TEST()
 
 FN_TEST(socket_type)
 {
 	int type = -1;
 	socklen_t type_len = sizeof(type);
 
-	TEST_RES(getsockopt(sk_unbound, SOL_SOCKET, SO_TYPE, &type, &type_len),
-		 type == SOCK_DGRAM && type_len == sizeof(type));
+	ASSERT_RES(getsockopt(sk_unbound, SOL_SOCKET, SO_TYPE, &type,
+			      &type_len),
+		   type == SOCK_DGRAM && type_len == sizeof(type));
 
-	int sk_raw = TEST_SUCC(
+	int sk_raw = ASSERT_SUCC(
 		socket(PF_NETLINK, SOCK_RAW | SOCK_NONBLOCK, NETLINK_ROUTE));
-	TEST_RES(getsockopt(sk_raw, SOL_SOCKET, SO_TYPE, &type, &type_len),
-		 type == SOCK_RAW && type_len == sizeof(type));
-	TEST_SUCC(close(sk_raw));
+	ASSERT_RES(getsockopt(sk_raw, SOL_SOCKET, SO_TYPE, &type, &type_len),
+		   type == SOCK_RAW && type_len == sizeof(type));
+	ASSERT_SUCC(close(sk_raw));
 }
-END_TEST()
 
 FN_TEST(send)
 {
 	char buf[1] = { 'z' };
 
-	TEST_SUCC(send(sk_bound, buf, 1, 0));
-	TEST_ERRNO(send(sk_bound, buf, 0, 0), ENODATA);
-	TEST_SUCC(write(sk_bound, buf, 1));
-	TEST_ERRNO(write(sk_bound, buf, 0), ENODATA);
+	ASSERT_SUCC(send(sk_bound, buf, 1, 0));
+	ASSERT_ERRNO(send(sk_bound, buf, 0, 0), ENODATA);
+	ASSERT_SUCC(write(sk_bound, buf, 1));
+	ASSERT_ERRNO(write(sk_bound, buf, 0), ENODATA);
 
-	TEST_ERRNO(send(sk_connected, buf, 1, 0), ECONNREFUSED);
-	TEST_ERRNO(send(sk_connected, buf, 0, 0), ENODATA);
-	TEST_ERRNO(write(sk_connected, buf, 1), ECONNREFUSED);
-	TEST_ERRNO(write(sk_connected, buf, 0), ENODATA);
+	ASSERT_ERRNO(send(sk_connected, buf, 1, 0), ECONNREFUSED);
+	ASSERT_ERRNO(send(sk_connected, buf, 0, 0), ENODATA);
+	ASSERT_ERRNO(write(sk_connected, buf, 1), ECONNREFUSED);
+	ASSERT_ERRNO(write(sk_connected, buf, 0), ENODATA);
 }
-END_TEST()
 
 FN_TEST(recv)
 {
 	char buf[1] = { 'z' };
 
-	TEST_ERRNO(recv(sk_unbound, buf, 1, 0), EAGAIN);
-	TEST_ERRNO(recv(sk_unbound, buf, 0, 0), EAGAIN);
-	TEST_ERRNO(read(sk_unbound, buf, 1), EAGAIN);
-	TEST_SUCC(read(sk_unbound, buf, 0));
+	ASSERT_ERRNO(recv(sk_unbound, buf, 1, 0), EAGAIN);
+	ASSERT_ERRNO(recv(sk_unbound, buf, 0, 0), EAGAIN);
+	ASSERT_ERRNO(read(sk_unbound, buf, 1), EAGAIN);
+	ASSERT_SUCC(read(sk_unbound, buf, 0));
 
-	TEST_ERRNO(recv(sk_bound, buf, 1, 0), EAGAIN);
-	TEST_ERRNO(recv(sk_bound, buf, 0, 0), EAGAIN);
-	TEST_ERRNO(read(sk_bound, buf, 1), EAGAIN);
-	TEST_SUCC(read(sk_bound, buf, 0));
+	ASSERT_ERRNO(recv(sk_bound, buf, 1, 0), EAGAIN);
+	ASSERT_ERRNO(recv(sk_bound, buf, 0, 0), EAGAIN);
+	ASSERT_ERRNO(read(sk_bound, buf, 1), EAGAIN);
+	ASSERT_SUCC(read(sk_bound, buf, 0));
 
-	TEST_ERRNO(recv(sk_connected, buf, 1, 0), EAGAIN);
-	TEST_ERRNO(recv(sk_connected, buf, 0, 0), EAGAIN);
-	TEST_ERRNO(read(sk_connected, buf, 1), EAGAIN);
-	TEST_SUCC(read(sk_connected, buf, 0));
+	ASSERT_ERRNO(recv(sk_connected, buf, 1, 0), EAGAIN);
+	ASSERT_ERRNO(recv(sk_connected, buf, 0, 0), EAGAIN);
+	ASSERT_ERRNO(read(sk_connected, buf, 1), EAGAIN);
+	ASSERT_SUCC(read(sk_connected, buf, 0));
 }
-END_TEST()
 
 FN_TEST(bind)
 {
 	struct sockaddr *psaddr = (struct sockaddr *)&sk_addr;
 	socklen_t addrlen = sizeof(sk_addr);
 
-	TEST_ERRNO(bind(sk_unbound, psaddr, addrlen - 1), EINVAL);
+	ASSERT_ERRNO(bind(sk_unbound, psaddr, addrlen - 1), EINVAL);
 
-	TEST_ERRNO(bind(sk_bound, psaddr, addrlen), EINVAL);
+	ASSERT_ERRNO(bind(sk_bound, psaddr, addrlen), EINVAL);
 
-	TEST_ERRNO(bind(sk_connected, psaddr, addrlen), EINVAL);
+	ASSERT_ERRNO(bind(sk_connected, psaddr, addrlen), EINVAL);
 }
-END_TEST()
 
 FN_TEST(listen)
 {
-	TEST_ERRNO(listen(sk_unbound, 2), EOPNOTSUPP);
+	ASSERT_ERRNO(listen(sk_unbound, 2), EOPNOTSUPP);
 
-	TEST_ERRNO(listen(sk_bound, 2), EOPNOTSUPP);
+	ASSERT_ERRNO(listen(sk_bound, 2), EOPNOTSUPP);
 
-	TEST_ERRNO(listen(sk_connected, 2), EOPNOTSUPP);
+	ASSERT_ERRNO(listen(sk_connected, 2), EOPNOTSUPP);
 }
-END_TEST()
 
 FN_TEST(accept)
 {
@@ -152,37 +146,34 @@ FN_TEST(accept)
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = sizeof(saddr);
 
-	TEST_ERRNO(accept(sk_unbound, psaddr, &addrlen), EOPNOTSUPP);
+	ASSERT_ERRNO(accept(sk_unbound, psaddr, &addrlen), EOPNOTSUPP);
 
-	TEST_ERRNO(accept(sk_bound, psaddr, &addrlen), EOPNOTSUPP);
+	ASSERT_ERRNO(accept(sk_bound, psaddr, &addrlen), EOPNOTSUPP);
 
-	TEST_ERRNO(accept(sk_connected, psaddr, &addrlen), EOPNOTSUPP);
+	ASSERT_ERRNO(accept(sk_connected, psaddr, &addrlen), EOPNOTSUPP);
 }
-END_TEST()
 
 FN_TEST(poll)
 {
 	struct pollfd pfd = { .events = POLLIN | POLLOUT };
 
 	pfd.fd = sk_unbound;
-	TEST_RES(poll(&pfd, 1, 0),
-		 (pfd.revents & (POLLIN | POLLOUT)) == POLLOUT);
+	ASSERT_RES(poll(&pfd, 1, 0),
+		   (pfd.revents & (POLLIN | POLLOUT)) == POLLOUT);
 
 	pfd.fd = sk_bound;
-	TEST_RES(poll(&pfd, 1, 0),
-		 (pfd.revents & (POLLIN | POLLOUT)) == POLLOUT);
+	ASSERT_RES(poll(&pfd, 1, 0),
+		   (pfd.revents & (POLLIN | POLLOUT)) == POLLOUT);
 
 	pfd.fd = sk_connected;
-	TEST_RES(poll(&pfd, 1, 0),
-		 (pfd.revents & (POLLIN | POLLOUT)) == POLLOUT);
+	ASSERT_RES(poll(&pfd, 1, 0),
+		   (pfd.revents & (POLLIN | POLLOUT)) == POLLOUT);
 }
-END_TEST()
 
 FN_TEST(connect)
 {
 	struct sockaddr *psaddr = (struct sockaddr *)&sk_addr;
 	socklen_t addrlen = sizeof(sk_addr);
 
-	TEST_SUCC(connect(sk_connected, psaddr, addrlen));
+	ASSERT_SUCC(connect(sk_connected, psaddr, addrlen));
 }
-END_TEST()

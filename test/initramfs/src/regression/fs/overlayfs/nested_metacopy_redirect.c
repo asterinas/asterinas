@@ -54,13 +54,13 @@ static int content_matches(const char *path, const char *expected)
 static void create_record(const char *path, const char *redirect)
 {
 	write_file(path, "");
-	CHECK(setxattr(path, METACOPY_XATTR, "", 0, 0));
+	ASSERT_SUCC(setxattr(path, METACOPY_XATTR, "", 0, 0));
 	if (redirect != NULL)
-		CHECK(setxattr(path, REDIRECT_XATTR, redirect, strlen(redirect),
-			       0));
+		ASSERT_SUCC(setxattr(path, REDIRECT_XATTR, redirect,
+				     strlen(redirect), 0));
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	create_overlay_dirs();
 	create_dir(L1_DIR);
@@ -85,33 +85,27 @@ FN_SETUP(init)
 	write_file(L2_DIR "/g2", "rel-want");
 	write_file(L2_DIR "/g", "rel-wrong");
 
-	CHECK(mount_nested_overlay());
+	ASSERT_SUCC(mount_nested_overlay());
 }
-
-END_SETUP()
 
 FN_TEST(nested_metacopy_redirect)
 {
-	TEST_RES(content_matches(MERGED_DIR "/f", "want"), _ret == 1);
-	TEST_RES(content_matches(MERGED_DIR "/g", "rel-want"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/f", "want"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/g", "rel-want"), _ret == 1);
 
 	/* A remount must reach the same data: the scan is not a cache artifact. */
-	TEST_SUCC(umount(MERGED_DIR));
-	TEST_SUCC(mount_nested_overlay());
-	TEST_RES(content_matches(MERGED_DIR "/f", "want"), _ret == 1);
-	TEST_RES(content_matches(MERGED_DIR "/g", "rel-want"), _ret == 1);
+	ASSERT_SUCC(umount(MERGED_DIR));
+	ASSERT_SUCC(mount_nested_overlay());
+	ASSERT_RES(content_matches(MERGED_DIR "/f", "want"), _ret == 1);
+	ASSERT_RES(content_matches(MERGED_DIR "/g", "rel-want"), _ret == 1);
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
 	remove_overlay_dirs();
-	CHECK(remove_tree(L1_DIR));
-	CHECK(remove_tree(L2_DIR));
-	CHECK(remove_tree(LOWER_DIR));
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(remove_tree(L1_DIR));
+	ASSERT_SUCC(remove_tree(L2_DIR));
+	ASSERT_SUCC(remove_tree(LOWER_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-
-END_SETUP()

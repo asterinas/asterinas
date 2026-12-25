@@ -18,9 +18,9 @@ static int check_proc_comm(const char *expected_comm)
 	snprintf(expected_comm_with_newline, sizeof(expected_comm_with_newline),
 		 "%s\n", expected_comm);
 
-	file = CHECK_WITH(fopen("/proc/self/comm", "r"), _ret != NULL);
-	CHECK_WITH(fgets(comm, sizeof(comm), file), _ret != NULL);
-	CHECK_WITH(fclose(file), _ret == 0);
+	file = ASSERT_RES(fopen("/proc/self/comm", "r"), _ret != NULL);
+	ASSERT_RES(fgets(comm, sizeof(comm), file), _ret != NULL);
+	ASSERT_RES(fclose(file), _ret == 0);
 
 	return strcmp(comm, expected_comm_with_newline) != 0;
 }
@@ -32,9 +32,9 @@ static int check_proc_stat(const char *expected_comm)
 	FILE *file;
 	int pid;
 
-	file = CHECK_WITH(fopen("/proc/self/stat", "r"), _ret != NULL);
-	CHECK_WITH(fgets(stat, sizeof(stat), file), _ret != NULL);
-	CHECK_WITH(fclose(file), _ret == 0);
+	file = ASSERT_RES(fopen("/proc/self/stat", "r"), _ret != NULL);
+	ASSERT_RES(fgets(stat, sizeof(stat), file), _ret != NULL);
+	ASSERT_RES(fclose(file), _ret == 0);
 
 	pid = getpid();
 	snprintf(expected_prefix, sizeof(expected_prefix), "%d (%s) ", pid,
@@ -46,9 +46,8 @@ static int check_proc_stat(const char *expected_comm)
 FN_TEST(exec_comm)
 {
 	const char *expected_comm =
-		CHECK_WITH(getenv(EXPECTED_COMM_ENV), _ret != NULL);
+		ASSERT_RES(getenv(EXPECTED_COMM_ENV), _ret != NULL);
 
-	TEST_RES(check_proc_comm(expected_comm), _ret == 0);
-	TEST_RES(check_proc_stat(expected_comm), _ret == 0);
+	ASSERT_RES(check_proc_comm(expected_comm), _ret == 0);
+	ASSERT_RES(check_proc_stat(expected_comm), _ret == 0);
 }
-END_TEST()

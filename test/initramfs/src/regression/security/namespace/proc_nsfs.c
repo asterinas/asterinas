@@ -70,19 +70,19 @@ FN_TEST(common_fs_operations)
 		snprintf(path, sizeof(path), "%s/%s", NS_DIR, ns_files[i]);
 
 		/* Namespace files must not be opened for writing. */
-		TEST_ERRNO(open(path, O_RDWR), EPERM);
-		TEST_ERRNO(open(path, O_WRONLY), EPERM);
+		ASSERT_ERRNO(open(path, O_RDWR), EPERM);
+		ASSERT_ERRNO(open(path, O_WRONLY), EPERM);
 
-		int nsfd = TEST_SUCC(open(path, O_RDONLY));
+		int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
 
 		/* read(2) and write(2) are not supported. */
-		TEST_ERRNO(read(nsfd, buf, 1), EINVAL);
-		TEST_ERRNO(write(nsfd, buf, 1), EBADF);
+		ASSERT_ERRNO(read(nsfd, buf, 1), EINVAL);
+		ASSERT_ERRNO(write(nsfd, buf, 1), EBADF);
 		/* Regression coverage for zero-length `pread` on nsfs.
 		 * Linux rejects it with `EINVAL` rather than `ESPIPE`.
 		 */
-		TEST_ERRNO(pread(nsfd, buf, 0, 0), EINVAL);
-		TEST_ERRNO(pread(nsfd, buf, 1, 0), EINVAL);
+		ASSERT_ERRNO(pread(nsfd, buf, 0, 0), EINVAL);
+		ASSERT_ERRNO(pread(nsfd, buf, 1, 0), EINVAL);
 
 		/* poll(2) should report IN, OUT, and RDNORM immediately. */
 		struct pollfd pfd = {
@@ -90,20 +90,19 @@ FN_TEST(common_fs_operations)
 			.events = POLLIN | POLLOUT | POLLRDHUP | POLLPRI |
 				  POLLRDNORM,
 		};
-		TEST_RES(poll(&pfd, 1, -1),
-			 pfd.revents == (POLLIN | POLLOUT | POLLRDNORM));
+		ASSERT_RES(poll(&pfd, 1, -1),
+			   pfd.revents == (POLLIN | POLLOUT | POLLRDNORM));
 
 		/* The file should appear as a regular file with mode 0444. */
 		struct stat64 st;
-		TEST_RES(fstat64(nsfd, &st), st.st_mode == (S_IFREG | 0444));
+		ASSERT_RES(fstat64(nsfd, &st), st.st_mode == (S_IFREG | 0444));
 
 		/* Seeking is not supported. */
-		TEST_ERRNO(lseek64(nsfd, 0, SEEK_SET), ESPIPE);
+		ASSERT_ERRNO(lseek64(nsfd, 0, SEEK_SET), ESPIPE);
 
-		TEST_SUCC(close(nsfd));
+		ASSERT_SUCC(close(nsfd));
 	}
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -118,22 +117,21 @@ FN_TEST(readlink)
 	for (size_t i = 0; i < ns_count; i++) {
 		snprintf(path, sizeof(path), "%s/%s", NS_DIR, ns_files[i]);
 
-		int nsfd = TEST_SUCC(open(path, O_RDONLY));
+		int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
 
 		struct stat st;
-		TEST_SUCC(fstat(nsfd, &st));
-		TEST_SUCC(close(nsfd));
+		ASSERT_SUCC(fstat(nsfd, &st));
+		ASSERT_SUCC(close(nsfd));
 
 		char expected[256];
 		snprintf(expected, sizeof(expected), "%s:[%lu]", ns_names[i],
 			 st.st_ino);
 
 		memset(link, 0, sizeof(link));
-		TEST_RES(readlink(path, link, sizeof(link) - 1),
-			 strcmp(expected, link) == 0);
+		ASSERT_RES(readlink(path, link, sizeof(link) - 1),
+			   strcmp(expected, link) == 0);
 	}
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -149,7 +147,7 @@ FN_TEST(zombie_process)
 	char path[PATH_MAX];
 
 	pid_t pid = fork();
-	TEST_RES(pid >= 0, 1);
+	ASSERT_RES(pid >= 0, 1);
 
 	if (pid == 0) {
 		/* Child: exit immediately to become a zombie. */
@@ -157,7 +155,7 @@ FN_TEST(zombie_process)
 	}
 
 	/* Wait without reaping so the child remains a zombie. */
-	TEST_SUCC(waitid(P_PID, pid, NULL, WNOWAIT | WEXITED));
+	ASSERT_SUCC(waitid(P_PID, pid, NULL, WNOWAIT | WEXITED));
 
 	for (size_t i = 0; i < ns_count; i++) {
 		snprintf(path, sizeof(path), "/proc/%d/ns/%s", pid,
@@ -170,19 +168,18 @@ FN_TEST(zombie_process)
 		if (strcmp(ns_files[i], "pid") == 0 ||
 		    strcmp(ns_files[i], "user") == 0) {
 			char link[256] = { 0 };
-			TEST_SUCC(readlink(path, link, sizeof(link) - 1));
+			ASSERT_SUCC(readlink(path, link, sizeof(link) - 1));
 
-			int nsfd = TEST_SUCC(open(path, O_RDONLY));
-			TEST_SUCC(close(nsfd));
+			int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
+			ASSERT_SUCC(close(nsfd));
 		} else {
-			TEST_ERRNO(open(path, O_RDONLY), ENOENT);
+			ASSERT_ERRNO(open(path, O_RDONLY), ENOENT);
 		}
 	}
 
 	/* Fully reap the child. */
-	TEST_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_SUCC(waitpid(pid, NULL, 0));
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -195,7 +192,7 @@ FN_TEST(ioctl)
 
 	for (size_t i = 0; i < ns_count; i++) {
 		snprintf(path, sizeof(path), "%s/%s", NS_DIR, ns_files[i]);
-		int nsfd = TEST_SUCC(open(path, O_RDONLY));
+		int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
 		int is_user_ns = (strcmp(ns_files[i], "user") == 0);
 
 		/*
@@ -203,10 +200,10 @@ FN_TEST(ioctl)
 		 * For a user namespace itself this is not permitted.
 		 */
 		if (!is_user_ns) {
-			int userns_fd = TEST_SUCC(ioctl(nsfd, NS_GET_USERNS));
-			TEST_SUCC(close(userns_fd));
+			int userns_fd = ASSERT_SUCC(ioctl(nsfd, NS_GET_USERNS));
+			ASSERT_SUCC(close(userns_fd));
 		} else {
-			TEST_ERRNO(ioctl(nsfd, NS_GET_USERNS), EPERM);
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_USERNS), EPERM);
 		}
 
 		/*
@@ -215,31 +212,30 @@ FN_TEST(ioctl)
 		 * the initial user namespace returns EPERM.
 		 */
 		if (!is_user_ns) {
-			TEST_ERRNO(ioctl(nsfd, NS_GET_PARENT), EINVAL);
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_PARENT), EINVAL);
 		} else {
-			TEST_ERRNO(ioctl(nsfd, NS_GET_PARENT), EPERM);
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_PARENT), EPERM);
 		}
 
 		/* NS_GET_NSTYPE: should match the corresponding clone flag. */
-		TEST_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == clone_flags[i]);
+		ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == clone_flags[i]);
 
 		/*
 		 * NS_GET_OWNER_UID: only valid for user namespaces.
 		 * A NULL pointer should yield EFAULT.
 		 */
 		if (!is_user_ns) {
-			TEST_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID), EINVAL);
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID), EINVAL);
 		} else {
-			TEST_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID, 0), EFAULT);
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID, 0), EFAULT);
 
 			uid_t uid;
-			TEST_SUCC(ioctl(nsfd, NS_GET_OWNER_UID, &uid));
+			ASSERT_SUCC(ioctl(nsfd, NS_GET_OWNER_UID, &uid));
 		}
 
-		TEST_SUCC(close(nsfd));
+		ASSERT_SUCC(close(nsfd));
 	}
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -254,36 +250,35 @@ FN_TEST(setns)
 	/* Joining our own namespace should succeed (except for the user namespace). */
 	for (size_t i = 0; i < ns_count; i++) {
 		snprintf(path, sizeof(path), "%s/%s", NS_DIR, ns_files[i]);
-		int nsfd = TEST_SUCC(open(path, O_RDONLY));
+		int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
 
 		if (strcmp(ns_files[i], "user") != 0) {
-			TEST_SUCC(setns(nsfd, 0));
+			ASSERT_SUCC(setns(nsfd, 0));
 		} else {
-			TEST_ERRNO(setns(nsfd, 0), EINVAL);
+			ASSERT_ERRNO(setns(nsfd, 0), EINVAL);
 		}
 
-		TEST_SUCC(close(nsfd));
+		ASSERT_SUCC(close(nsfd));
 	}
 
 	/* An invalid fd must fail with EBADF. */
-	TEST_ERRNO(setns(-1, 0), EBADF);
+	ASSERT_ERRNO(setns(-1, 0), EBADF);
 
 	/* A child process should be able to join its parent's UTS namespace. */
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
 		snprintf(path, sizeof(path), "/proc/%d/ns/uts", getppid());
-		int parent_ns = CHECK(open(path, O_RDONLY));
-		CHECK(setns(parent_ns, 0));
-		CHECK(close(parent_ns));
+		int parent_ns = ASSERT_SUCC(open(path, O_RDONLY));
+		ASSERT_SUCC(setns(parent_ns, 0));
+		ASSERT_SUCC(close(parent_ns));
 		exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -301,20 +296,19 @@ FN_TEST(proc_fd_name)
 		snprintf(path, sizeof(path), "%s/%s", NS_DIR, ns_files[i]);
 
 		memset(link_ns, 0, sizeof(link_ns));
-		TEST_SUCC(readlink(path, link_ns, sizeof(link_ns) - 1));
+		ASSERT_SUCC(readlink(path, link_ns, sizeof(link_ns) - 1));
 
-		int nsfd = TEST_SUCC(open(path, O_RDONLY));
+		int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
 
 		snprintf(path, sizeof(path), "/proc/self/fd/%d", nsfd);
 
 		memset(link_fd, 0, sizeof(link_fd));
-		TEST_RES(readlink(path, link_fd, sizeof(link_fd) - 1),
-			 strcmp(link_ns, link_fd) == 0);
+		ASSERT_RES(readlink(path, link_fd, sizeof(link_fd) - 1),
+			   strcmp(link_ns, link_fd) == 0);
 
-		TEST_SUCC(close(nsfd));
+		ASSERT_SUCC(close(nsfd));
 	}
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -336,7 +330,7 @@ FN_TEST(lifetime)
 		.flags = CLONE_NEWUTS,
 		.exit_signal = SIGCHLD,
 	};
-	pid_t pid = TEST_SUCC(sys_clone3(&args));
+	pid_t pid = ASSERT_SUCC(sys_clone3(&args));
 
 	if (pid == 0) {
 		sleep(1);
@@ -346,57 +340,58 @@ FN_TEST(lifetime)
 	/* Open the child's UTS namespace while it is still alive. */
 	char path[PATH_MAX];
 	snprintf(path, sizeof(path), "/proc/%d/ns/uts", pid);
-	int nsfd = TEST_SUCC(open(path, O_RDONLY));
+	int nsfd = ASSERT_SUCC(open(path, O_RDONLY));
 
-	TEST_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
-	int user_ns_fd = TEST_SUCC(ioctl(nsfd, NS_GET_USERNS));
-	TEST_SUCC(close(user_ns_fd));
+	ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
+	int user_ns_fd = ASSERT_SUCC(ioctl(nsfd, NS_GET_USERNS));
+	ASSERT_SUCC(close(user_ns_fd));
 
 	/* Reap the child. */
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
 	/*
 	 * The namespace must still be usable via the held fd even though the
 	 * child process no longer exists.
 	 */
-	TEST_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
-	user_ns_fd = TEST_SUCC(ioctl(nsfd, NS_GET_USERNS));
-	TEST_SUCC(close(user_ns_fd));
-	TEST_SUCC(setns(nsfd, 0));
-	TEST_SUCC(setns(nsfd, CLONE_NEWUTS));
+	ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
+	user_ns_fd = ASSERT_SUCC(ioctl(nsfd, NS_GET_USERNS));
+	ASSERT_SUCC(close(user_ns_fd));
+	ASSERT_SUCC(setns(nsfd, 0));
+	ASSERT_SUCC(setns(nsfd, CLONE_NEWUTS));
 
-	TEST_SUCC(close(nsfd));
+	ASSERT_SUCC(close(nsfd));
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
 #define BIND_MOUNT_PATH_TEMPLATE "/tmp/test_%s_ns"
 
-#define VERIFY_BIND_MOUNTED_NS(ns_file, expected_ns_type, bind_mount_path)     \
-	do {                                                                   \
-		int nsfd = TEST_SUCC(open(bind_mount_path, O_RDONLY));         \
-                                                                               \
-		TEST_RES(ioctl(nsfd, NS_GET_NSTYPE),                           \
-			 _ret == (expected_ns_type));                          \
-                                                                               \
-		if (strcmp((ns_file), "user") == 0) {                          \
-			TEST_ERRNO(ioctl(nsfd, NS_GET_USERNS), EPERM);         \
-			TEST_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID, 0), EFAULT);  \
-                                                                               \
-			uid_t uid;                                             \
-			TEST_SUCC(ioctl(nsfd, NS_GET_OWNER_UID, &uid));        \
-		} else {                                                       \
-			int userns_fd = TEST_SUCC(ioctl(nsfd, NS_GET_USERNS)); \
-			TEST_SUCC(close(userns_fd));                           \
-                                                                               \
-			TEST_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID, NULL),        \
-				   EINVAL);                                    \
-		}                                                              \
-                                                                               \
-		TEST_SUCC(close(nsfd));                                        \
+#define VERIFY_BIND_MOUNTED_NS(ns_file, expected_ns_type, bind_mount_path) \
+	do {                                                               \
+		int nsfd = ASSERT_SUCC(open(bind_mount_path, O_RDONLY));   \
+                                                                           \
+		ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE),                     \
+			   _ret == (expected_ns_type));                    \
+                                                                           \
+		if (strcmp((ns_file), "user") == 0) {                      \
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_USERNS), EPERM);   \
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID, 0),     \
+				     EFAULT);                              \
+                                                                           \
+			uid_t uid;                                         \
+			ASSERT_SUCC(ioctl(nsfd, NS_GET_OWNER_UID, &uid));  \
+		} else {                                                   \
+			int userns_fd =                                    \
+				ASSERT_SUCC(ioctl(nsfd, NS_GET_USERNS));   \
+			ASSERT_SUCC(close(userns_fd));                     \
+                                                                           \
+			ASSERT_ERRNO(ioctl(nsfd, NS_GET_OWNER_UID, NULL),  \
+				     EINVAL);                              \
+		}                                                          \
+                                                                           \
+		ASSERT_SUCC(close(nsfd));                                  \
 	} while (0)
 
 /*
@@ -416,24 +411,23 @@ FN_TEST(bind_mount_ns)
 			 BIND_MOUNT_PATH_TEMPLATE, ns_files[i]);
 
 		/* Ensure the mount-point file exists. */
-		int tmp_fd = TEST_SUCC(open(
+		int tmp_fd = ASSERT_SUCC(open(
 			bind_mount_path, O_CREAT | O_WRONLY | O_TRUNC, 0444));
-		TEST_SUCC(close(tmp_fd));
+		ASSERT_SUCC(close(tmp_fd));
 
 		snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/self/ns/%s",
 			 ns_files[i]);
 
-		TEST_SUCC(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
-				NULL));
+		ASSERT_SUCC(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
+				  NULL));
 
 		VERIFY_BIND_MOUNTED_NS(ns_files[i], clone_flags[i],
 				       bind_mount_path);
-		TEST_SUCC(umount(bind_mount_path));
+		ASSERT_SUCC(umount(bind_mount_path));
 
-		TEST_SUCC(unlink(bind_mount_path));
+		ASSERT_SUCC(unlink(bind_mount_path));
 	}
 }
-END_TEST()
 
 /*
  * Verify bind-mounting behaviour for mount namespace files.
@@ -450,19 +444,19 @@ FN_TEST(bind_mount_mnt_ns)
 	snprintf(bind_mount_path, sizeof(bind_mount_path),
 		 BIND_MOUNT_PATH_TEMPLATE, "mnt");
 
-	int tmp_fd = TEST_SUCC(
+	int tmp_fd = ASSERT_SUCC(
 		open(bind_mount_path, O_CREAT | O_WRONLY | O_TRUNC, 0444));
-	TEST_SUCC(close(tmp_fd));
+	ASSERT_SUCC(close(tmp_fd));
 
-	TEST_ERRNO(mount("/proc/self/ns/mnt", bind_mount_path, NULL, MS_BIND,
-			 NULL),
-		   EINVAL);
+	ASSERT_ERRNO(mount("/proc/self/ns/mnt", bind_mount_path, NULL, MS_BIND,
+			   NULL),
+		     EINVAL);
 
 	struct clone_args args = {
 		.flags = CLONE_NEWNS,
 		.exit_signal = SIGCHLD,
 	};
-	pid_t child = TEST_SUCC(sys_clone3(&args));
+	pid_t child = ASSERT_SUCC(sys_clone3(&args));
 
 	if (child == 0) {
 		while (1)
@@ -470,34 +464,33 @@ FN_TEST(bind_mount_mnt_ns)
 		_exit(1);
 	}
 
-	pid_t older_ns_child = TEST_SUCC(sys_clone3(&args));
+	pid_t older_ns_child = ASSERT_SUCC(sys_clone3(&args));
 
 	if (older_ns_child == 0) {
 		snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/%d/ns/mnt",
 			 getppid());
-		CHECK_WITH(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
+		ASSERT_RES(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
 				 NULL),
 			   _ret < 0 && errno == EINVAL);
 		_exit(0);
 	}
 
-	TEST_RES(waitpid(older_ns_child, &status, 0),
-		 _ret == older_ns_child && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(older_ns_child, &status, 0),
+		   _ret == older_ns_child && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 0);
 
 	snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/%d/ns/mnt", child);
-	TEST_SUCC(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND, NULL));
+	ASSERT_SUCC(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND, NULL));
 	VERIFY_BIND_MOUNTED_NS("mnt", CLONE_NEWNS, bind_mount_path);
-	TEST_SUCC(umount(bind_mount_path));
+	ASSERT_SUCC(umount(bind_mount_path));
 
-	TEST_SUCC(kill(child, SIGKILL));
-	TEST_RES(waitpid(child, &status, 0),
-		 _ret == child && WIFSIGNALED(status) &&
-			 WTERMSIG(status) == SIGKILL);
+	ASSERT_SUCC(kill(child, SIGKILL));
+	ASSERT_RES(waitpid(child, &status, 0),
+		   _ret == child && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 
-	TEST_SUCC(unlink(bind_mount_path));
+	ASSERT_SUCC(unlink(bind_mount_path));
 }
-END_TEST()
 #define BIND_MOUNT_PATH "/tmp/test_uts_ns"
 
 /*
@@ -519,15 +512,16 @@ FN_TEST(bind_mount_ns_lifetime)
 	char proc_ns_path[PATH_MAX];
 
 	/* Ensure the mount-point file exists. */
-	int tmp_fd = CHECK(open(BIND_MOUNT_PATH, O_CREAT | O_WRONLY, 0444));
-	CHECK(close(tmp_fd));
+	int tmp_fd =
+		ASSERT_SUCC(open(BIND_MOUNT_PATH, O_CREAT | O_WRONLY, 0444));
+	ASSERT_SUCC(close(tmp_fd));
 
 	/* 1. Create a child in a new UTS namespace. */
 	struct clone_args args = {
 		.flags = CLONE_NEWUTS,
 		.exit_signal = SIGCHLD,
 	};
-	pid_t child = TEST_SUCC(sys_clone3(&args));
+	pid_t child = ASSERT_SUCC(sys_clone3(&args));
 
 	if (child == 0) {
 		/* Child: sleep until killed. */
@@ -539,35 +533,34 @@ FN_TEST(bind_mount_ns_lifetime)
 	/* 2. Bind-mount /proc/<child>/ns/uts to BIND_MOUNT_PATH. */
 	snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/%d/ns/uts", child);
 
-	TEST_SUCC(mount(proc_ns_path, BIND_MOUNT_PATH, NULL, MS_BIND, NULL));
+	ASSERT_SUCC(mount(proc_ns_path, BIND_MOUNT_PATH, NULL, MS_BIND, NULL));
 
 	/* 3. Verify ioctl works on the bind-mounted path while the child is alive. */
-	int nsfd = TEST_SUCC(open(BIND_MOUNT_PATH, O_RDONLY));
-	TEST_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
-	int userns_fd = TEST_SUCC(ioctl(nsfd, NS_GET_USERNS));
-	TEST_SUCC(close(userns_fd));
-	TEST_SUCC(close(nsfd));
+	int nsfd = ASSERT_SUCC(open(BIND_MOUNT_PATH, O_RDONLY));
+	ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
+	int userns_fd = ASSERT_SUCC(ioctl(nsfd, NS_GET_USERNS));
+	ASSERT_SUCC(close(userns_fd));
+	ASSERT_SUCC(close(nsfd));
 
 	/* 4. Kill the child and wait for it to exit. */
-	TEST_SUCC(kill(child, SIGKILL));
+	ASSERT_SUCC(kill(child, SIGKILL));
 	int status;
-	TEST_RES(waitpid(child, &status, 0),
-		 _ret == child && WIFSIGNALED(status) &&
-			 WTERMSIG(status) == SIGKILL);
+	ASSERT_RES(waitpid(child, &status, 0),
+		   _ret == child && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 
 	/* 5. Verify ioctl still works after the child has exited.
 	 *    The bind mount keeps the namespace alive. */
-	nsfd = TEST_SUCC(open(BIND_MOUNT_PATH, O_RDONLY));
-	TEST_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
-	userns_fd = TEST_SUCC(ioctl(nsfd, NS_GET_USERNS));
-	TEST_SUCC(close(userns_fd));
-	TEST_SUCC(close(nsfd));
+	nsfd = ASSERT_SUCC(open(BIND_MOUNT_PATH, O_RDONLY));
+	ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE), _ret == CLONE_NEWUTS);
+	userns_fd = ASSERT_SUCC(ioctl(nsfd, NS_GET_USERNS));
+	ASSERT_SUCC(close(userns_fd));
+	ASSERT_SUCC(close(nsfd));
 
 	/* 6. Clean up: unmount and remove the mount point. */
-	TEST_SUCC(umount(BIND_MOUNT_PATH));
-	TEST_SUCC(unlink(BIND_MOUNT_PATH));
+	ASSERT_SUCC(umount(BIND_MOUNT_PATH));
+	ASSERT_SUCC(unlink(BIND_MOUNT_PATH));
 }
-END_TEST()
 
 /*
  * Verify that mount namespace file bind mounts are not copied into a cloned
@@ -581,15 +574,15 @@ FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 	snprintf(bind_mount_path, sizeof(bind_mount_path),
 		 BIND_MOUNT_PATH_TEMPLATE, "mnt_clone");
 
-	int tmp_fd = TEST_SUCC(
+	int tmp_fd = ASSERT_SUCC(
 		open(bind_mount_path, O_CREAT | O_WRONLY | O_TRUNC, 0444));
-	TEST_SUCC(close(tmp_fd));
+	ASSERT_SUCC(close(tmp_fd));
 
 	struct clone_args args = {
 		.flags = CLONE_NEWNS,
 		.exit_signal = SIGCHLD,
 	};
-	pid_t holder = TEST_SUCC(sys_clone3(&args));
+	pid_t holder = ASSERT_SUCC(sys_clone3(&args));
 
 	if (holder == 0) {
 		while (1)
@@ -598,33 +591,32 @@ FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 	}
 
 	snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/%d/ns/mnt", holder);
-	TEST_SUCC(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND, NULL));
+	ASSERT_SUCC(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND, NULL));
 
-	pid_t inspector = TEST_SUCC(fork());
+	pid_t inspector = ASSERT_SUCC(fork());
 
 	if (inspector == 0) {
-		CHECK(unshare(CLONE_NEWNS));
+		ASSERT_SUCC(unshare(CLONE_NEWNS));
 
-		int nsfd = CHECK(open(bind_mount_path, O_RDONLY));
-		CHECK_WITH(ioctl(nsfd, NS_GET_NSTYPE),
+		int nsfd = ASSERT_SUCC(open(bind_mount_path, O_RDONLY));
+		ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE),
 			   _ret < 0 && errno == ENOTTY);
-		CHECK(close(nsfd));
+		ASSERT_SUCC(close(nsfd));
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(inspector, &status, 0),
-		 _ret == inspector && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(inspector, &status, 0),
+		   _ret == inspector && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == 0);
 
-	TEST_SUCC(umount(bind_mount_path));
-	TEST_SUCC(kill(holder, SIGKILL));
-	TEST_RES(waitpid(holder, &status, 0),
-		 _ret == holder && WIFSIGNALED(status) &&
-			 WTERMSIG(status) == SIGKILL);
-	TEST_SUCC(unlink(bind_mount_path));
+	ASSERT_SUCC(umount(bind_mount_path));
+	ASSERT_SUCC(kill(holder, SIGKILL));
+	ASSERT_RES(waitpid(holder, &status, 0),
+		   _ret == holder && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
+	ASSERT_SUCC(unlink(bind_mount_path));
 }
-END_TEST()
 /* -------------------------------------------------------------------------- */
 
 /*
@@ -633,7 +625,7 @@ END_TEST()
  */
 FN_TEST(open_with_o_path)
 {
-	int nsfd = TEST_SUCC(open("/proc/self/ns/uts", O_PATH));
+	int nsfd = ASSERT_SUCC(open("/proc/self/ns/uts", O_PATH));
 	char buf[1] = { 0 };
 	struct iovec empty_iov = {
 		.iov_base = buf,
@@ -641,23 +633,22 @@ FN_TEST(open_with_o_path)
 	};
 
 	/* An O_PATH fd does not support ioctl. */
-	TEST_ERRNO(ioctl(nsfd, NS_GET_NSTYPE), EBADF);
-	TEST_ERRNO(ioctl(nsfd, NS_GET_USERNS), EBADF);
-	TEST_ERRNO(ioctl(nsfd, NS_GET_PARENT), EBADF);
+	ASSERT_ERRNO(ioctl(nsfd, NS_GET_NSTYPE), EBADF);
+	ASSERT_ERRNO(ioctl(nsfd, NS_GET_USERNS), EBADF);
+	ASSERT_ERRNO(ioctl(nsfd, NS_GET_PARENT), EBADF);
 
-	TEST_ERRNO(pread(nsfd, buf, 0, 0), EBADF);
-	TEST_ERRNO(pread(nsfd, buf, 1, 0), EBADF);
-	TEST_ERRNO(pwrite(nsfd, buf, 0, 0), EBADF);
-	TEST_ERRNO(pwrite(nsfd, buf, 1, 0), EBADF);
-	TEST_ERRNO(syscall(SYS_preadv, nsfd, NULL, 0, 0, 0), EBADF);
-	TEST_ERRNO(syscall(SYS_pwritev, nsfd, NULL, 0, 0, 0), EBADF);
-	TEST_ERRNO(syscall(SYS_preadv, nsfd, &empty_iov, 1, 0, 0), EBADF);
-	TEST_ERRNO(syscall(SYS_pwritev, nsfd, &empty_iov, 1, 0, 0), EBADF);
-	TEST_ERRNO(lseek(nsfd, 0, SEEK_SET), EBADF);
+	ASSERT_ERRNO(pread(nsfd, buf, 0, 0), EBADF);
+	ASSERT_ERRNO(pread(nsfd, buf, 1, 0), EBADF);
+	ASSERT_ERRNO(pwrite(nsfd, buf, 0, 0), EBADF);
+	ASSERT_ERRNO(pwrite(nsfd, buf, 1, 0), EBADF);
+	ASSERT_ERRNO(syscall(SYS_preadv, nsfd, NULL, 0, 0, 0), EBADF);
+	ASSERT_ERRNO(syscall(SYS_pwritev, nsfd, NULL, 0, 0, 0), EBADF);
+	ASSERT_ERRNO(syscall(SYS_preadv, nsfd, &empty_iov, 1, 0, 0), EBADF);
+	ASSERT_ERRNO(syscall(SYS_pwritev, nsfd, &empty_iov, 1, 0, 0), EBADF);
+	ASSERT_ERRNO(lseek(nsfd, 0, SEEK_SET), EBADF);
 
-	TEST_SUCC(close(nsfd));
+	ASSERT_SUCC(close(nsfd));
 }
-END_TEST()
 
 /* -------------------------------------------------------------------------- */
 
@@ -671,33 +662,33 @@ FN_TEST(stale_ns_dir_getdents_after_reap)
 	char buf[DOT_DOTDOT_DIRENT_BUF_SIZE];
 	int status;
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		pause();
 		_exit(1);
 	}
 
-	TEST_RES(snprintf(path, sizeof(path), "/proc/%d/ns", pid),
-		 _ret > 0 && _ret < (int)sizeof(path));
-	int dirfd = TEST_SUCC(open(path, O_RDONLY | O_DIRECTORY));
+	ASSERT_RES(snprintf(path, sizeof(path), "/proc/%d/ns", pid),
+		   _ret > 0 && _ret < (int)sizeof(path));
+	int dirfd = ASSERT_SUCC(open(path, O_RDONLY | O_DIRECTORY));
 
-	ssize_t bytes = TEST_RES(
+	ssize_t bytes = ASSERT_RES(
 		syscall(SYS_getdents64, dirfd, buf, sizeof(buf)), _ret > 0);
 	struct linux_dirent64 *first = (struct linux_dirent64 *)buf;
 	struct linux_dirent64 *second =
 		(struct linux_dirent64 *)(buf + first->d_reclen);
 
-	TEST_RES(bytes,
-		 first->d_reclen > 0 &&
-			 (size_t)bytes == first->d_reclen + second->d_reclen);
-	TEST_RES(strcmp(first->d_name, "."), _ret == 0);
-	TEST_RES(strcmp(second->d_name, ".."), _ret == 0);
+	ASSERT_RES(bytes,
+		   first->d_reclen > 0 &&
+			   (size_t)bytes == first->d_reclen + second->d_reclen);
+	ASSERT_RES(strcmp(first->d_name, "."), _ret == 0);
+	ASSERT_RES(strcmp(second->d_name, ".."), _ret == 0);
 
-	TEST_SUCC(kill(pid, SIGKILL));
-	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFSIGNALED(status) &&
-						   WTERMSIG(status) == SIGKILL);
+	ASSERT_SUCC(kill(pid, SIGKILL));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 
-	TEST_ERRNO(syscall(SYS_getdents64, dirfd, buf, sizeof(buf)), ENOENT);
-	TEST_SUCC(close(dirfd));
+	ASSERT_ERRNO(syscall(SYS_getdents64, dirfd, buf, sizeof(buf)), ENOENT);
+	ASSERT_SUCC(close(dirfd));
 }
-END_TEST()

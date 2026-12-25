@@ -53,17 +53,16 @@ static int check_interface(const struct ifreq *ifreqs, int ifreqs_len,
 	return -1;
 }
 
-FN_SETUP(general)
+FN_BEFORE_ALL(general)
 {
 	for (size_t i = 0; i < sizeof(sockets) / sizeof(sockets[0]); i++) {
 		struct socket_info *socket_info = &sockets[i];
 
-		socket_info->fd =
-			CHECK(socket(socket_info->domain, socket_info->type,
-				     socket_info->protocol));
+		socket_info->fd = ASSERT_SUCC(socket(socket_info->domain,
+						     socket_info->type,
+						     socket_info->protocol));
 	}
 }
-END_SETUP()
 
 FN_TEST(general_interface_queries)
 {
@@ -72,37 +71,37 @@ FN_TEST(general_interface_queries)
 
 		struct ifreq ifr;
 		init_loopback_ifreq(&ifr);
-		TEST_RES(ioctl(fd, SIOCGIFINDEX, &ifr), ifr.ifr_ifindex > 0);
+		ASSERT_RES(ioctl(fd, SIOCGIFINDEX, &ifr), ifr.ifr_ifindex > 0);
 		int loopback_index = ifr.ifr_ifindex;
 
 		memset(&ifr, 0, sizeof(ifr));
 		ifr.ifr_ifindex = loopback_index;
-		TEST_RES(ioctl(fd, SIOCGIFNAME, &ifr),
-			 strcmp(ifr.ifr_name, "lo") == 0);
+		ASSERT_RES(ioctl(fd, SIOCGIFNAME, &ifr),
+			   strcmp(ifr.ifr_name, "lo") == 0);
 
 		init_loopback_ifreq(&ifr);
-		TEST_RES(ioctl(fd, SIOCGIFFLAGS, &ifr),
-			 (ifr.ifr_flags &
-			  (IFF_UP | IFF_LOOPBACK | IFF_RUNNING)) ==
-				 (IFF_UP | IFF_LOOPBACK | IFF_RUNNING));
-		TEST_RES(ioctl(fd, SIOCGIFMETRIC, &ifr), ifr.ifr_metric == 0);
-		TEST_RES(ioctl(fd, SIOCGIFMTU, &ifr), ifr.ifr_mtu > 0);
-		TEST_RES(ioctl(fd, SIOCGIFHWADDR, &ifr),
-			 ifr.ifr_hwaddr.sa_family == ARPHRD_LOOPBACK);
-		TEST_RES(ioctl(fd, SIOCGIFTXQLEN, &ifr), ifr.ifr_qlen == 1000);
+		ASSERT_RES(ioctl(fd, SIOCGIFFLAGS, &ifr),
+			   (ifr.ifr_flags &
+			    (IFF_UP | IFF_LOOPBACK | IFF_RUNNING)) ==
+				   (IFF_UP | IFF_LOOPBACK | IFF_RUNNING));
+		ASSERT_RES(ioctl(fd, SIOCGIFMETRIC, &ifr), ifr.ifr_metric == 0);
+		ASSERT_RES(ioctl(fd, SIOCGIFMTU, &ifr), ifr.ifr_mtu > 0);
+		ASSERT_RES(ioctl(fd, SIOCGIFHWADDR, &ifr),
+			   ifr.ifr_hwaddr.sa_family == ARPHRD_LOOPBACK);
+		ASSERT_RES(ioctl(fd, SIOCGIFTXQLEN, &ifr),
+			   ifr.ifr_qlen == 1000);
 
 		memset(&ifr, 0, sizeof(ifr));
 		strncpy(ifr.ifr_name, "missing", IFNAMSIZ - 1);
-		TEST_ERRNO(ioctl(fd, SIOCGIFINDEX, &ifr), ENODEV);
+		ASSERT_ERRNO(ioctl(fd, SIOCGIFINDEX, &ifr), ENODEV);
 		memset(&ifr, 0, sizeof(ifr));
 		ifr.ifr_ifindex = 0;
-		TEST_ERRNO(ioctl(fd, SIOCGIFNAME, &ifr), ENODEV);
+		ASSERT_ERRNO(ioctl(fd, SIOCGIFNAME, &ifr), ENODEV);
 
 		memset(&ifr, 'x', sizeof(ifr));
-		TEST_ERRNO(ioctl(fd, SIOCGIFINDEX, &ifr), ENODEV);
+		ASSERT_ERRNO(ioctl(fd, SIOCGIFINDEX, &ifr), ENODEV);
 	}
 }
-END_TEST()
 
 FN_TEST(interface_conf)
 {
@@ -110,21 +109,20 @@ FN_TEST(interface_conf)
 		int fd = sockets[i].fd;
 
 		struct ifconf ifc = { .ifc_len = 0, .ifc_buf = NULL };
-		TEST_RES(ioctl(fd, SIOCGIFCONF, &ifc),
-			 ifc.ifc_len >= (int)sizeof(struct ifreq));
+		ASSERT_RES(ioctl(fd, SIOCGIFCONF, &ifc),
+			   ifc.ifc_len >= (int)sizeof(struct ifreq));
 
 		int capacity = ifc.ifc_len;
 		struct ifreq *ifreqs =
-			TEST_RES(calloc(1, capacity), _ret != NULL);
+			ASSERT_RES(calloc(1, capacity), _ret != NULL);
 		ifc.ifc_len = capacity;
 		ifc.ifc_buf = (char *)ifreqs;
-		TEST_RES(ioctl(fd, SIOCGIFCONF, &ifc),
-			 ifc.ifc_len >= (int)sizeof(struct ifreq));
-		TEST_SUCC(check_interface(ifreqs, ifc.ifc_len, "lo"));
+		ASSERT_RES(ioctl(fd, SIOCGIFCONF, &ifc),
+			   ifc.ifc_len >= (int)sizeof(struct ifreq));
+		ASSERT_SUCC(check_interface(ifreqs, ifc.ifc_len, "lo"));
 		free(ifreqs);
 	}
 }
-END_TEST()
 
 FN_TEST(ipv4_interface_queries)
 {
@@ -135,27 +133,26 @@ FN_TEST(ipv4_interface_queries)
 		int fd = sockets[i].fd;
 		struct ifreq ifr;
 		init_loopback_ifreq(&ifr);
-		TEST_RES(ioctl(fd, SIOCGIFADDR, &ifr),
-			 ifr.ifr_addr.sa_family == AF_INET &&
-				 ((struct sockaddr_in *)&ifr.ifr_addr)
-						 ->sin_addr.s_addr ==
-					 htonl(INADDR_LOOPBACK));
+		ASSERT_RES(ioctl(fd, SIOCGIFADDR, &ifr),
+			   ifr.ifr_addr.sa_family == AF_INET &&
+				   ((struct sockaddr_in *)&ifr.ifr_addr)
+						   ->sin_addr.s_addr ==
+					   htonl(INADDR_LOOPBACK));
 		init_loopback_ifreq(&ifr);
-		TEST_RES(ioctl(fd, SIOCGIFDSTADDR, &ifr),
-			 ifr.ifr_dstaddr.sa_family == AF_INET &&
-				 ((struct sockaddr_in *)&ifr.ifr_dstaddr)
-						 ->sin_addr.s_addr ==
-					 htonl(INADDR_LOOPBACK));
-		TEST_RES(ioctl(fd, SIOCGIFBRDADDR, &ifr),
-			 ((struct sockaddr_in *)&ifr.ifr_broadaddr)
-					 ->sin_addr.s_addr == 0);
-		TEST_RES(ioctl(fd, SIOCGIFNETMASK, &ifr),
-			 ((struct sockaddr_in *)&ifr.ifr_netmask)
-					 ->sin_addr.s_addr ==
-				 htonl(0xff000000));
+		ASSERT_RES(ioctl(fd, SIOCGIFDSTADDR, &ifr),
+			   ifr.ifr_dstaddr.sa_family == AF_INET &&
+				   ((struct sockaddr_in *)&ifr.ifr_dstaddr)
+						   ->sin_addr.s_addr ==
+					   htonl(INADDR_LOOPBACK));
+		ASSERT_RES(ioctl(fd, SIOCGIFBRDADDR, &ifr),
+			   ((struct sockaddr_in *)&ifr.ifr_broadaddr)
+					   ->sin_addr.s_addr == 0);
+		ASSERT_RES(ioctl(fd, SIOCGIFNETMASK, &ifr),
+			   ((struct sockaddr_in *)&ifr.ifr_netmask)
+					   ->sin_addr.s_addr ==
+				   htonl(0xff000000));
 	}
 }
-END_TEST()
 
 FN_TEST(non_ipv4_interface_queries)
 {
@@ -175,17 +172,15 @@ FN_TEST(non_ipv4_interface_queries)
 		     j++) {
 			struct ifreq ifr;
 			init_loopback_ifreq(&ifr);
-			TEST_ERRNO(ioctl(sockets[i].fd, ipv4_only_requests[j],
-					 &ifr),
-				   ENOTTY);
+			ASSERT_ERRNO(ioctl(sockets[i].fd, ipv4_only_requests[j],
+					   &ifr),
+				     ENOTTY);
 		}
 	}
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
 	for (size_t i = 0; i < sizeof(sockets) / sizeof(sockets[0]); i++)
-		CHECK(close(sockets[i].fd));
+		ASSERT_SUCC(close(sockets[i].fd));
 }
-END_SETUP()
