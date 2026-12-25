@@ -2,7 +2,14 @@
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 
-use aster_core::{fs::file::MappedObject, prelude::*, vm::vmar::MapHandle};
+use aster_core::{
+    fs::{
+        dma_buf::DmaBuf,
+        file::{Mappable, MappedObject},
+    },
+    prelude::*,
+    vm::vmar::MapHandle,
+};
 use ostd::mm::{FrameAllocOptions, PAGE_SIZE, UFrame, VmIo};
 
 use crate::gem::object::{DrmGemObject, DrmGemObjectBackend};
@@ -65,6 +72,10 @@ impl DrmGemShmemBackend {
 }
 
 impl DrmGemObjectBackend for DrmGemShmemBackend {
+    fn export_dma_buf(self: Arc<Self>) -> Result<Arc<dyn DmaBuf>> {
+        Ok(self)
+    }
+
     fn read_bytes(&self, offset: usize, buf: &mut [u8]) -> Result<()> {
         let mut object_offset = offset;
         let mut copied = 0;
@@ -91,5 +102,17 @@ impl DrmGemObjectBackend for DrmGemShmemBackend {
             backend: self.clone(),
             object_offset: offset,
         }))
+    }
+}
+
+impl DmaBuf for DrmGemShmemBackend {
+    fn size(&self) -> usize {
+        self.pages.len() * PAGE_SIZE
+    }
+}
+
+impl Mappable for DrmGemShmemBackend {
+    fn map(&self, offset: usize, handle: MapHandle) -> Result<Box<dyn MappedObject>> {
+        self.create_mapped_object(offset, handle.size())
     }
 }
