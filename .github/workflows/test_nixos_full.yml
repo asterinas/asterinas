@@ -30,6 +30,8 @@ on:
       - .github/workflows/test_nixos_full.yml
       # Paths of test suites, which trigger runs of the corresponding test suites.
       - test/nixos/tests/**
+      # The LLM coding agents test suite only runs on self-hosted runners.
+      - '!test/nixos/tests/llm-coding-agents/**'
   push:
     branches:
       - main
