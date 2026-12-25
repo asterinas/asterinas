@@ -25,149 +25,145 @@ static double elapsed_ms(struct timespec *begin, struct timespec *end)
 	       (double)(end->tv_nsec - begin->tv_nsec) / 1000000.0;
 }
 
-FN_SETUP(create_file)
+FN_BEFORE_ALL(create_file)
 {
-	int fd = CHECK(
+	int fd = ASSERT_SUCC(
 		open("/tmp/ramfs_fallocate", O_RDWR | O_CREAT | O_TRUNC, 0644));
-	CHECK(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_SETUP()
 
 FN_TEST(write_checks_offset_and_size_limits)
 {
-	int fd = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
+	int fd = ASSERT_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
 
 	// Invalid signed offset ranges fail without extending the file.
-	TEST_RES(lseek(fd, INT64_MAX, SEEK_SET), _ret == INT64_MAX);
-	TEST_RES(write(fd, "", 0), _ret == 0);
-	TEST_ERRNO(write(fd, "x", 1), EINVAL);
-	TEST_ERRNO(pwrite(fd, "x", 1, INT64_MAX), EINVAL);
-	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == INT64_MAX);
+	ASSERT_RES(lseek(fd, INT64_MAX, SEEK_SET), _ret == INT64_MAX);
+	ASSERT_RES(write(fd, "", 0), _ret == 0);
+	ASSERT_ERRNO(write(fd, "x", 1), EINVAL);
+	ASSERT_ERRNO(pwrite(fd, "x", 1, INT64_MAX), EINVAL);
+	ASSERT_RES(lseek(fd, 0, SEEK_CUR), _ret == INT64_MAX);
 
 	struct stat st;
-	TEST_RES(fstat(fd, &st), _ret == 0 && st.st_size == 0);
+	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == 0);
 
 	// The requested offset is checked before O_APPEND selects EOF.
 	int append_fd =
-		TEST_SUCC(open("/tmp/ramfs_fallocate", O_WRONLY | O_APPEND));
-	TEST_RES(lseek(append_fd, INT64_MAX, SEEK_SET), _ret == INT64_MAX);
-	TEST_ERRNO(write(append_fd, "x", 1), EINVAL);
-	TEST_RES(fstat(fd, &st), _ret == 0 && st.st_size == 0);
-	TEST_RES(lseek(append_fd, 0, SEEK_SET), _ret == 0);
+		ASSERT_SUCC(open("/tmp/ramfs_fallocate", O_WRONLY | O_APPEND));
+	ASSERT_RES(lseek(append_fd, INT64_MAX, SEEK_SET), _ret == INT64_MAX);
+	ASSERT_ERRNO(write(append_fd, "x", 1), EINVAL);
+	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == 0);
+	ASSERT_RES(lseek(append_fd, 0, SEEK_SET), _ret == 0);
 
 	// A valid requested offset can still exceed the filesystem's size limit.
 	struct rlimit old;
-	TEST_SUCC(getrlimit(RLIMIT_FSIZE, &old));
+	ASSERT_SUCC(getrlimit(RLIMIT_FSIZE, &old));
 	struct rlimit limit = { RLIM_INFINITY, old.rlim_max };
-	TEST_SUCC(setrlimit(RLIMIT_FSIZE, &limit));
+	ASSERT_SUCC(setrlimit(RLIMIT_FSIZE, &limit));
 
-	TEST_SUCC(ftruncate(fd, INT64_MAX));
-	TEST_ERRNO(write(append_fd, "x", 1), EFBIG);
-	TEST_RES(lseek(append_fd, 0, SEEK_CUR), _ret == 0);
-	TEST_RES(fstat(fd, &st), _ret == 0 && st.st_size == INT64_MAX);
+	ASSERT_SUCC(ftruncate(fd, INT64_MAX));
+	ASSERT_ERRNO(write(append_fd, "x", 1), EFBIG);
+	ASSERT_RES(lseek(append_fd, 0, SEEK_CUR), _ret == 0);
+	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == INT64_MAX);
 
-	TEST_SUCC(ftruncate(fd, 0));
-	TEST_RES(write(append_fd, "x", 1), _ret == 1);
-	TEST_RES(lseek(append_fd, 0, SEEK_CUR), _ret == 1);
+	ASSERT_SUCC(ftruncate(fd, 0));
+	ASSERT_RES(write(append_fd, "x", 1), _ret == 1);
+	ASSERT_RES(lseek(append_fd, 0, SEEK_CUR), _ret == 1);
 
 	// Crossing the size limit writes the remaining byte.
-	TEST_SUCC(ftruncate(fd, INT64_MAX - 1));
-	TEST_RES(lseek(append_fd, 0, SEEK_SET), _ret == 0);
-	TEST_RES(write(append_fd, "xy", 2), _ret == 1);
-	TEST_RES(lseek(append_fd, 0, SEEK_CUR), _ret == INT64_MAX);
-	TEST_RES(fstat(fd, &st), _ret == 0 && st.st_size == INT64_MAX);
+	ASSERT_SUCC(ftruncate(fd, INT64_MAX - 1));
+	ASSERT_RES(lseek(append_fd, 0, SEEK_SET), _ret == 0);
+	ASSERT_RES(write(append_fd, "xy", 2), _ret == 1);
+	ASSERT_RES(lseek(append_fd, 0, SEEK_CUR), _ret == INT64_MAX);
+	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == INT64_MAX);
 	char byte;
-	TEST_RES(pread(fd, &byte, 1, INT64_MAX - 1), _ret == 1 && byte == 'x');
+	ASSERT_RES(pread(fd, &byte, 1, INT64_MAX - 1),
+		   _ret == 1 && byte == 'x');
 
 	// An empty append leaves the descriptor offset and file size unchanged.
-	TEST_RES(lseek(append_fd, 7, SEEK_SET), _ret == 7);
-	TEST_RES(write(append_fd, "", 0), _ret == 0);
-	TEST_RES(lseek(append_fd, 0, SEEK_CUR), _ret == 7);
-	TEST_RES(fstat(fd, &st), _ret == 0 && st.st_size == INT64_MAX);
+	ASSERT_RES(lseek(append_fd, 7, SEEK_SET), _ret == 7);
+	ASSERT_RES(write(append_fd, "", 0), _ret == 0);
+	ASSERT_RES(lseek(append_fd, 0, SEEK_CUR), _ret == 7);
+	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == INT64_MAX);
 
-	TEST_SUCC(ftruncate(fd, 0));
-	TEST_SUCC(setrlimit(RLIMIT_FSIZE, &old));
-	TEST_SUCC(close(append_fd));
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(ftruncate(fd, 0));
+	ASSERT_SUCC(setrlimit(RLIMIT_FSIZE, &old));
+	ASSERT_SUCC(close(append_fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
 FN_TEST(allocate_respects_rlimit_fsize)
 {
 	// Ignore SIGXFSZ so the test can observe EFBIG.
 	struct sigaction action = { .sa_handler = SIG_IGN };
 	struct sigaction old_action;
-	TEST_SUCC(sigemptyset(&action.sa_mask));
-	TEST_SUCC(sigaction(SIGXFSZ, &action, &old_action));
+	ASSERT_SUCC(sigemptyset(&action.sa_mask));
+	ASSERT_SUCC(sigaction(SIGXFSZ, &action, &old_action));
 
 	struct rlimit old;
-	TEST_SUCC(getrlimit(RLIMIT_FSIZE, &old));
+	ASSERT_SUCC(getrlimit(RLIMIT_FSIZE, &old));
 	struct rlimit limit = { 4096, old.rlim_max };
-	TEST_SUCC(setrlimit(RLIMIT_FSIZE, &limit));
+	ASSERT_SUCC(setrlimit(RLIMIT_FSIZE, &limit));
 
-	int fd = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
-	TEST_ERRNO(fallocate(fd, 0, 0, 8192), EFBIG);
-	TEST_SUCC(fallocate(fd, 0, 0, 4096));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
+	ASSERT_ERRNO(fallocate(fd, 0, 0, 8192), EFBIG);
+	ASSERT_SUCC(fallocate(fd, 0, 0, 4096));
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(setrlimit(RLIMIT_FSIZE, &old));
-	TEST_SUCC(sigaction(SIGXFSZ, &old_action, NULL));
+	ASSERT_SUCC(setrlimit(RLIMIT_FSIZE, &old));
+	ASSERT_SUCC(sigaction(SIGXFSZ, &old_action, NULL));
 }
-END_TEST()
 
 FN_TEST(punch_hole_is_cheap)
 {
 	// Allow the large file regardless of the inherited soft limit.
 	struct rlimit old;
-	TEST_SUCC(getrlimit(RLIMIT_FSIZE, &old));
+	ASSERT_SUCC(getrlimit(RLIMIT_FSIZE, &old));
 	struct rlimit limit = { (rlim_t)BIG_SIZE, old.rlim_max };
-	TEST_SUCC(setrlimit(RLIMIT_FSIZE, &limit));
+	ASSERT_SUCC(setrlimit(RLIMIT_FSIZE, &limit));
 
-	int fd = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
+	int fd = ASSERT_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
 
-	TEST_SUCC(ftruncate(fd, BIG_SIZE));
+	ASSERT_SUCC(ftruncate(fd, BIG_SIZE));
 
 	struct timespec begin;
 	struct timespec end;
-	TEST_SUCC(clock_gettime(CLOCK_MONOTONIC, &begin));
-	TEST_SUCC(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0,
-			    BIG_SIZE));
-	TEST_SUCC(clock_gettime(CLOCK_MONOTONIC, &end));
+	ASSERT_SUCC(clock_gettime(CLOCK_MONOTONIC, &begin));
+	ASSERT_SUCC(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0,
+			      BIG_SIZE));
+	ASSERT_SUCC(clock_gettime(CLOCK_MONOTONIC, &end));
 
-	TEST_RES(elapsed_ms(&begin, &end), _ret <= TIME_LIMIT_MS);
+	ASSERT(elapsed_ms(&begin, &end) <= TIME_LIMIT_MS);
 
 	struct stat st;
-	TEST_RES(fstat(fd, &st), _ret == 0 && st.st_size == BIG_SIZE);
+	ASSERT_RES(fstat(fd, &st), _ret == 0 && st.st_size == BIG_SIZE);
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(setrlimit(RLIMIT_FSIZE, &old));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(setrlimit(RLIMIT_FSIZE, &old));
 }
-END_TEST()
 
 FN_TEST(punch_hole_preserves_data)
 {
-	int fd = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
+	int fd = ASSERT_SUCC(open("/tmp/ramfs_fallocate", O_RDWR));
 
 	char data[8192];
 	for (size_t i = 0; i < sizeof(data); i++) {
 		data[i] = (char)('a' + i % 26);
 	}
-	TEST_RES(pwrite(fd, data, sizeof(data), 0), _ret == sizeof(data));
+	ASSERT_RES(pwrite(fd, data, sizeof(data), 0), _ret == sizeof(data));
 
-	TEST_SUCC(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-			    4096, 4096));
+	ASSERT_SUCC(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+			      4096, 4096));
 
 	char buf[4096];
-	TEST_RES(pread(fd, buf, sizeof(buf), 0),
-		 _ret == sizeof(buf) && memcmp(buf, data, sizeof(buf)) == 0);
+	ASSERT_RES(pread(fd, buf, sizeof(buf), 0),
+		   _ret == sizeof(buf) && memcmp(buf, data, sizeof(buf)) == 0);
 
 	char zeros[sizeof(buf)] = { 0 };
-	TEST_RES(pread(fd, buf, sizeof(buf), 4096),
-		 _ret == sizeof(buf) && memcmp(buf, zeros, sizeof(buf)) == 0);
+	ASSERT_RES(pread(fd, buf, sizeof(buf), 4096),
+		   _ret == sizeof(buf) && memcmp(buf, zeros, sizeof(buf)) == 0);
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
 FN_TEST(punch_hole_boundaries)
 {
@@ -193,25 +189,24 @@ FN_TEST(punch_hole_boundaries)
 		{ 12288, 4096 },
 	};
 
-	int fd = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR | O_TRUNC));
+	int fd = ASSERT_SUCC(open("/tmp/ramfs_fallocate", O_RDWR | O_TRUNC));
 	char expected[12288];
 	char actual[sizeof(expected)];
 
 	for (size_t i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
 		memset(expected, 'X', sizeof(expected));
-		TEST_RES(pwrite(fd, expected, sizeof(expected), 0),
-			 _ret == sizeof(expected));
+		ASSERT_RES(pwrite(fd, expected, sizeof(expected), 0),
+			   _ret == sizeof(expected));
 
-		char *mapping = TEST_RES(mmap(NULL, sizeof(expected),
-					      PROT_READ | PROT_WRITE,
-					      MAP_SHARED, fd, 0),
-					 _ret != MAP_FAILED);
+		char *mapping = mmap(NULL, sizeof(expected),
+				     PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+		ASSERT(mapping != MAP_FAILED);
 		// Populate writable mappings before punching the hole.
 		memset(mapping, 'X', sizeof(expected));
 
-		TEST_SUCC(fallocate(fd,
-				    FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
-				    ranges[i].offset, ranges[i].len));
+		ASSERT_SUCC(fallocate(
+			fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE,
+			ranges[i].offset, ranges[i].len));
 
 		size_t start = ranges[i].offset;
 		size_t end = start + ranges[i].len;
@@ -220,31 +215,31 @@ FN_TEST(punch_hole_boundaries)
 		}
 		memset(expected + start, 0, end - start);
 
-		TEST_RES(pread(fd, actual, sizeof(actual), 0),
-			 _ret == sizeof(actual) &&
-				 memcmp(actual, expected, sizeof(actual)) == 0);
-		TEST_RES(memcmp(mapping, expected, sizeof(expected)),
-			 _ret == 0);
+		ASSERT_RES(pread(fd, actual, sizeof(actual), 0),
+			   _ret == sizeof(actual) &&
+				   memcmp(actual, expected, sizeof(actual)) ==
+					   0);
+		ASSERT_RES(memcmp(mapping, expected, sizeof(expected)),
+			   _ret == 0);
 
 		memset(mapping + start, 'Y', end - start);
 		memset(expected + start, 'Y', end - start);
-		TEST_RES(pread(fd, actual, sizeof(actual), 0),
-			 _ret == sizeof(actual) &&
-				 memcmp(actual, expected, sizeof(actual)) == 0);
+		ASSERT_RES(pread(fd, actual, sizeof(actual), 0),
+			   _ret == sizeof(actual) &&
+				   memcmp(actual, expected, sizeof(actual)) ==
+					   0);
 
 		struct stat st;
-		TEST_RES(fstat(fd, &st),
-			 _ret == 0 && st.st_size == sizeof(expected));
+		ASSERT_RES(fstat(fd, &st),
+			   _ret == 0 && st.st_size == sizeof(expected));
 
-		TEST_SUCC(munmap(mapping, sizeof(expected)));
+		ASSERT_SUCC(munmap(mapping, sizeof(expected)));
 	}
 
-	TEST_SUCC(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_TEST()
 
-FN_SETUP(remove_file)
+FN_AFTER_ALL(remove_file)
 {
-	CHECK(unlink("/tmp/ramfs_fallocate"));
+	ASSERT_SUCC(unlink("/tmp/ramfs_fallocate"));
 }
-END_SETUP()

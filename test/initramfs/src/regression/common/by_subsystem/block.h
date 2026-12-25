@@ -45,17 +45,12 @@ static int open_block_device(enum block_device dev)
 	return -1;
 }
 
-static int close_block_device(int fd)
-{
-	return close(fd);
-}
-
 #else /* __asterinas__ */
 
 #include <sys/ioctl.h>
 #include <linux/loop.h>
 
-#include "test.h"
+#include "../test.h"
 
 static int open_block_device(enum block_device dev)
 {
@@ -66,39 +61,41 @@ static int open_block_device(enum block_device dev)
 	img_fd = -1;
 	switch (dev) {
 	case BLOCK_VDA_EXT2:
-		img_fd = CHECK(open("./test/initramfs/build/ext2.img", O_RDWR));
+		img_fd = ASSERT_SUCC(
+			open("./test/initramfs/build/ext2.img", O_RDWR));
 		break;
 	case BLOCK_VDB_EXFAT:
-		img_fd =
-			CHECK(open("./test/initramfs/build/exfat.img", O_RDWR));
+		img_fd = ASSERT_SUCC(
+			open("./test/initramfs/build/exfat.img", O_RDWR));
 		break;
 	case BLOCK_VDC_EXT2:
-		img_fd = CHECK(
+		img_fd = ASSERT_SUCC(
 			open("./test/initramfs/build/ltp_dev.img", O_RDWR));
 		break;
 	}
 
-	ctrl_fd = CHECK(open("/dev/loop-control", O_RDWR));
-	id = CHECK(ioctl(ctrl_fd, LOOP_CTL_GET_FREE));
-	CHECK(close(ctrl_fd));
+	ctrl_fd = ASSERT_SUCC(open("/dev/loop-control", O_RDWR));
+	id = ASSERT_SUCC(ioctl(ctrl_fd, LOOP_CTL_GET_FREE));
+	ASSERT_SUCC(close(ctrl_fd));
 
 	snprintf(loop_path, sizeof(loop_path), "/dev/loop%d", id);
-	loop_fd = CHECK(open(loop_path, O_RDWR));
-	CHECK(ioctl(loop_fd, LOOP_SET_FD, img_fd));
-	CHECK(close(img_fd));
+	loop_fd = ASSERT_SUCC(open(loop_path, O_RDWR));
+	// Let the kernel detach the loop device on the last close
+	// even if the worker dies before teardown.
+	struct loop_config config = { .fd = img_fd,
+				      .info.lo_flags = LO_FLAGS_AUTOCLEAR };
+	ASSERT_SUCC(ioctl(loop_fd, LOOP_CONFIGURE, &config));
+	ASSERT_SUCC(close(img_fd));
 
 	return loop_fd;
 }
 
+#endif /* __asterinas__ */
+
 static int close_block_device(int fd)
 {
-	CHECK(ioctl(fd, LOOP_CLR_FD));
-	CHECK(close(fd));
-
-	return 0;
+	return close(fd);
 }
-
-#endif /* __asterinas__ */
 
 static int __attribute__((unused)) mount_block_device(int fd, const char *path,
 						      const char *fs, int flags)

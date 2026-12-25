@@ -14,65 +14,59 @@
 int fd;
 char buffer[READ_SIZE];
 
-FN_SETUP(open)
+FN_BEFORE_ALL(open)
 {
-	fd = CHECK(open(DEVICE_PATH, O_RDWR));
+	fd = ASSERT_SUCC(open(DEVICE_PATH, O_RDWR));
 }
-END_SETUP()
 
 FN_TEST(fstat)
 {
 	struct stat stat;
-	TEST_RES(fstat(fd, &stat), S_ISCHR(stat.st_mode) &&
-					   stat.st_rdev == makedev(0x1, 0x7) &&
-					   (stat.st_mode & 0777) == 0666);
+	ASSERT_RES(fstat(fd, &stat),
+		   S_ISCHR(stat.st_mode) && stat.st_rdev == makedev(0x1, 0x7) &&
+			   (stat.st_mode & 0777) == 0666);
 }
-END_TEST()
 
 FN_TEST(read)
 {
 	memset(buffer, 1, sizeof(buffer));
 	char all_zeros[READ_SIZE] = { 0 };
 
-	TEST_RES(read(fd, buffer, READ_SIZE),
-		 _ret == READ_SIZE &&
-			 memcmp(buffer, all_zeros, READ_SIZE) == 0);
-	TEST_RES(read(fd, buffer, 0), _ret == 0);
+	ASSERT_RES(read(fd, buffer, READ_SIZE),
+		   _ret == READ_SIZE &&
+			   memcmp(buffer, all_zeros, READ_SIZE) == 0);
+	ASSERT_RES(read(fd, buffer, 0), _ret == 0);
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnonnull"
-	TEST_ERRNO(read(fd, NULL, 1), EFAULT);
-	TEST_RES(read(fd, NULL, 0), _ret == 0);
+	ASSERT_ERRNO(read(fd, NULL, 1), EFAULT);
+	ASSERT_RES(read(fd, NULL, 0), _ret == 0);
 #pragma GCC diagnostic pop
 }
-END_TEST()
 
 FN_TEST(write)
 {
-	TEST_ERRNO(write(fd, buffer, 1), ENOSPC);
-	TEST_ERRNO(write(fd, buffer, 0), ENOSPC);
+	ASSERT_ERRNO(write(fd, buffer, 1), ENOSPC);
+	ASSERT_ERRNO(write(fd, buffer, 0), ENOSPC);
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wnonnull"
-	TEST_ERRNO(write(fd, NULL, 1), ENOSPC);
-	TEST_ERRNO(write(fd, NULL, 0), ENOSPC);
+	ASSERT_ERRNO(write(fd, NULL, 1), ENOSPC);
+	ASSERT_ERRNO(write(fd, NULL, 0), ENOSPC);
 #pragma GCC diagnostic pop
 
 	// Verifies `/dev/full` positional writes keep returning `ENOSPC`.
-	TEST_ERRNO(pwrite(fd, buffer, 0, 0), ENOSPC);
-	TEST_ERRNO(pwrite(fd, buffer, 1, 0), ENOSPC);
+	ASSERT_ERRNO(pwrite(fd, buffer, 0, 0), ENOSPC);
+	ASSERT_ERRNO(pwrite(fd, buffer, 1, 0), ENOSPC);
 }
-END_TEST()
 
 FN_TEST(poll)
 {
 	struct pollfd pfd = { .fd = fd, .events = POLLIN | POLLOUT };
-	TEST_RES(poll(&pfd, 1, 0), pfd.revents == (POLLIN | POLLOUT));
+	ASSERT_RES(poll(&pfd, 1, 0), pfd.revents == (POLLIN | POLLOUT));
 }
-END_TEST()
 
-FN_SETUP(close)
+FN_AFTER_ALL(close)
 {
-	CHECK(close(fd));
+	ASSERT_SUCC(close(fd));
 }
-END_SETUP()

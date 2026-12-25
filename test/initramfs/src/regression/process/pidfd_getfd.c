@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <errno.h>
-#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -33,77 +32,77 @@ static int pidfd_getfd(int pidfd, int targetfd, unsigned int flags)
 
 FN_TEST(pidfd_getfd_valid)
 {
-	size_t size = sizeof(int);
-	volatile int *shared_fd =
-		TEST_SUCC(mmap(NULL, size, PROT_READ | PROT_WRITE,
-			       MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	int ready[2];
+	ASSERT_SUCC(pipe(ready));
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		fd = CHECK(open(TESTFILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
+		die_with_worker();
+		ASSERT_SUCC(close(ready[0]));
+		fd = ASSERT_SUCC(
+			open(TESTFILE, O_CREAT | O_RDWR | O_TRUNC, 0644));
 
-		CHECK_WITH(write(fd, "Test content\n", 13), _ret == 13);
-		*shared_fd = fd;
+		ASSERT_RES(write(fd, "Test content\n", 13), _ret == 13);
+		ASSERT_RES(write(ready[1], &fd, sizeof(fd)),
+			   _ret == sizeof(fd));
+		ASSERT_SUCC(close(ready[1]));
 
 		pause();
 		exit(0);
 	}
 
-	while (*shared_fd == 0) {
-		usleep(100);
-	}
-	fd = *shared_fd;
+	// Close the parent's copy so `read()` sees EOF if the child dies
+	// before sending the descriptor number.
+	ASSERT_SUCC(close(ready[1]));
+	ASSERT_RES(read(ready[0], &fd, sizeof(fd)), _ret == sizeof(fd));
+	ASSERT_SUCC(close(ready[0]));
 
-	pidfd = TEST_SUCC(pidfd_open(pid, 0));
-	target_fd = TEST_SUCC(pidfd_getfd(pidfd, fd, 0));
+	pidfd = ASSERT_SUCC(pidfd_open(pid, 0));
+	target_fd = ASSERT_SUCC(pidfd_getfd(pidfd, fd, 0));
 
 	char buffer[128] = { 0 };
-	TEST_RES(pread(target_fd, buffer, sizeof(buffer), 0),
-		 strcmp(buffer, "Test content\n") == 0);
+	ASSERT_RES(pread(target_fd, buffer, sizeof(buffer), 0),
+		   strcmp(buffer, "Test content\n") == 0);
 
-	TEST_SUCC(munmap((void *)shared_fd, size));
-	TEST_SUCC(close(target_fd));
-	TEST_SUCC(close(pidfd));
-	TEST_SUCC(unlink(TESTFILE));
+	ASSERT_SUCC(close(target_fd));
+	ASSERT_SUCC(close(pidfd));
+	ASSERT_SUCC(unlink(TESTFILE));
 
-	TEST_SUCC(kill(pid, SIGKILL));
-	TEST_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_SUCC(kill(pid, SIGKILL));
+	ASSERT_SUCC(waitpid(pid, NULL, 0));
 }
-END_TEST()
 
 FN_TEST(pidfd_getfd_after_child_exits)
 {
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		exit(0);
 	}
-	TEST_SUCC(waitid(P_PID, pid, NULL,
-			 WNOWAIT | WEXITED)); // Ensure the child has exited
-	pidfd = TEST_SUCC(pidfd_open(pid, 0));
+	ASSERT_SUCC(waitid(P_PID, pid, NULL,
+			   WNOWAIT | WEXITED)); // Ensure the child has exited
+	pidfd = ASSERT_SUCC(pidfd_open(pid, 0));
 
-	TEST_ERRNO(pidfd_getfd(pidfd, fd, 0), ESRCH);
-	TEST_SUCC(waitpid(pid, NULL, 0));
-	TEST_ERRNO(pidfd_getfd(pidfd, fd, 0), ESRCH);
+	ASSERT_ERRNO(pidfd_getfd(pidfd, fd, 0), ESRCH);
+	ASSERT_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_ERRNO(pidfd_getfd(pidfd, fd, 0), ESRCH);
 
-	TEST_SUCC(close(pidfd));
+	ASSERT_SUCC(close(pidfd));
 }
-END_TEST()
 
 FN_TEST(pidfd_getfd_errnos)
 {
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		exit(0);
 	}
-	TEST_SUCC(waitid(P_PID, pid, NULL,
-			 WNOWAIT | WEXITED)); // Ensure the child has exited
-	pidfd = TEST_SUCC(pidfd_open(pid, 0));
+	ASSERT_SUCC(waitid(P_PID, pid, NULL,
+			   WNOWAIT | WEXITED)); // Ensure the child has exited
+	pidfd = ASSERT_SUCC(pidfd_open(pid, 0));
 
-	TEST_ERRNO(pidfd_getfd(invalid_pidfd, fd, 0), EBADF);
-	TEST_ERRNO(pidfd_getfd(pidfd, -1, 0), ESRCH);
-	TEST_ERRNO(pidfd_getfd(pidfd, fd, 1), EINVAL);
+	ASSERT_ERRNO(pidfd_getfd(invalid_pidfd, fd, 0), EBADF);
+	ASSERT_ERRNO(pidfd_getfd(pidfd, -1, 0), ESRCH);
+	ASSERT_ERRNO(pidfd_getfd(pidfd, fd, 1), EINVAL);
 
-	TEST_SUCC(waitpid(pid, NULL, 0));
-	TEST_SUCC(close(pidfd));
+	ASSERT_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_SUCC(close(pidfd));
 }
-END_TEST()

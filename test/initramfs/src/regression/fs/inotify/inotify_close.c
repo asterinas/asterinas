@@ -18,13 +18,12 @@
 
 static int inotify_fd;
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
-	CHECK(mkdir(TEST_DIR, 0700));
-	inotify_fd = CHECK(inotify_init1(O_NONBLOCK));
-	CHECK(inotify_add_watch(inotify_fd, TEST_DIR, IN_CLOSE_NOWRITE));
+	ASSERT_SUCC(mkdir(TEST_DIR, 0700));
+	inotify_fd = ASSERT_SUCC(inotify_init1(O_NONBLOCK));
+	ASSERT_SUCC(inotify_add_watch(inotify_fd, TEST_DIR, IN_CLOSE_NOWRITE));
 }
-END_SETUP()
 
 // Reads the next inotify event and accepts only the close event that the
 // test expects
@@ -52,30 +51,27 @@ static int read_close_event(const char *name)
 
 FN_TEST(close_range_reports_close)
 {
-	int fd = TEST_SUCC(open(CLOSE_RANGE_FILE, O_CREAT | O_RDONLY, 0600));
+	int fd = ASSERT_SUCC(open(CLOSE_RANGE_FILE, O_CREAT | O_RDONLY, 0600));
 
-	TEST_SUCC(close_range(fd, fd, 0));
-	TEST_RES(read_close_event(CLOSE_RANGE_NAME), _ret == 0);
+	ASSERT_SUCC(close_range(fd, fd, 0));
+	ASSERT_RES(read_close_event(CLOSE_RANGE_NAME), _ret == 0);
 }
-END_TEST()
 
 FN_TEST(dup2_reports_replaced_fd_close)
 {
-	int old_fd = TEST_SUCC(open("/dev/null", O_RDONLY));
-	int new_fd = TEST_SUCC(open(DUP2_FILE, O_CREAT | O_RDONLY, 0600));
+	int old_fd = ASSERT_SUCC(open("/dev/null", O_RDONLY));
+	int new_fd = ASSERT_SUCC(open(DUP2_FILE, O_CREAT | O_RDONLY, 0600));
 
-	TEST_RES(dup2(old_fd, new_fd), _ret == new_fd);
-	TEST_RES(read_close_event(DUP2_NAME), _ret == 0);
-	TEST_SUCC(close(old_fd));
-	TEST_SUCC(close(new_fd));
+	ASSERT_RES(dup2(old_fd, new_fd), _ret == new_fd);
+	ASSERT_RES(read_close_event(DUP2_NAME), _ret == 0);
+	ASSERT_SUCC(close(old_fd));
+	ASSERT_SUCC(close(new_fd));
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(inotify_fd));
-	CHECK(unlink(CLOSE_RANGE_FILE));
-	CHECK(unlink(DUP2_FILE));
-	CHECK(rmdir(TEST_DIR));
+	ASSERT_SUCC(close(inotify_fd));
+	ASSERT_SUCC(unlink(CLOSE_RANGE_FILE));
+	ASSERT_SUCC(unlink(DUP2_FILE));
+	ASSERT_SUCC(rmdir(TEST_DIR));
 }
-END_SETUP()

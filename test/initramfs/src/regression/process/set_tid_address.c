@@ -21,35 +21,33 @@ static int set_tid_address_child(void *arg)
 
 FN_TEST(returns_tid)
 {
-	long tid = TEST_SUCC(syscall(SYS_set_tid_address, NULL));
-	TEST_RES(tid, tid == syscall(SYS_gettid));
+	long tid = ASSERT_SUCC(syscall(SYS_set_tid_address, NULL));
+	ASSERT(tid == syscall(SYS_gettid));
 }
-END_TEST()
 
 FN_TEST(replaces_existing_clear_child_tid)
 {
-	int *tidptr = TEST_SUCC(mmap(NULL, sizeof(*tidptr) * 2,
-				     PROT_READ | PROT_WRITE,
-				     MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	int *tidptr = mmap(NULL, sizeof(*tidptr) * 2, PROT_READ | PROT_WRITE,
+			   MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	ASSERT(tidptr != MAP_FAILED);
 	int *old_tidptr = &tidptr[0];
 	int *new_tidptr = &tidptr[1];
 	*old_tidptr = 1;
 	*new_tidptr = 1;
 
-	void *stack = TEST_SUCC(mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
-				     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-	pid_t child = TEST_SUCC(clone(set_tid_address_child,
-				      (char *)stack + STACK_SIZE,
-				      CLONE_VM | CLONE_CHILD_CLEARTID | SIGCHLD,
-				      new_tidptr, NULL, NULL, old_tidptr));
+	void *stack = mmap(NULL, STACK_SIZE, PROT_READ | PROT_WRITE,
+			   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ASSERT(stack != MAP_FAILED);
+	pid_t child = ASSERT_SUCC(
+		clone(set_tid_address_child, (char *)stack + STACK_SIZE,
+		      CLONE_VM | CLONE_CHILD_CLEARTID | SIGCHLD, new_tidptr,
+		      NULL, NULL, old_tidptr));
 
 	int status;
-	TEST_RES(waitpid(child, &status, 0), _ret == child);
-	TEST_RES(status,
-		 WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
-	TEST_RES(*old_tidptr, *old_tidptr == 1);
-	TEST_RES(*new_tidptr, *new_tidptr == 0);
-	TEST_SUCC(munmap(stack, STACK_SIZE));
-	TEST_SUCC(munmap(tidptr, sizeof(*tidptr) * 2));
+	ASSERT_RES(waitpid(child, &status, 0), _ret == child);
+	ASSERT(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT(*old_tidptr == 1);
+	ASSERT(*new_tidptr == 0);
+	ASSERT_SUCC(munmap(stack, STACK_SIZE));
+	ASSERT_SUCC(munmap(tidptr, sizeof(*tidptr) * 2));
 }
-END_TEST()

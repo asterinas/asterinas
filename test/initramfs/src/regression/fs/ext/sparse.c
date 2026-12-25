@@ -17,11 +17,10 @@
 #define BASE_DIR EXT_TEST_ROOT "/sparse_test"
 #define PAGE_SIZE 4096
 
-FN_SETUP(prepare_base_dir)
+FN_BEFORE_ALL(prepare_base_dir)
 {
-	CHECK(mkdir(BASE_DIR, 0755));
+	ASSERT_SUCC(mkdir(BASE_DIR, 0755));
 }
-END_SETUP()
 
 FN_TEST(pwrite_pread_hole_zeros)
 {
@@ -30,125 +29,119 @@ FN_TEST(pwrite_pread_hole_zeros)
 	char buf[4] = { 0 };
 	char zero_buf[4] = { 0 };
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
-	TEST_RES(pwrite(fd, data, 4, 100), _ret == 4);
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	ASSERT_RES(pwrite(fd, data, 4, 100), _ret == 4);
 
-	TEST_RES(pread(fd, buf, 4, 100),
-		 _ret == 4 && memcmp(buf, data, 4) == 0);
+	ASSERT_RES(pread(fd, buf, 4, 100),
+		   _ret == 4 && memcmp(buf, data, 4) == 0);
 
 	memset(buf, 0xff, sizeof(buf));
-	TEST_RES(pread(fd, buf, 4, 0),
-		 _ret == 4 && memcmp(buf, zero_buf, 4) == 0);
+	ASSERT_RES(pread(fd, buf, 4, 0),
+		   _ret == 4 && memcmp(buf, zero_buf, 4) == 0);
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(sparse_hole_zero)
 {
 	const char *path = BASE_DIR "/sparse_hole";
 	char buf[PAGE_SIZE];
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
-	TEST_RES(pwrite(fd, "data", 4, PAGE_SIZE * 10), _ret == 4);
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	ASSERT_RES(pwrite(fd, "data", 4, PAGE_SIZE * 10), _ret == 4);
 
 	memset(buf, 0xff, sizeof(buf));
-	TEST_RES(pread(fd, buf, PAGE_SIZE, 0),
-		 _ret == PAGE_SIZE && buffer_is_filled(buf, PAGE_SIZE, 0));
+	ASSERT_RES(pread(fd, buf, PAGE_SIZE, 0),
+		   _ret == PAGE_SIZE && buffer_is_filled(buf, PAGE_SIZE, 0));
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(sparse_direct_hole_zero)
 {
 	const char *path = BASE_DIR "/sparse_direct";
 	char *buf;
 
-	buf = TEST_RES(aligned_alloc(PAGE_SIZE, PAGE_SIZE), _ret != NULL);
+	buf = aligned_alloc(PAGE_SIZE, PAGE_SIZE);
+	ASSERT(buf != NULL);
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
-	TEST_SUCC(ftruncate(fd, PAGE_SIZE * 4));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE * 4));
+	ASSERT_SUCC(close(fd));
 
-	fd = TEST_SUCC(open(path, O_RDONLY | O_DIRECT));
+	fd = ASSERT_SUCC(open(path, O_RDONLY | O_DIRECT));
 	memset(buf, 0xff, PAGE_SIZE);
-	TEST_RES(pread(fd, buf, PAGE_SIZE, 0),
-		 _ret == PAGE_SIZE && buffer_is_filled(buf, PAGE_SIZE, 0));
+	ASSERT_RES(pread(fd, buf, PAGE_SIZE, 0),
+		   _ret == PAGE_SIZE && buffer_is_filled(buf, PAGE_SIZE, 0));
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(path));
 	free(buf);
 }
-END_TEST()
 
 FN_TEST(truncate_shrink_extend_zeros)
 {
 	const char *path = BASE_DIR "/shrink_extend";
 	char buf[PAGE_SIZE];
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
 
 	memset(buf, 'A', PAGE_SIZE);
-	TEST_RES(write(fd, buf, PAGE_SIZE), _ret == PAGE_SIZE);
+	ASSERT_RES(write(fd, buf, PAGE_SIZE), _ret == PAGE_SIZE);
 
-	TEST_SUCC(ftruncate(fd, 100));
-	TEST_SUCC(ftruncate(fd, PAGE_SIZE));
+	ASSERT_SUCC(ftruncate(fd, 100));
+	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE));
 
 	memset(buf, 0xff, PAGE_SIZE);
-	TEST_RES(pread(fd, buf, PAGE_SIZE, 0),
-		 _ret == PAGE_SIZE && buffer_is_filled(buf, 100, 'A') &&
-			 buffer_is_filled(buf + 100, PAGE_SIZE - 100, 0));
+	ASSERT_RES(pread(fd, buf, PAGE_SIZE, 0),
+		   _ret == PAGE_SIZE && buffer_is_filled(buf, 100, 'A') &&
+			   buffer_is_filled(buf + 100, PAGE_SIZE - 100, 0));
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(statfs_bavail_reserved)
 {
 	struct statfs st;
 
-	TEST_RES(statfs(EXT_TEST_ROOT, &st), st.f_bavail <= st.f_bfree);
+	ASSERT_RES(statfs(EXT_TEST_ROOT, &st), st.f_bavail <= st.f_bfree);
 }
-END_TEST()
 
 /* A buffered partial write must preserve an already dirty MAP_SHARED tail. */
 FN_TEST(buffered_write_preserves_shared_mapping_tail)
 {
 	const char *path = BASE_DIR "/shared_mapping_tail";
-	int fd = TEST_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
-	TEST_SUCC(ftruncate(fd, PAGE_SIZE * 3));
-	char *mapping =
-		TEST_SUCC(mmap(NULL, PAGE_SIZE * 3, PROT_READ | PROT_WRITE,
-			       MAP_SHARED, fd, 0));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_RDWR | O_TRUNC, 0644));
+	ASSERT_SUCC(ftruncate(fd, PAGE_SIZE * 3));
+	char *mapping = mmap(NULL, PAGE_SIZE * 3, PROT_READ | PROT_WRITE,
+			     MAP_SHARED, fd, 0);
+	ASSERT(mapping != MAP_FAILED);
 	memset(mapping + PAGE_SIZE + 200, 0x5a, 32);
 	char payload[100], readback[32];
 	memset(payload, 0xa5, sizeof(payload));
-	TEST_RES(pwrite(fd, payload, sizeof(payload), PAGE_SIZE + 100),
-		 _ret == sizeof(payload) &&
-			 memcmp(mapping + PAGE_SIZE + 100, payload,
-				sizeof(payload)) == 0);
-	TEST_RES(pread(fd, readback, sizeof(readback), PAGE_SIZE + 200),
-		 _ret == sizeof(readback) &&
-			 buffer_is_filled(readback, sizeof(readback), 0x5a));
-	TEST_SUCC(msync(mapping, PAGE_SIZE * 3, MS_SYNC));
-	TEST_SUCC(fsync(fd));
-	TEST_SUCC(munmap(mapping, PAGE_SIZE * 3));
-	TEST_SUCC(close(fd));
-	fd = TEST_SUCC(open(path, O_RDONLY));
-	TEST_RES(pread(fd, readback, sizeof(readback), PAGE_SIZE + 200),
-		 _ret == sizeof(readback) &&
-			 buffer_is_filled(readback, sizeof(readback), 0x5a));
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(path));
+	ASSERT_RES(pwrite(fd, payload, sizeof(payload), PAGE_SIZE + 100),
+		   _ret == sizeof(payload) &&
+			   memcmp(mapping + PAGE_SIZE + 100, payload,
+				  sizeof(payload)) == 0);
+	ASSERT_RES(pread(fd, readback, sizeof(readback), PAGE_SIZE + 200),
+		   _ret == sizeof(readback) &&
+			   buffer_is_filled(readback, sizeof(readback), 0x5a));
+	ASSERT_SUCC(msync(mapping, PAGE_SIZE * 3, MS_SYNC));
+	ASSERT_SUCC(fsync(fd));
+	ASSERT_SUCC(munmap(mapping, PAGE_SIZE * 3));
+	ASSERT_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(path, O_RDONLY));
+	ASSERT_RES(pread(fd, readback, sizeof(readback), PAGE_SIZE + 200),
+		   _ret == sizeof(readback) &&
+			   buffer_is_filled(readback, sizeof(readback), 0x5a));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
-FN_SETUP(cleanup_base_dir)
+FN_AFTER_ALL(cleanup_base_dir)
 {
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-END_SETUP()

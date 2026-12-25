@@ -63,29 +63,28 @@ static const enum async_support async_support_by_fd[FD_COUNT] = {
 	[PIPE_WRITE_FD] = SUPPORTS_ASYNC,
 };
 
-FN_SETUP(create)
+FN_BEFORE_ALL(create)
 {
-	fds[REGULAR_FILE_FD] = CHECK(open("fcntl_status_flags_file",
-					  O_CREAT | O_RDWR | O_TRUNC, 0600));
-	fds[DIRECTORY_FD] = CHECK(open(".", O_RDONLY | O_DIRECTORY));
-	fds[NULL_DEVICE_FD] = CHECK(open("/dev/null", O_RDWR));
-	fds[PROCFS_FILE_FD] = CHECK(open("/proc/self/maps", O_RDONLY));
+	fds[REGULAR_FILE_FD] = ASSERT_SUCC(open(
+		"fcntl_status_flags_file", O_CREAT | O_RDWR | O_TRUNC, 0600));
+	fds[DIRECTORY_FD] = ASSERT_SUCC(open(".", O_RDONLY | O_DIRECTORY));
+	fds[NULL_DEVICE_FD] = ASSERT_SUCC(open("/dev/null", O_RDWR));
+	fds[PROCFS_FILE_FD] = ASSERT_SUCC(open("/proc/self/maps", O_RDONLY));
 
-	fds[EPOLL_FD] = CHECK(epoll_create1(0));
-	fds[EVENT_FD] = CHECK(eventfd(0, 0));
-	fds[INOTIFY_FD] = CHECK(inotify_init1(0));
-	fds[PID_FD] = CHECK(syscall(SYS_pidfd_open, getpid(), 0));
+	fds[EPOLL_FD] = ASSERT_SUCC(epoll_create1(0));
+	fds[EVENT_FD] = ASSERT_SUCC(eventfd(0, 0));
+	fds[INOTIFY_FD] = ASSERT_SUCC(inotify_init1(0));
+	fds[PID_FD] = ASSERT_SUCC(syscall(SYS_pidfd_open, getpid(), 0));
 
 	sigset_t mask;
-	CHECK(sigemptyset(&mask));
-	CHECK(sigaddset(&mask, SIGUSR1));
-	fds[SIGNAL_FD] = CHECK(signalfd(-1, &mask, 0));
-	fds[TIMER_FD] = CHECK(timerfd_create(CLOCK_MONOTONIC, 0));
+	ASSERT_SUCC(sigemptyset(&mask));
+	ASSERT_SUCC(sigaddset(&mask, SIGUSR1));
+	fds[SIGNAL_FD] = ASSERT_SUCC(signalfd(-1, &mask, 0));
+	fds[TIMER_FD] = ASSERT_SUCC(timerfd_create(CLOCK_MONOTONIC, 0));
 
-	fds[SOCKET_FD] = CHECK(socket(AF_UNIX, SOCK_STREAM, 0));
-	CHECK(pipe(&fds[PIPE_READ_FD]));
+	fds[SOCKET_FD] = ASSERT_SUCC(socket(AF_UNIX, SOCK_STREAM, 0));
+	ASSERT_SUCC(pipe(&fds[PIPE_READ_FD]));
 }
-END_SETUP()
 
 static int set_flag_and_get_flags(int fd, int flag)
 {
@@ -109,44 +108,41 @@ static int set_async_with_ioctl_and_get_flags(int fd, int is_async)
 FN_TEST(set_nonblocking_on_file_types)
 {
 	for (size_t i = 0; i < FD_COUNT; i++)
-		TEST_RES(set_flag_and_get_flags(fds[i], O_NONBLOCK),
-			 (_ret & O_NONBLOCK) != 0);
+		ASSERT_RES(set_flag_and_get_flags(fds[i], O_NONBLOCK),
+			   (_ret & O_NONBLOCK) != 0);
 }
-END_TEST()
 
 FN_TEST(set_append_on_file_types)
 {
 	for (size_t i = 0; i < FD_COUNT; i++)
-		TEST_RES(set_flag_and_get_flags(fds[i], O_APPEND),
-			 (_ret & O_APPEND) != 0);
+		ASSERT_RES(set_flag_and_get_flags(fds[i], O_APPEND),
+			   (_ret & O_APPEND) != 0);
 }
-END_TEST()
 
 FN_TEST(set_noatime_on_file_types)
 {
 	/* Regression tests run as root, which may set `O_NOATIME` on any inode. */
 	for (size_t i = 0; i < FD_COUNT; i++)
-		TEST_RES(set_flag_and_get_flags(fds[i], O_NOATIME),
-			 (_ret & O_NOATIME) != 0);
+		ASSERT_RES(set_flag_and_get_flags(fds[i], O_NOATIME),
+			   (_ret & O_NOATIME) != 0);
 }
-END_TEST()
 
 FN_TEST(set_async_with_ioctl_on_file_types)
 {
 	for (size_t i = 0; i < FD_COUNT; i++) {
 		if (async_support_by_fd[i] == SUPPORTS_ASYNC) {
-			TEST_RES(set_async_with_ioctl_and_get_flags(fds[i], 1),
-				 (_ret & O_ASYNC) != 0);
-		} else {
-			TEST_ERRNO(set_async_with_ioctl_and_get_flags(fds[i],
+			ASSERT_RES(set_async_with_ioctl_and_get_flags(fds[i],
 								      1),
-				   ENOTTY);
+				   (_ret & O_ASYNC) != 0);
+		} else {
+			ASSERT_ERRNO(set_async_with_ioctl_and_get_flags(fds[i],
+									1),
+				     ENOTTY);
 		}
-		TEST_RES(set_async_with_ioctl_and_get_flags(fds[i], 0),
-			 (_ret & O_ASYNC) == 0);
+		ASSERT_RES(set_async_with_ioctl_and_get_flags(fds[i], 0),
+			   (_ret & O_ASYNC) == 0);
 	}
 }
-END_TEST()
 
 FN_TEST(set_async_on_file_types)
 {
@@ -155,19 +151,18 @@ FN_TEST(set_async_on_file_types)
 	 * `F_SETFL` still succeeds for unsupported file types but leaves the bit clear.
 	 */
 	for (size_t i = 0; i < FD_COUNT; i++)
-		TEST_RES(set_flag_and_get_flags(fds[i], O_ASYNC),
-			 ((_ret & O_ASYNC) != 0) ==
-				 (async_support_by_fd[i] == SUPPORTS_ASYNC));
+		ASSERT_RES(set_flag_and_get_flags(fds[i], O_ASYNC),
+			   ((_ret & O_ASYNC) != 0) ==
+				   (async_support_by_fd[i] == SUPPORTS_ASYNC));
 }
-END_TEST()
 
 FN_TEST(set_direct_on_file_types)
 {
-	TEST_RES(set_flag_and_get_flags(fds[REGULAR_FILE_FD], O_DIRECT),
-		 (_ret & O_DIRECT) != 0);
+	ASSERT_RES(set_flag_and_get_flags(fds[REGULAR_FILE_FD], O_DIRECT),
+		   (_ret & O_DIRECT) != 0);
 
 	for (size_t i = DIRECTORY_FD; i < PIPE_READ_FD; i++) {
-		TEST_ERRNO(set_flag_and_get_flags(fds[i], O_DIRECT), EINVAL);
+		ASSERT_ERRNO(set_flag_and_get_flags(fds[i], O_DIRECT), EINVAL);
 	}
 
 	/*
@@ -176,19 +171,17 @@ FN_TEST(set_direct_on_file_types)
 	 */
 #ifdef __asterinas__
 	for (size_t i = PIPE_READ_FD; i < FD_COUNT; i++)
-		TEST_ERRNO(set_flag_and_get_flags(fds[i], O_DIRECT), EINVAL);
+		ASSERT_ERRNO(set_flag_and_get_flags(fds[i], O_DIRECT), EINVAL);
 #else
 	for (size_t i = PIPE_READ_FD; i < FD_COUNT; i++)
-		TEST_RES(set_flag_and_get_flags(fds[i], O_DIRECT),
-			 (_ret & O_DIRECT) != 0);
+		ASSERT_RES(set_flag_and_get_flags(fds[i], O_DIRECT),
+			   (_ret & O_DIRECT) != 0);
 #endif
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
 	for (size_t i = 0; i < FD_COUNT; i++)
-		CHECK(close(fds[i]));
-	CHECK(unlink("fcntl_status_flags_file"));
+		ASSERT_SUCC(close(fds[i]));
+	ASSERT_SUCC(unlink("fcntl_status_flags_file"));
 }
-END_SETUP()
