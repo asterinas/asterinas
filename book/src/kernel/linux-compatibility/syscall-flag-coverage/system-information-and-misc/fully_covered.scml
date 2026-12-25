@@ -16,3 +16,6 @@ setdomainname(name, size);
 
 // Sleep for the specified duration
 nanosleep(duration, remain);
+
+// Get process times
+times(buf);
