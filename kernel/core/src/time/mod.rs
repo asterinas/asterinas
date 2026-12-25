@@ -5,7 +5,8 @@
 pub(crate) use core::{Clock, timer};
 
 use ::core::time::Duration;
-pub(crate) use timer::{Timer, TimerManager};
+pub use clocks::MonotonicClock;
+pub use timer::{Timeout, Timer, TimerFn, TimerGuard, TimerManager};
 
 use crate::prelude::*;
 

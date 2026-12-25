@@ -83,7 +83,7 @@ static WORKQUEUE_GLOBAL_NORMAL: Once<Arc<WorkQueue>> = Once::new();
 static WORKQUEUE_GLOBAL_HIGH_PRI: Once<Arc<WorkQueue>> = Once::new();
 
 /// Submits a function to a global work queue.
-pub(crate) fn submit_work_func<F>(work_func: F, work_priority: WorkPriority)
+pub fn submit_work_func<F>(work_func: F, work_priority: WorkPriority)
 where
     F: Fn() + Send + Sync + 'static,
 {
@@ -209,7 +209,7 @@ impl Drop for WorkQueue {
 }
 
 #[derive(PartialEq)]
-pub(crate) enum WorkPriority {
+pub enum WorkPriority {
     High,
     Normal,
 }
