@@ -111,18 +111,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { variant: 'handover64-debug', release: false, boot_protocol: 'linux-efi-handover64' }
-          - { variant: 'multiboot2-smp4',  boot_protocol: 'multiboot2', smp: 4 }
+          - { variant: 'handover64-debug', release: false, boot_protocol: 'linux-efi-handover64', ext4_journal: 'false' }
+          - { variant: 'multiboot2-smp4', release: true, boot_protocol: 'multiboot2', smp: 4, ext4_journal: 'true' }
     steps:
       - name: Free disk space
         # Remove unused packages from the host to save disk space.
         run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
       - uses: actions/checkout@v4
-      - name: Run regression test (${{ matrix.variant }})
+      - name: Run regression test (${{ matrix.variant }}, ext4 journal=${{ matrix.ext4_journal }})
         uses: ./.github/actions/test
+        env:
+          EXT4_JOURNAL: ${{ matrix.ext4_journal }}
         with:
           auto_test: 'regression'
-          release: ${{ !contains(matrix.release, 'false') }}
+          release: ${{ matrix.release }}
           smp: ${{ matrix.smp }}
           boot_protocol: ${{ matrix.boot_protocol || 'linux-efi-handover64' }}
           restore_osdk_from_cache: true
@@ -202,7 +204,7 @@ jobs:
           restore_osdk_from_cache: true
 
   xfstests:
-    name: xfstests (${{ matrix.fs_type }})
+    name: xfstests (${{ matrix.variant || matrix.fs_type }})
     runs-on: ubuntu-latest
     container:
       image: asterinas/kernel-dev:0.19.0-20261012
@@ -219,6 +221,16 @@ jobs:
           - fs_type: 'ext2'
             runlist: 'short.list'
             disk_size: '2G'
+          - fs_type: 'ext4'
+            variant: 'ext4-journal'
+            ext4_journal: 'true'
+            runlist: 'short.list'
+            disk_size: '2G'
+          - fs_type: 'ext4'
+            variant: 'ext4-nojournal'
+            ext4_journal: 'false'
+            runlist: 'short.list'
+            disk_size: '2G'
           - fs_type: 'overlay'
             runlist: 'short.list'
             disk_size: '6G'
@@ -232,8 +244,10 @@ jobs:
       - name: Free disk space
         run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
       - uses: actions/checkout@v4
-      - name: Run xfstests (${{ matrix.fs_type }})
+      - name: Run xfstests (${{ matrix.variant || matrix.fs_type }})
         uses: ./.github/actions/test
+        env:
+          EXT4_JOURNAL: ${{ matrix.ext4_journal || 'false' }}
         with:
           auto_test: 'conformance'
           conformance_test_suite: 'xfstests'

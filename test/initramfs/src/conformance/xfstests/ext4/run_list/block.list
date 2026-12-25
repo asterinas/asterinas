@@ -49,11 +49,16 @@ ext4/304
 ext4/307
 ext4/308
 
-# Journal, recovery and checkpoint operations
+# Re-enable once GNU grep can use splice(2) to drain a pipe into /dev/null.
 ext4/021
-ext4/037
+
+# Per-file data journaling via chattr +j
 ext4/039
+
+# Nanosecond inode timestamps across remounts
 ext4/044
+
+# EXT4_IOC_CHECKPOINT and filesystem shutdown
 ext4/050
 ext4/051
 
@@ -91,7 +96,7 @@ ext4/034
 ext4/053
 ext4/055
 
-# Mount-time orphan recovery
+# Recovery of linked or reserved orphans without needs_recovery
 ext4/036
 ext4/038
 

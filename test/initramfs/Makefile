@@ -47,16 +47,19 @@ else
 INITRAMFS_IMAGE := $(BUILD_DIR)/initramfs.cpio.gz
 INITRAMFS_COMPRESSED := true
 endif
+
+XFSTESTS_FS_TYPE ?= ext2
+XFSTESTS_DISK_SIZE ?= 12G
+include $(CUR_DIR)/ext4.mk
+include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
+
 EXT2_IMAGE := $(BUILD_DIR)/ext2.img
-EXT4_IMAGE := $(BUILD_DIR)/ext4.img
+EXT4_IMAGE := $(BUILD_DIR)/$(EXT4_IMAGE_NAME)
 EXFAT_IMAGE := $(BUILD_DIR)/exfat.img
 LTP_DEV_IMAGE := $(BUILD_DIR)/ltp_dev.img
 SSD_IMAGE := $(BUILD_DIR)/nvme0n1.img
 XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test.img
 XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch.img
-XFSTESTS_FS_TYPE ?= ext2
-XFSTESTS_DISK_SIZE ?= 12G
-include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
 ifeq ($(BENCHMARK), none)
@@ -225,13 +228,12 @@ $(EXT2_IMAGE):
 	@truncate -s 2G $(EXT2_IMAGE)
 	@mke2fs -t ext2 -F $(EXT2_IMAGE)
 
-EXT4_SUPPORTED_FEATURES := extent,filetype,^has_journal,^metadata_csum,^64bit,^flex_bg,^inline_data,^resize_inode,^dir_index,^huge_file,^dir_nlink,^extra_isize
-
 $(EXT4_IMAGE):
 	@mkdir -p $(BUILD_DIR)
-	@truncate -s 128M $@
+	@truncate -s 128M $@.tmp
 	@mke2fs -q -F -t ext4 -b 4096 -I 256 \
-		-O $(EXT4_SUPPORTED_FEATURES) $@
+		-O $(EXT4_SUPPORTED_FEATURES) $@.tmp
+	@mv $@.tmp $@
 
 $(EXFAT_IMAGE):
 	@mkdir -p $(BUILD_DIR)
@@ -248,12 +250,9 @@ $(SSD_IMAGE):
 	@truncate -s 2G $(SSD_IMAGE)
 	@mke2fs -t ext2 -F $(SSD_IMAGE)
 
-$(XFSTESTS_TEST_IMAGE):
-	@mkdir -p $(BUILD_DIR)
-	@truncate -s $(XFSTESTS_DISK_SIZE) $@
-	@$(XFSTESTS_MKFS) $@
-
-$(XFSTESTS_SCRATCH_IMAGE):
+# Test and scratch paths are shared across filesystem types and mkfs options.
+.PHONY: $(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE)
+$(XFSTESTS_TEST_IMAGE) $(XFSTESTS_SCRATCH_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@truncate -s $(XFSTESTS_DISK_SIZE) $@
 	@$(XFSTESTS_MKFS) $@

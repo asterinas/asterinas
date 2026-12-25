@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 
+#include <stdbool.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/fcntl.h>
@@ -34,28 +35,30 @@ FN_TEST(short_write_should_not_leak_uninit_cache_page)
 
 	fd = TEST_SUCC(open(TEST_FILE, O_RDWR));
 
-	// If it succeeds, it will overwrite a page in the page cache.
-	// As an optimization, the page does not need to be loaded from the disk.
-	// However, if it is a short write and fails, the page will be left uninitialized.
-	buf[PAGE_SIZE - 1] = 'X';
-	/* FIXME: Linux writes the accessible byte before encountering the
-	 * unmapped page. Asterinas rejects the buffer without writing any byte.
-	 * Remove the conditional when partial user-buffer writes match Linux.
+	/* Only one byte is accessible. A short write must preserve the rest
+	 * of the page even if a full-page overwrite could skip the disk read.
 	 */
+	buf[PAGE_SIZE - 1] = 'X';
+	char expected[PAGE_SIZE] = TEST_DATA;
+	bool partial_write = true;
 #ifdef __asterinas__
-	TEST_ERRNO(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), EFAULT);
-	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 0);
-	TEST_RES(read(fd, buf, PAGE_SIZE),
-		 _ret == PAGE_SIZE && strcmp(buf, TEST_DATA) == 0);
-#else
-	TEST_RES(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), _ret == 1);
-	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 1);
+	/* Journaled writes stage the accessible prefix. The non-journaled
+	 * path still rejects the whole write on a user buffer fault.
+	 */
+	const char *journal =
+		CHECK_WITH(getenv("EXT_HAS_JOURNAL"), _ret != NULL);
+	partial_write = strcmp(journal, "1") == 0;
+#endif
+	if (partial_write) {
+		TEST_RES(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), _ret == 1);
+		expected[0] = 'X';
+	} else {
+		TEST_ERRNO(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), EFAULT);
+	}
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == (partial_write ? 1 : 0));
 	TEST_RES(lseek(fd, 0, SEEK_SET), _ret == 0);
 	TEST_RES(read(fd, buf, PAGE_SIZE),
-		 _ret == PAGE_SIZE && buf[0] == 'X' &&
-			 memcmp(buf + 1, TEST_DATA + 1,
-				sizeof(TEST_DATA) - 1) == 0);
-#endif
+		 _ret == PAGE_SIZE && memcmp(buf, expected, PAGE_SIZE) == 0);
 
 	TEST_SUCC(close(fd));
 	TEST_SUCC(unlink(TEST_FILE));

@@ -8,21 +8,31 @@ on:
 
 jobs:
   xfstests-full:
+    name: xfstests full (${{ matrix.variant || matrix.fs_type }})
     runs-on: ubuntu-4-cores-150GB-ssd
     container:
       image: asterinas/kernel-dev:0.19.0-20261012
       options: --device=/dev/kvm --privileged
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - fs_type: 'ext2'
+          - { fs_type: 'ext4', variant: 'ext4-journal', ext4_journal: 'true' }
+          - { fs_type: 'ext4', variant: 'ext4-nojournal', ext4_journal: 'false' }
     steps:
       - uses: actions/checkout@v4
       - name: Run xfstests full.list
         uses: ./.github/actions/test
+        env:
+          EXT4_JOURNAL: ${{ matrix.ext4_journal || 'false' }}
         with:
           auto_test: 'conformance'
           conformance_test_suite: 'xfstests'
           release: true
           mem: '12G'
-          xfstests_fs_type: 'ext2'
+          xfstests_fs_type: ${{ matrix.fs_type }}
           xfstests_runlist: 'full.list'
           xfstests_disk_size: '12G'
           restore_osdk_from_cache: true

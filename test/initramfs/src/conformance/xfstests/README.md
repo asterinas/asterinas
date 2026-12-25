@@ -67,7 +67,9 @@ make run_kernel AUTO_TEST=conformance CONFORMANCE_TEST_SUITE=xfstests \
 
 Filesystem directories provide these files:
 
-- `config/build_config.mk`: Build-time settings used before QEMU starts. It controls whether xfstests needs test and scratch block devices, and which `mkfs` command formats them.
+- `config/build_config.mk` selects the block devices and the `mkfs` command.
+  A filesystem can append `NAME=value` entries to `XFSTESTS_KCMD_ARGS`
+  to pass settings to its guest configuration.
 - `config/xfstests.config`: Runtime host options file loaded by `./check`. Asterinas points `HOST_OPTIONS` at this file before running xfstests. It sets variables such as `FSTYP`, `TEST_DEV`, `SCRATCH_DEV`, `TEST_DIR`, `SCRATCH_MNT`, and mount options.
 - `prepare.sh`: Guest-side setup run before `./check`. It should create mount points, mount the test and scratch filesystems, and fail explicitly if setup is incomplete.
 - `run_list/short.list`: Default quick run list for local use and regular CI. Keep it deterministic, reasonably fast, and useful for regression coverage.
@@ -79,8 +81,10 @@ Common `Makefile` variables:
 - `XFSTESTS_FS_TYPE`: Filesystem configuration to use. Defaults to `ext2`.
 - `XFSTESTS_RUNLIST`: Run list filename under the selected filesystem's `run_list/` directory. Defaults to `short.list`.
 - `XFSTESTS_DISK_SIZE`: Size of each generated block image. Defaults to `12G`.
-- `XFSTESTS_TEST_DEV`: Guest test device. Defaults to `/dev/vdd`.
-- `XFSTESTS_SCRATCH_DEV`: Guest scratch device. Defaults to `/dev/vde`.
+- `XFSTESTS_TEST_DEV`: Guest test device. Defaults to `/dev/vde`.
+- `XFSTESTS_SCRATCH_DEV`: Guest scratch device. Defaults to `/dev/vdf`.
+- `EXT4_JOURNAL` controls journaling on all EXT4 images, including the test and scratch devices.
+  It defaults to `true` for EXT4 xfstests and `false` for other runs.
 
 ## Adding Tests
 
