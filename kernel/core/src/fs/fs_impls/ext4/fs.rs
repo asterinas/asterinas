@@ -215,6 +215,25 @@ impl Ext4 {
         Ok(ext2)
     }
 
+    /// Adds the journal's sorted physical ranges to the affected block groups.
+    pub(super) fn reserve_journal_blocks(&mut self, mut ranges: &[Range<Ext4Bid>]) {
+        for group in &mut self.block_groups {
+            let Some(first) = ranges.first() else {
+                break;
+            };
+            if first.start > group.last_block() {
+                continue;
+            }
+            let end = group.last_block() + 1;
+            let count = ranges.partition_point(|range| range.start < end);
+            group.add_system_zones(&ranges[..count]);
+            // Keep a crossing extent for the next group as well.
+            let consumed = ranges[..count].partition_point(|range| range.end <= end);
+            ranges = &ranges[consumed..];
+        }
+        debug_assert!(ranges.is_empty());
+    }
+
     /// Returns the block device.
     pub(super) fn block_device(&self) -> &dyn BlockDevice {
         self.block_device.as_ref()

@@ -412,6 +412,28 @@ impl BlockGroup {
         Ok(u32::from(nr_blocks_to_free))
     }
 
+    /// Reserves the portions of `ranges` that fall in this group.
+    ///
+    /// The zones become immutable before ordinary inodes can cache mappings.
+    pub(super) fn add_system_zones(&mut self, ranges: &[Range<Ext4Bid>]) {
+        let start = self.first_block;
+        let end = self.last_block + 1;
+        self.system_zones.extend(
+            ranges
+                .iter()
+                .map(|range| range.start.max(start)..range.end.min(end))
+                .filter(|range| !range.is_empty()),
+        );
+        self.system_zones.sort_unstable_by_key(|zone| zone.start);
+        self.system_zones.dedup_by(|next, prev| {
+            if next.start > prev.end {
+                return false;
+            }
+            prev.end = prev.end.max(next.end);
+            true
+        });
+    }
+
     /// Checks address bounds and protected metadata without scanning allocation bits.
     pub(super) fn is_data_area_range(&self, range: Range<Ext4Bid>) -> bool {
         if range.is_empty() || range.start < self.first_block || range.end > self.last_block + 1 {

@@ -551,6 +551,13 @@ impl SuperBlock {
         self.feature_compat.contains(FeatureCompatSet::HAS_JOURNAL)
     }
 
+    /// Returns whether the superblock indicated a need for journal replay when decoded.
+    ///
+    /// Starting the journal later changes the on-disk flag independently.
+    pub(super) const fn needs_recovery(&self) -> bool {
+        self.feature_incompat.contains(FeatureInCompatSet::RECOVER)
+    }
+
     pub(super) const fn has_dir_index(&self) -> bool {
         self.feature_compat.contains(FeatureCompatSet::DIR_INDEX)
     }
@@ -611,6 +618,10 @@ impl SuperBlockState {
             .checked_add(1)
             .ok_or_else(|| errno!(EIO, "free inode counter overflow"))?;
         Ok(())
+    }
+
+    pub(super) fn set_last_orphan(&mut self, ino: Ext4Ino) {
+        self.last_orphan = ino;
     }
 
     /// Sets the last write time.
@@ -739,6 +750,8 @@ const_assert!(size_of::<RawSuperBlock>() == SUPER_BLOCK_SIZE);
 ///
 /// Must be exactly 1024 bytes to match the ext2 specification. Convert to
 /// `SuperBlock` via `TryFrom` for the validated in-memory representation.
+///
+/// Reference: <https://docs.kernel.org/filesystems/ext4/super.html>
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod)]
 pub(super) struct RawSuperBlock {
@@ -805,6 +818,16 @@ pub(super) struct RawSuperBlock {
     /// First metablock block group.
     pub(super) first_meta_bg: u32,
     reserved: Reserved,
+}
+
+impl RawSuperBlock {
+    pub(super) fn set_recovery_flag(&mut self) {
+        self.feature_incompat |= FeatureInCompatSet::RECOVER.bits();
+    }
+
+    pub(super) fn clear_recovery_flag(&mut self) {
+        self.feature_incompat &= !FeatureInCompatSet::RECOVER.bits();
+    }
 }
 
 impl SuperBlock {

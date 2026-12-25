@@ -14,9 +14,14 @@ use crate::fs::fs_impls::ext4::{fs::Ext4, inode::RAW_BLOCK_PTRS_LEN, prelude::*}
 mod mutation;
 mod node;
 mod path;
+mod reader;
+mod readonly;
 mod status;
 pub(super) use mutation::PendingExtentUpdate;
 pub(super) use path::ExtentRangeCursor;
+pub(in ext4) use reader::{ExtentReader, OnDemandExtentReader};
+pub(in ext4) use readonly::ExtentMapSnapshot;
+
 /// An inode's EXT4 extent mapping and sector accounting.
 ///
 /// The root occupies the inode's 60-byte block pointer area. A depth-zero

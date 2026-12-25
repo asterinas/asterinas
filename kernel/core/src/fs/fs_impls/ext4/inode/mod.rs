@@ -42,6 +42,7 @@ mod io_range;
 mod symlink;
 mod sync;
 
+pub(super) use block_mapping::extent::{ExtentMapSnapshot, ExtentReader, OnDemandExtentReader};
 use ostd::const_assert;
 
 use self::{
@@ -256,12 +257,39 @@ impl InodeDesc {
         }
     }
 
+    pub(super) fn inode_type(&self) -> InodeType {
+        self.type_
+    }
+
+    pub(super) fn link_count(&self) -> u16 {
+        self.link_count
+    }
+
+    pub(super) fn size_bytes(&self) -> u64 {
+        self.size
+    }
+
     pub(super) fn uses_extents(&self) -> bool {
         self.flags.contains(FileFlags::EXTENTS)
     }
 
     pub(super) fn is_indexed_directory(&self) -> bool {
         self.type_ == InodeType::Dir && self.flags.contains(FileFlags::INDEX_DIR)
+    }
+
+    /// Snapshots a fully initialized extent mapping and its physical block ranges.
+    ///
+    /// The caller must verify that this inode uses extents and that the file
+    /// spans exactly `nr_blocks` whole blocks.
+    pub(super) fn snapshot_extent_map(
+        &self,
+        fs: &impl ExtentReader,
+        nr_blocks: u32,
+    ) -> Result<(ExtentMapSnapshot, Vec<Range<Ext4Bid>>)> {
+        debug_assert!(self.uses_extents());
+        debug_assert_eq!(self.size, u64::from(nr_blocks) * BLOCK_SIZE as u64);
+        let ptrs = RawBlockPtrs::new(self.sector_count, self.block_ptrs);
+        block_mapping::extent::ExtentTree::new(ptrs)?.snapshot_map(fs, nr_blocks)
     }
 }
 
@@ -272,6 +300,14 @@ impl TryFrom<&RawInode> for InodeDesc {
             return Err(errno!(ESTALE, "inode has been deleted"));
         }
 
+        Self::decode(raw)
+    }
+}
+
+impl InodeDesc {
+    // Orphan recovery may decode a zero-link inode after validating its
+    // membership in the orphan chain. Normal lookup must reject it.
+    pub(super) fn decode(raw: &RawInode) -> Result<Self> {
         let mode = raw.mode;
         let type_ = InodeType::from_raw_mode(mode)?;
         let perm = FilePerm::from_bits_truncate(mode & 0o7777);
