@@ -20,7 +20,7 @@
 //!   with page-fault and mapping code.
 //! - [`CachePage`] stores cached page contents, while
 //!   [`cache_page::PageFlags`] records whether those contents are uninitialized,
-//!   clean, or dirty.
+//!   clean, dirty, or managed dirty.
 //! - [`PageCacheBackend`] is the storage-facing contract used
 //!   to make a page readable or durable. [`BlockAsPageCacheBackend`] is a
 //!   helper interface for backends that can satisfy that contract with

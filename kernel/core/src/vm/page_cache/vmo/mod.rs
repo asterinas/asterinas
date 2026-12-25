@@ -251,6 +251,7 @@ impl VmoMapMode {
         // should have been specified earlier to either read the page from the backend
         // storage or report an error if reading fails.
         debug_assert!(!state.is_uninit());
+        debug_assert!(!state.is_managed_dirty());
 
         if state.is_evicted() && self.is_shared() {
             // Wait for detachment before the fault retries the current entry.
@@ -269,6 +270,8 @@ impl VmoMapMode {
     /// when mapping `page`. See also the "Map modes" section in [`Vmo::try_commit_page`].
     fn try_ensure(self, page_idx: usize, page: &CachePage) -> Result<Self, VmoCommitError> {
         let state = page.state();
+        debug_assert!(!state.is_managed_dirty());
+
         if state.is_uninit() || (state.is_evicted() && self.is_shared()) {
             return Err(VmoCommitError::NeedIo { index: page_idx });
         }
@@ -856,7 +859,7 @@ impl PageSelection {
         let state = page.state();
         match self {
             PageSelection::Flush if state.is_dirty() => true,
-            PageSelection::Flush if state.is_uninit() => false,
+            PageSelection::Flush if state.is_uninit() || state.is_managed_dirty() => false,
             PageSelection::Flush if let Some(locked_page) = page.try_lock_guard() => {
                 // Submission may have rolled back after the initial state read.
                 locked_page.state().is_dirty() || locked_page.is_writing_back()
@@ -1024,6 +1027,9 @@ impl<'a> BackedVmo<'a> {
                     break;
                 }
 
+                if state.is_managed_dirty() {
+                    return Err(errno!(EBUSY, "managed pages require explicit write access"));
+                }
                 let written_size = match locked_page
                     .writer()
                     .skip(*page_offset)
