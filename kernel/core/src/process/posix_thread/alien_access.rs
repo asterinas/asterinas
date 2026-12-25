@@ -37,6 +37,7 @@ pub(crate) enum CredsSource {
 pub(crate) enum AlienAccessKind {
     Read,
     Attach,
+    TraceMe,
 }
 
 /// An alien access check mode.
@@ -60,6 +61,8 @@ impl AlienAccessMode {
     /// Attach-level alien access check using filesystem credentials.
     pub(crate) const ATTACH_WITH_FS_CREDS: Self =
         Self::new(AlienAccessKind::Attach, CredsSource::FsCreds);
+    /// Self-requested tracing (`PTRACE_TRACEME`) check using real credentials.
+    pub(crate) const TRACEME: Self = Self::new(AlienAccessKind::TraceMe, CredsSource::RealCreds);
 
     pub(crate) const fn new(kind: AlienAccessKind, creds: CredsSource) -> Self {
         Self { kind, creds }
