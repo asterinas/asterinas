@@ -8,9 +8,12 @@ use crate::{
         FileLike,
         file_table::{FdFlags, FileTableInsert, RawFileDesc},
     },
-    net::socket::unix::{UnixDatagramSocket, UnixStreamSocket},
+    net::socket::{
+        ip::validate_inet_socket,
+        unix::{UnixDatagramSocket, UnixStreamSocket},
+    },
     prelude::*,
-    util::net::{CSocketAddrFamily, Protocol, SOCK_TYPE_MASK, SockFlags, SockType},
+    util::net::{CSocketAddrFamily, SOCK_TYPE_MASK, SockFlags, SockType},
 };
 
 pub(super) fn sys_socketpair(
@@ -23,9 +26,8 @@ pub(super) fn sys_socketpair(
     let domain = CSocketAddrFamily::try_from(domain)?;
     let sock_type = SockType::try_from(type_ & SOCK_TYPE_MASK)?;
     let sock_flags = SockFlags::from_bits_truncate(type_ & !SOCK_TYPE_MASK);
-    let protocol = Protocol::try_from(protocol)?;
     debug!(
-        "domain = {:?}, sock_type = {:?}, sock_flags = {:?}, protocol = {:?}",
+        "domain = {:?}, sock_type = {:?}, sock_flags = {:?}, protocol = {}",
         domain, sock_type, sock_flags, protocol
     );
 
@@ -46,6 +48,16 @@ pub(super) fn sys_socketpair(
         }
         (CSocketAddrFamily::AF_UNIX, SockType::SOCK_RAW | SockType::SOCK_DGRAM) => {
             file_pair!(UnixDatagramSocket::new_pair(nonblocking))
+        }
+        // The INET families do not support `socketpair()`.  As on Linux, the
+        // socket type and protocol are validated first, so an unsupported
+        // combination is `EPROTONOSUPPORT` and a supported one is `EOPNOTSUPP`.
+        (CSocketAddrFamily::AF_INET | CSocketAddrFamily::AF_INET6, sock_type) => {
+            let _ = validate_inet_socket(sock_type, protocol)?;
+            return Err(errno!(
+                EOPNOTSUPP,
+                "creating a socket pair is not supported for the INET address families"
+            ));
         }
         _ => {
             return Err(errno!(
