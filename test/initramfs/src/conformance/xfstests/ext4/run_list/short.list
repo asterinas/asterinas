@@ -1,4 +1,5 @@
 # Quick namespace, truncate, sparse/direct I/O, mmap and remount coverage.
+ext4/037
 generic/001
 generic/002
 generic/005

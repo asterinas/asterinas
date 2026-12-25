@@ -47,20 +47,23 @@ else
 INITRAMFS_IMAGE := $(BUILD_DIR)/initramfs.cpio.gz
 INITRAMFS_COMPRESSED := true
 endif
+
+XFSTESTS_FS_TYPE ?= ext2
+XFSTESTS_DISK_SIZE ?= 12G
+include $(CUR_DIR)/ext4.mk
+include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
+include $(CUR_DIR)/src/conformance/erofstest/build_config.mk
+
 EXT2_IMAGE := $(BUILD_DIR)/ext2.img
-EXT4_IMAGE := $(BUILD_DIR)/ext4.img
+EXT4_IMAGE := $(BUILD_DIR)/$(EXT4_IMAGE_NAME)
 EXFAT_IMAGE := $(BUILD_DIR)/exfat.img
 LTP_DEV_IMAGE := $(BUILD_DIR)/ltp_dev.img
 SSD_IMAGE := $(BUILD_DIR)/nvme0n1.img
-XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test.img
-XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch.img
-XFSTESTS_FS_TYPE ?= ext2
-XFSTESTS_DISK_SIZE ?= 12G
+XFSTESTS_TEST_IMAGE := $(BUILD_DIR)/xfstests_test$(XFSTESTS_IMAGE_SUFFIX).img
+XFSTESTS_SCRATCH_IMAGE := $(BUILD_DIR)/xfstests_scratch$(XFSTESTS_IMAGE_SUFFIX).img
 EROFSTEST_SCRATCH_IMAGE := $(BUILD_DIR)/erofstest_scratch.img
 EROFSTEST_SCRATCH2_IMAGE := $(BUILD_DIR)/erofstest_scratch2.img
 EROFSTEST_MATERIALS_IMAGE := $(BUILD_DIR)/erofstest_materials.img
-include $(CUR_DIR)/src/conformance/xfstests/build_config.mk
-include $(CUR_DIR)/src/conformance/erofstest/build_config.mk
 
 # Include benchmark, if BENCHMARK is set.
 ifeq ($(BENCHMARK), none)
@@ -234,8 +237,6 @@ $(EXT2_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@truncate -s 2G $(EXT2_IMAGE)
 	@mke2fs -t ext2 -F $(EXT2_IMAGE)
-
-EXT4_SUPPORTED_FEATURES := extent,filetype,^has_journal,^metadata_csum,^64bit,^flex_bg,^inline_data,^resize_inode,^dir_index,^huge_file,^dir_nlink,^extra_isize
 
 $(EXT4_IMAGE):
 	@mkdir -p $(BUILD_DIR)

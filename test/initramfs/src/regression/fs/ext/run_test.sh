@@ -62,13 +62,19 @@ run_ext_suite() {
     local suite_name="$1"
     local source="$2"
     local device="$3"
+    local compat has_journal
 
     mkdir -p /ext-test
     mount --bind "$source" /ext-test
 
-    echo "Start $suite_name EXT tests......"
+    # HAS_JOURNAL is bit 2 of s_feature_compat at offset 0x5c in the
+    # superblock. Read the low byte so this also works on big-endian hosts.
+    compat=$(od -An -tu1 -j $((1024 + 0x5c)) -N1 "$device")
+    test -n "$compat"
+    has_journal=$(((compat >> 2) & 1))
+    echo "Start $suite_name EXT tests (journal=$has_journal)......"
     test_truncate_large /ext-test matrix_big_file.txt
-    run_test_list "$suite_name"
+    EXT_HAS_JOURNAL=$has_journal run_test_list "$suite_name"
     SYNC_TEST_ROOT=/ext-test ./fdatasync/fdatasync
     EXT_REMOUNT_PHASE=prepare ./ext/remount
     umount /ext-test
