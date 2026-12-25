@@ -10,10 +10,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use aster_block::bio::BioCompleteFn;
 use device_id::DeviceId;
+use ostd::mm::io::util::HasVmReaderWriter;
 
 use super::{
-    block_group::{BlockGroup, RawBlockGroup},
+    block_group::BlockGroup,
     inode::{FilePerm, Inode, InodeDesc, RawInode},
+    metadata::{MetadataBackend, MetadataReader},
     prelude::*,
     super_block::{RawSuperBlock, SUPER_BLOCK_OFFSET, SuperBlock},
 };
@@ -43,21 +45,23 @@ pub(super) enum MountFlavor {
 ///
 /// # Main structures
 ///
+/// ```text
 /// Ext4                              (one per mounted filesystem)
 /// +-- SuperBlock                    geometry and global allocation counts
 /// +-- BlockAllocator                capacity reservations and sync coordination
-/// +-- group_descriptors_segment     group descriptor table (GDT) buffer
+/// +-- metadata_cache                physical metadata page cache
 /// +-- block_groups[]
 ///     +-- BlockGroup                (one per block group)
 ///         +-- metadata: BlockGroupMetadata
 ///         |   +-- desc              decoded group descriptor
-///         |   +-- block_bitmap
-///         |   +-- inode_bitmap
-///         +-- inode_table_cache
+///         |   +-- block_bitmap      search hint and writeback state
+///         |   +-- inode_bitmap      search hint and writeback state
+///         +-- metadata_cache        shared with Ext4
 ///         +-- inode_cache
 ///             +-- Inode
 ///                 +-- BlockMapping  (one per data-backed inode)
 ///                     +-- BlockPtrTree / ExtentTree
+/// ```
 ///
 /// Filesystem-wide allocation is coordinated by `Ext4` and its block groups.
 /// Each data-backed inode has its own `BlockMapping`, which manages that inode's
@@ -72,10 +76,12 @@ pub(super) struct Ext4 {
     super_block: SuperBlock,
     /// Block group descriptors and caches.
     block_groups: Vec<BlockGroup>,
+    /// Metadata pages indexed by filesystem block number.
+    /// Only journaled directories store their entries here.
+    pub(super) metadata_cache: Arc<PageCache>,
+    pub(super) metadata_backend: Arc<MetadataBackend>,
     allocator: super::allocator::BlockAllocator,
-    /// Group descriptor table segment.
-    group_descriptors_segment: USegment,
-    /// Runtime mount options that affect block-count reporting.
+    /// Filesystem-specific mount options.
     mount_options: Ext4MountOptions,
     /// Recorded VFS filesystem flags.
     flags: AtomicFsFlags,
@@ -167,42 +173,22 @@ impl Ext4 {
 
         let mount_options = Ext4MountOptions::parse(data);
 
-        let group_descriptors_segment = {
-            let nr_block_groups = super_block.nr_block_groups() as usize;
-            let group_desc_bytes = nr_block_groups * size_of::<RawBlockGroup>();
-            let nblocks = group_desc_bytes.div_ceil(BLOCK_SIZE);
-
-            let segment = FrameAllocOptions::new()
-                .zeroed(false)
-                .alloc_segment(nblocks)?;
-            let bio_segment =
-                BioSegment::new_from_segment(segment.clone().into(), BioDirection::FromDevice);
-            match device.read_blocks(
-                Bid::new(super_block.group_descriptors_bid(0) as u64),
-                vec![bio_segment],
-            )? {
-                BioStatus::Complete => {}
-                err_status => {
-                    error!("failed to read group descriptor table: {:?}", err_status);
-                    return Err(Error::from(err_status));
-                }
-            }
-            let segment: USegment = segment.into();
-            segment
-        };
-
         let fs_error_record = Arc::new(ErrorRecord::default());
+        let metadata_backend = Arc::new(MetadataBackend::new(
+            device.clone(),
+            fs_error_record.clone(),
+            super_block.total_blocks(),
+        ));
+        let metadata_cache = Arc::new(PageCache::new_with_backend(
+            metadata_backend.size_bytes(),
+            Arc::downgrade(&metadata_backend) as _,
+        )?);
+
         let block_groups = {
             let nr_block_groups = super_block.nr_block_groups() as usize;
             let mut block_groups = Vec::with_capacity(nr_block_groups);
             for group_idx in 0..nr_block_groups {
-                let group = BlockGroup::load(
-                    &group_descriptors_segment,
-                    group_idx,
-                    &super_block,
-                    device.clone(),
-                    fs_error_record.clone(),
-                )?;
+                let group = BlockGroup::load(group_idx, &super_block, metadata_cache.clone())?;
                 block_groups.push(group);
             }
             block_groups
@@ -215,8 +201,9 @@ impl Ext4 {
             fs_error_record,
             super_block,
             block_groups,
+            metadata_cache,
+            metadata_backend,
             allocator,
-            group_descriptors_segment,
             mount_options,
             flags: AtomicFsFlags::new(flags),
             fs_event_subscriber_stats: FsEventSubscriberStats::new(),
@@ -296,6 +283,11 @@ impl Ext4 {
         &self.fs_event_subscriber_stats
     }
 
+    /// Returns the weak back-pointer for objects owned by this mount.
+    pub(super) fn self_weak(&self) -> &Weak<Self> {
+        &self.self_ref
+    }
+
     /// Returns the root inode.
     pub(super) fn root_inode(&self) -> Result<Arc<Inode>> {
         self.read_inode(ROOT_INO)
@@ -309,7 +301,7 @@ impl Ext4 {
         let group = self
             .find_group(ino)
             .ok_or_else(|| errno!(EIO, "block group index out of range"))?;
-        group.lookup_inode(ino, self.self_ref.clone())
+        group.lookup_inode(self, ino)
     }
 
     /// Inserts a newly created inode into the corresponding block-group cache.
@@ -332,7 +324,7 @@ impl Ext4 {
             .and_then(|group| group.remove_inode(ino))
     }
 
-    /// Writes an inode descriptor to the group's `PageCache`.
+    /// Writes an inode descriptor to the group's inode table in `metadata_cache`.
     pub(super) fn write_back_inode_desc(&self, ino: Ext4Ino, raw_inode: &RawInode) -> Result<()> {
         let sb = &self.super_block;
         // Apply ext2 inode-number validity rules before indexing groups.
@@ -344,7 +336,7 @@ impl Ext4 {
             .find_group(ino)
             .ok_or_else(|| errno!(EIO, "block group index out of range"))?;
 
-        group.write_back_inode_desc(ino, raw_inode)
+        group.stage_inode(&mut self.unjournaled_update(), ino, raw_inode)
     }
 
     /// Allocates up to `count` contiguous blocks.
@@ -556,18 +548,7 @@ impl Ext4 {
         Ok(())
     }
 
-    /// Reads blocks synchronously starting at `bid`.
-    pub(super) fn read_blocks(&self, bid: Ext4Bid, bio_segment: BioSegment) -> Result<()> {
-        let bio_status = self
-            .block_device
-            .read_blocks(Bid::new(bid as u64), vec![bio_segment])?;
-        match bio_status {
-            BioStatus::Complete => Ok(()),
-            _ => Err(errno!(EIO, "failed to read blocks from block device")),
-        }
-    }
-
-    /// Submits an asynchronous block write starting at `bid`.
+    /// Submits a write to blocks validated by the mapping or allocator.
     pub(super) fn write_blocks_async(
         &self,
         bid: Ext4Bid,
@@ -584,29 +565,18 @@ impl Ext4 {
         Ok(())
     }
 
-    /// Writes blocks synchronously starting at `bid`.
-    pub(super) fn write_blocks(&self, bid: Ext4Bid, bio_segment: BioSegment) -> Result<()> {
-        let bio_status = self
-            .block_device
-            .write_blocks(Bid::new(bid as u64), vec![bio_segment])?;
-        match bio_status {
-            BioStatus::Complete => Ok(()),
-            _ => Err(errno!(EIO, "failed to write blocks to block device")),
-        }
-    }
-
-    /// Stages cached inodes and block-group-local metadata in all groups.
+    /// Synchronizes cached inodes and allocation metadata across all groups.
     ///
-    /// This intentionally performs no device flush: callers issue one final
-    /// flush after all inode, allocation, and superblock state is staged.
+    /// The caller issues the final device flush after filesystem writeback.
     pub(super) fn sync_all(&self) -> Result<()> {
         for group in &self.block_groups {
             group.sync_inodes()?;
+            group.sync_inode_table()?;
         }
         self.sync_allocation_metadata()
     }
 
-    /// Writes allocation bitmaps and complete primary and backup metadata copies.
+    /// Synchronizes allocation bitmaps, group descriptors, and the superblock.
     ///
     /// Visits all groups, but skips writing metadata copies when allocation
     /// state is clean. Failed writes retain the superblock's dirty state so
@@ -615,40 +585,64 @@ impl Ext4 {
         // Wait for bitmap/count publication before taking the state lock.
         // Allocation holds the shared gate, never a group guard while publishing.
         let _synchronization = self.allocator.synchronize();
-        let mut state = self.super_block.write_state();
-        // Descriptor staging clears group dirty flags. Keep the existing
-        // superblock state dirty until all metadata copies reach the device.
-        if self.block_groups.iter().any(|group| group.is_desc_dirty()) {
-            state.set_wtime(utils::now());
+        let sb = &self.super_block;
+        let mut state = sb.write_state();
+        let dirty_groups: Vec<_> = self
+            .block_groups
+            .iter()
+            .filter(|group| group.is_desc_dirty())
+            .collect();
+        if dirty_groups.is_empty() && !state.is_dirty() {
+            return Ok(());
+        }
+
+        let mut update = self.unjournaled_update();
+        for group in &dirty_groups {
+            group.stage_metadata(&mut update)?;
         }
         let mut total_free_blocks = 0u32;
         let mut total_free_inodes = 0u32;
         for group in &self.block_groups {
-            group.sync_metadata(&self.group_descriptors_segment)?;
             total_free_blocks += u32::from(group.free_blocks_count());
             total_free_inodes += u32::from(group.free_inodes_count());
-        }
-        if !state.is_dirty() {
-            return Ok(());
         }
         state.set_free_blocks_count(total_free_blocks);
         self.allocator.reconcile(total_free_blocks);
         state.set_free_inodes_count(total_free_inodes);
         state.set_wtime(utils::now());
 
-        let sb = &self.super_block;
+        // A failed write can leave a clean cache page. Keep the decoded
+        // descriptors dirty until the primary table can be used for retries.
+        let primary = sb.group_descriptors_bid(0) as usize;
+        let blocks = sb.group_descriptor_blocks_count() as usize;
+        self.metadata_cache
+            .flush_range(primary * BLOCK_SIZE..(primary + blocks) * BLOCK_SIZE)?;
+        for group in dirty_groups {
+            group.clear_desc_dirty();
+        }
         let mut raw = sb.to_raw(&state);
-        self.write_sb_and_group_descs(&raw, SUPER_BLOCK_OFFSET, sb.group_descriptors_bid(0))?;
+        update.write_bytes(0, SUPER_BLOCK_OFFSET, raw.as_bytes())?;
+        self.flush_metadata_block(0)?;
         for group_idx in 1..sb.nr_block_groups() as usize {
             if !sb.is_backup_group(group_idx) {
                 continue;
             }
+            let backup = sb.group_descriptors_bid(group_idx) as usize;
+            for index in 0..blocks {
+                // The allocator's exclusive lock keeps the primary contents
+                // stable. Release the source page lock before locking the
+                // backup. The frame remains readable even if reclaimed.
+                let page = self.metadata_cache.lock_page(primary + index)?.unlock();
+                self.metadata_cache.write(
+                    (backup + index) * BLOCK_SIZE,
+                    &mut page.reader().to_fallible(),
+                )?;
+            }
+            self.metadata_cache
+                .flush_range(backup * BLOCK_SIZE..(backup + blocks) * BLOCK_SIZE)?;
             raw.block_group_idx = group_idx as u16;
-            self.write_sb_and_group_descs(
-                &raw,
-                Bid::new(u64::from(sb.bid(group_idx))).to_offset(),
-                sb.group_descriptors_bid(group_idx),
-            )?;
+            update.write_bytes(sb.bid(group_idx), 0, raw.as_bytes())?;
+            self.flush_metadata_block(sb.bid(group_idx))?;
         }
         state.clear_dirty();
         Ok(())
@@ -731,27 +725,6 @@ impl Ext4 {
 
         false
     }
-
-    /// Persists one copy of the superblock and group descriptor table into the given block group.
-    fn write_sb_and_group_descs(
-        &self,
-        raw_sb: &RawSuperBlock,
-        sb_offset: usize,
-        group_desc_bid: Ext4Bid,
-    ) -> Result<()> {
-        let group_desc_segment = self.group_descriptors_segment.clone();
-        let bio_segment = BioSegment::new_from_segment(group_desc_segment, BioDirection::ToDevice);
-        self.write_blocks(group_desc_bid, bio_segment)
-            .map_err(|_| errno!(EIO, "failed to write group descriptor table"))?;
-        if self
-            .block_device
-            .write_bytes(sb_offset, raw_sb.as_bytes())
-            .is_err()
-        {
-            return Err(errno!(EIO, "failed to write superblock"));
-        }
-        Ok(())
-    }
 }
 
 #[cfg(ktest)]
@@ -759,7 +732,7 @@ mod test {
 
     use ostd::prelude::*;
 
-    use super::*;
+    use super::{super::block_group::RawBlockGroup, *};
     use crate::{
         fs::{
             file::SyncMode,
@@ -767,6 +740,7 @@ mod test {
                 BlockBitmapInit, ExtFixtureBuilder, InodeBitmapInit, RawInodeBuilder, assert_errno,
                 create_file, default_fixture, write_raw_inode_to_disk,
             },
+            utils::BitmapState,
             vfs::{file_system::FileSystem as FileSystemTrait, inode::Inode as VfsInodeTrait},
         },
         time::clocks,
@@ -1114,7 +1088,10 @@ mod test {
             disk.fail_write_block(Some(failed_bid as usize));
             assert!(ext2.sync_allocation_metadata().is_err());
             assert!(ext2.super_block().read_state().is_dirty());
-            assert!(!ext2.block_group(0).is_desc_dirty());
+            assert_eq!(
+                ext2.block_group(0).is_desc_dirty(),
+                failed_bid == sb.group_descriptors_bid(0)
+            );
         }
         disk.fail_write_block(None);
         ext2.sync_allocation_metadata().unwrap();
@@ -1264,15 +1241,20 @@ mod test {
 
         // System metadata must remain allocated and outside allocator results.
         let first = f.sb.group_first_block_no(0);
-        let metadata = f.fs.block_group(0).metadata();
+        let page =
+            f.fs.lock_metadata_page(f.descs[0].block_bitmap_bid)
+                .unwrap();
+        let group_size = f.sb.group_last_block_no(0) - first + 1;
+        let state = BitmapState::from_page(&page, group_size as u16);
+        let bitmap = state.bitmap(&page);
         for bid in [
             f.descs[0].block_bitmap_bid,
             f.descs[0].inode_bitmap_bid,
             f.descs[0].inode_table_bid,
         ] {
-            assert!(metadata.block_bitmap.is_allocated((bid - first) as u16));
+            assert!(bitmap.is_allocated((bid - first) as u16));
         }
-        drop(metadata);
+        drop(page);
 
         let before_sb_free = f.fs.super_block().read_state().free_blocks_count();
         let before_group_free = f.fs.block_group(0).free_blocks_count();

@@ -115,17 +115,20 @@ impl BlockGroupDesc {
 }
 
 /// On-disk block group descriptor (32 bytes).
+///
+/// Reference: <https://docs.kernel.org/filesystems/ext4/group_descr.html>
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
 pub(in ext4) struct RawBlockGroup {
-    pub(in ext4) block_bitmap_bid: u32,  // bg_block_bitmap
-    pub(in ext4) inode_bitmap_bid: u32,  // bg_inode_bitmap
-    pub(in ext4) inode_table_bid: u32,   // bg_inode_table
-    pub(in ext4) free_blocks_count: u16, // bg_free_blocks_count
-    pub(in ext4) free_inodes_count: u16, // bg_free_inodes_count
-    pub(in ext4) used_dirs_count: u16,   // bg_used_dirs_count
-    pub(in ext4) pad: u16,               // bg_pad
-    pub(in ext4) reserved: [u32; 3],     // bg_reserved
+    pub(in ext4) block_bitmap_bid: u32,
+    pub(in ext4) inode_bitmap_bid: u32,
+    /// First block of the inode table.
+    pub(in ext4) inode_table_bid: u32,
+    pub(in ext4) free_blocks_count: u16,
+    pub(in ext4) free_inodes_count: u16,
+    pub(in ext4) used_dirs_count: u16,
+    pub(in ext4) pad: u16,
+    pub(in ext4) reserved: [u32; 3],
 }
 
 const_assert!(size_of::<RawBlockGroup>() == 32);
