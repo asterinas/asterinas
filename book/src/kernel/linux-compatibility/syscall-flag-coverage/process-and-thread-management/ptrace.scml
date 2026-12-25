@@ -34,6 +34,9 @@ ptrace(request = PTRACE_GETREGS, tid, addr, data);
 // Set tracee general-purpose registers
 ptrace(request = PTRACE_SETREGS, tid, addr, data);
 
+// Attach to the specified thread and send it SIGSTOP
+ptrace(request = PTRACE_ATTACH, tid, addr, data);
+
 // Get tracee general-purpose or floating-point registers
 ptrace(request = PTRACE_GETREGSET, tid, addr = NT_PRSTATUS | NT_PRFPREG, data);
 

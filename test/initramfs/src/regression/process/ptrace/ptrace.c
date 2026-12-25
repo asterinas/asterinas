@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,6 +65,141 @@ static unsigned long read_proc_mem_word(int proc_mem_fd, unsigned long addr)
 		   _ret == sizeof(value));
 	return value;
 }
+
+FN_TEST(ptrace_attach)
+{
+	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
+
+	pid_t pid = TEST_SUCC(fork());
+	if (pid == 0) {
+		for (;;)
+			pause();
+	}
+
+	TEST_ERRNO(ptrace(PTRACE_ATTACH, getpid(), 0, 0), EPERM);
+	int status;
+	TEST_SUCC(ptrace(PTRACE_ATTACH, pid, 0, 0));
+	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFSTOPPED(status) &&
+						   WSTOPSIG(status) == SIGSTOP);
+	TEST_RES(read_tracer_pid(pid), _ret == getpid());
+	TEST_ERRNO(ptrace(PTRACE_ATTACH, pid, 0, 0), EPERM);
+	TEST_SUCC(kill(pid, SIGUSR1));
+	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFSTOPPED(status) &&
+						   WSTOPSIG(status) == SIGUSR1);
+	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, SIGTERM));
+	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFSIGNALED(status) &&
+						   WTERMSIG(status) == SIGTERM);
+}
+END_TEST()
+
+static void exec_true_handler(int sig)
+{
+	(void)sig;
+	execl("/bin/true", "true", NULL);
+	_exit(1);
+}
+
+static void *report_tid_and_pause(void *arg)
+{
+	int fd = *(int *)arg;
+	pid_t tid = syscall(SYS_gettid);
+	install_handler(SIGUSR1, exec_true_handler);
+	CHECK(write(fd, &tid, sizeof(tid)));
+	CHECK(close(fd));
+	for (;;)
+		pause();
+	return NULL;
+}
+
+FN_TEST(ptrace_attach_to_worker)
+{
+	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
+
+	int pipefd[2];
+	TEST_SUCC(pipe(pipefd));
+	pid_t pid = TEST_SUCC(fork());
+	if (pid == 0) {
+		CHECK(close(pipefd[0]));
+		pthread_t worker;
+		CHECK_WITH(pthread_create(&worker, NULL, report_tid_and_pause,
+					  &pipefd[1]),
+			   _ret == 0);
+		CHECK_WITH(pthread_join(worker, NULL), _ret == 0);
+		_exit(1);
+	}
+
+	pid_t tid;
+	TEST_SUCC(close(pipefd[1]));
+	TEST_RES(read(pipefd[0], &tid, sizeof(tid)), _ret == sizeof(tid));
+	TEST_SUCC(close(pipefd[0]));
+	int status;
+	TEST_SUCC(ptrace(PTRACE_ATTACH, tid, 0, 0));
+	TEST_RES(waitpid(tid, &status, 0), _ret == tid && WIFSTOPPED(status) &&
+						   WSTOPSIG(status) == SIGSTOP);
+	TEST_RES(read_tracer_pid(pid), _ret == 0);
+	TEST_SUCC(ptrace(PTRACE_SETOPTIONS, tid, 0, PTRACE_O_TRACEEXEC));
+	TEST_SUCC(ptrace(PTRACE_CONT, tid, 0, SIGUSR1));
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFSTOPPED(status) &&
+			 WSTOPSIG(status) == SIGTRAP &&
+			 (status >> 16) == PTRACE_EVENT_EXEC);
+	unsigned long former_tid = 0;
+	TEST_SUCC(ptrace(PTRACE_GETEVENTMSG, pid, 0, &former_tid));
+	TEST_RES(former_tid, _ret == (unsigned long)tid);
+	TEST_ERRNO(ptrace(PTRACE_CONT, tid, 0, 0), ESRCH);
+	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+END_TEST()
+
+FN_TEST(ptrace_attach_grandchild_exit)
+{
+	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
+
+	int pipefd[2];
+	TEST_SUCC(pipe(pipefd));
+	pid_t parent = TEST_SUCC(fork());
+	if (parent == 0) {
+		CHECK(close(pipefd[0]));
+		pid_t child = CHECK(fork());
+		if (child == 0) {
+			pid_t self = getpid();
+			CHECK_WITH(write(pipefd[1], &self, sizeof(self)),
+				   _ret == sizeof(self));
+			CHECK(close(pipefd[1]));
+			for (;;)
+				pause();
+		}
+		CHECK(close(pipefd[1]));
+		int status;
+		CHECK_WITH(waitpid(child, &status, 0),
+			   _ret == child && WIFSIGNALED(status) &&
+				   WTERMSIG(status) == SIGTERM);
+		_exit(0);
+	}
+
+	pid_t tracee;
+	TEST_SUCC(close(pipefd[1]));
+	TEST_RES(read(pipefd[0], &tracee, sizeof(tracee)),
+		 _ret == sizeof(tracee));
+	TEST_SUCC(close(pipefd[0]));
+	int status;
+	TEST_SUCC(ptrace(PTRACE_ATTACH, tracee, 0, 0));
+	TEST_RES(waitpid(tracee, &status, 0),
+		 _ret == tracee && WIFSTOPPED(status) &&
+			 WSTOPSIG(status) == SIGSTOP);
+	TEST_SUCC(ptrace(PTRACE_CONT, tracee, 0, SIGTERM));
+	TEST_RES(waitpid(tracee, &status, 0),
+		 _ret == tracee && WIFSIGNALED(status) &&
+			 WTERMSIG(status) == SIGTERM);
+	TEST_ERRNO(waitpid(tracee, &status, WNOHANG), ECHILD);
+	TEST_RES(waitpid(parent, &status, 0), _ret == parent &&
+						      WIFEXITED(status) &&
+						      WEXITSTATUS(status) == 0);
+}
+END_TEST()
 
 FN_TEST(ptrace_signal_stop_wait_continue)
 {

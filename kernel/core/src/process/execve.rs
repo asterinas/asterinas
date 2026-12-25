@@ -286,6 +286,11 @@ fn make_current_main_thread(ctx: &Context) {
 
     // The current thread is not the main thread.
 
+    // FIXME: If the killed old thread-group leader was being traced, detach it
+    // from its tracer's `tracees` map and wake the tracer (matching Linux's
+    // `de_thread` / `release_task(leader)`), instead of leaving a stale entry
+    // or overwriting it when the same tracer also traces the execving thread.
+
     // Lock order: PID table -> tracer.tracees -> tasks of process
     let mut pid_table = pid_table::pid_table_mut();
     let tracer = ctx.posix_thread.tracer();

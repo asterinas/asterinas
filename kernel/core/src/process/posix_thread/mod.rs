@@ -21,10 +21,10 @@ use crate::{
     process::{
         ExitCode, Pid,
         namespace::nsproxy::NsProxy,
-        posix_thread::ptrace::TraceeStatus,
+        posix_thread::ptrace::{Tracee, TraceeStatus},
         signal::{PauseReason, PollHandle, sig_mask::SigMask},
     },
-    thread::{Thread, Tid},
+    thread::Tid,
     time::{Timer, TimerManager, clocks::ProfClock, timer::TimerFn},
 };
 
@@ -101,7 +101,7 @@ pub struct PosixThread {
     /// Status of being traced.
     tracee_status: Once<TraceeStatus>,
     /// Threads traced by this thread.
-    tracees: Once<Mutex<BTreeMap<Tid, Arc<Thread>>>>,
+    tracees: Once<Mutex<BTreeMap<Tid, Tracee>>>,
 
     /// Exit code of this thread.
     exit_code: AtomicU32,
