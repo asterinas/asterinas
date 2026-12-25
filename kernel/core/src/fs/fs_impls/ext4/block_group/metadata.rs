@@ -21,7 +21,7 @@ pub(in ext4) struct BlockGroupMetadata {
     pub(in ext4) desc: Dirty<BlockGroupDesc>,
     pub(super) block_bitmap: Dirty<BitmapState>,
     pub(super) inode_bitmap: Dirty<BitmapState>,
-    /// Disjoint ranges of clear block bitmap bits withheld until commit.
+    /// Disjoint ranges of clear bits awaiting journal commit or cache invalidation.
     /// Each key is the first group-relative bit and its value is the exclusive end.
     pub(super) pending_frees: BTreeMap<u16, u16>,
 }

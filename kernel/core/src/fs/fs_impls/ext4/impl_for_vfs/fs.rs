@@ -23,8 +23,8 @@ impl FileSystem for Ext4 {
     }
 
     fn sync(&self) -> Result<()> {
-        // Stage all local state before issuing the single filesystem-wide
-        // completion flush. No journal supplies crash-atomic checkpointing.
+        // Drain inode writeback and any journal checkpoints before the
+        // device-wide completion flush.
         self.sync_all()?;
         if self.block_device().sync()? != BioStatus::Complete {
             return Err(errno!(EIO, "failed to flush block device"));
@@ -74,9 +74,13 @@ impl FileSystem for Ext4 {
         self.fs_flags()
     }
 
-    fn set_fs_flags(&self, flags: FsFlags, _data: Option<&str>, _ctx: &Context) -> Result<()> {
-        self.set_fs_flags(flags);
-        warn!("ext2-specific handling for filesystem flags is not implemented");
+    fn set_fs_flags(&self, flags: FsFlags, data: Option<&str>, _ctx: &Context) -> Result<()> {
+        self.set_fs_flags(flags, data)?;
+        if !self.super_block().has_journal() {
+            warn!(
+                "filesystem-specific flag handling is not implemented for volumes without a journal"
+            );
+        }
         Ok(())
     }
 
