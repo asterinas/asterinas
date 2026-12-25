@@ -3,6 +3,7 @@
 pub mod file;
 mod fs_impls;
 pub(crate) mod initramfs;
+mod jbd2;
 pub(crate) mod pipe;
 pub(crate) mod rootfs;
 pub(crate) mod thread_info;

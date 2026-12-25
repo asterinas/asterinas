@@ -13,8 +13,8 @@ use aster_util::printer::VmPrinter;
 use ostd::{
     io::IoMem,
     mm::{
-        CachePolicy, Frame, FrameAllocOptions, HasSize, PageFlags, PageProperty, UFrame, VmSpace,
-        io::util::HasVmReaderWriter, tlb::TlbFlushOp, vm_space::VmQueriedItem,
+        CachePolicy, FrameAllocOptions, HasSize, PageFlags, PageProperty, UFrame, VmSpace,
+        tlb::TlbFlushOp, vm_space::VmQueriedItem,
     },
     task::disable_preempt,
 };
@@ -30,6 +30,7 @@ use crate::{
     },
     prelude::*,
     process::LockedHeap,
+    util,
     vm::{
         page_cache::{CachePage, CachePageExt, Vmo, VmoCommitError, VmoHandle, VmoMapMode},
         perms::VmPerms,
@@ -531,11 +532,11 @@ impl VmMapping {
                         cursor.flusher().dispatch_tlb_flush();
                     } else {
                         // Perform COW if it is a write access to a private mapping.
-                        let new_frame = duplicate_frame(&frame)?;
+                        let new_frame = util::duplicate_frame(&frame)?;
                         prop.flags |= new_flags;
                         cursor.unmap(PAGE_SIZE);
                         cursor.jump(va.start).unwrap();
-                        cursor.map(new_frame.into(), prop);
+                        cursor.map(new_frame, prop);
                         // FIXME: Linux re-classifies the page from `File` to `Anon` in RSS,
                         // when a COW on a file-backed mapping happens.
                         // We currently do not support this re-classification,
@@ -625,7 +626,7 @@ impl VmMapping {
             vmo.get_committed_frame(page_offset, self.vmo_map_mode_from_is_write(is_write))?;
         if !self.map_mode.is_shared() && is_write {
             // Write access to private VMO-backed mapping. Performs COW directly.
-            Ok((duplicate_frame(&page.into())?.into(), is_readonly))
+            Ok((util::duplicate_frame(&page)?, is_readonly))
         } else {
             // Operations to shared mapping or read access to private VMO-backed mapping.
             // If read access to private VMO-backed mapping triggers a page fault,
@@ -1126,12 +1127,6 @@ fn try_merge(left: &VmMapping, right: &VmMapping) -> Option<VmMapping> {
         file: left.file.clone(),
         ..*left
     })
-}
-
-fn duplicate_frame(src: &UFrame) -> Result<Frame<()>> {
-    let new_frame = FrameAllocOptions::new().zeroed(false).alloc_frame()?;
-    new_frame.writer().write(&mut src.reader());
-    Ok(new_frame)
 }
 
 /**************************** Device mappings ********************************/
