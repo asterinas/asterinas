@@ -94,9 +94,14 @@ Silently-ignored flags:
 * `RWF_SYNC`
 * `RWF_NOWAIT`
 
+For regular files, `pwritev2` can set or clear append mode for a single call.
+`RWF_APPEND` writes at the end of the file and `RWF_NOAPPEND` ignores `O_APPEND`.
+Specifying both returns `EINVAL`.
+Only an offset of -1 advances the shared file offset.
+Writes across multiple buffers are not yet atomic with respect to concurrent writers.
+
 Unsupported flags:
-* `RWF_APPEND`
-* `RWF_NOAPPEND`
+* `RWF_APPEND` and `RWF_NOAPPEND` for `preadv2`
 * `RWF_ATOMIC`
 
 For more information,
