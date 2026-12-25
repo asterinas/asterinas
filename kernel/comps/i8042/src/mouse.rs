@@ -3,46 +3,69 @@
 //! The i8042 mouse driver.
 
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     sync::Arc,
     vec::Vec,
 };
 
+use aster_device::{
+    bus::Driver,
+    common::{self, Attr},
+};
 use aster_input::{
     event_type_codes::{KeyCode, KeyStatus, RelCode, SynEvent},
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
 };
-use ostd::{
-    arch::{
-        irq::{IRQ_CHIP, MappedIrqLine},
-        trap::TrapFrame,
-    },
-    irq::IrqLine,
-    sync::{LocalIrqDisabled, SpinLock},
-};
-use spin::Once;
+use ostd::sync::{LocalIrqDisabled, SpinLock};
 
 use crate::{
-    controller::{I8042_CONTROLLER, I8042Controller, I8042ControllerError},
+    controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
+    serio::{PortKind, SerioBus, SerioBusDevice},
 };
-
-/// IRQ line for i8042 mouse.
-static IRQ_LINE: Once<MappedIrqLine> = Once::new();
-
-/// Registered device instance for event submission.
-static REGISTERED_DEVICE: Once<RegisteredInputDevice> = Once::new();
-
-/// ISA interrupt number for i8042 mouse.
-const ISA_INTR_NUM: u8 = 12;
 
 /// Mouse packet state machine.
 static PACKET_STATE: SpinLock<PacketState, LocalIrqDisabled> = SpinLock::new(PacketState::new());
 
-pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042ControllerError> {
-    let mut init_ctx = InitCtx(controller);
+pub(super) struct PsmouseDriver;
 
-    let device_id = init_ctx
+impl Driver<SerioBus> for PsmouseDriver {
+    fn name(&self) -> &str {
+        "psmouse"
+    }
+
+    fn match_data(&self) -> &PortKind {
+        &PortKind::Aux
+    }
+
+    fn on_probe(&self, port: &Arc<SerioBusDevice>) -> common::Result<()> {
+        if let Err(err) = init(port) {
+            ostd::warn!("i8042 mouse initialization failed: {err:?}");
+            return Err(common::Error::ProbeFailed);
+        }
+
+        Ok(())
+    }
+
+    fn on_release(&self, _: &Arc<SerioBusDevice>) {
+        // FIXME: Support PS/2 mouse removal.
+        panic!("psmouse driver removal is not supported");
+    }
+
+    fn dev_attrs(&self) -> &'static [Attr<SerioBusDevice>] {
+        &[]
+    }
+
+    fn suppress_bind_attrs(&self) -> bool {
+        true
+    }
+}
+
+fn init(port: &Arc<SerioBusDevice>) -> Result<(), I8042ControllerError> {
+    let mut commands = CommandCtx::new(port);
+
+    let device_id = commands
         .reset()?
         .ok_or(I8042ControllerError::DeviceUnknown)?;
     ostd::info!("PS/2 mouse device ID: 0x{:02X}", device_id);
@@ -50,43 +73,36 @@ pub(super) fn init(controller: &mut I8042Controller) -> Result<(), I8042Controll
     // Determine the mouse's type.
     let mut mouse_type =
         MouseType::from_device_id(device_id).ok_or(I8042ControllerError::DeviceUnknown)?;
-    if mouse_type == MouseType::Standard && init_ctx.enable_intellimouse().is_ok() {
+    if mouse_type == MouseType::Standard && commands.enable_intellimouse().is_ok() {
         // Query the device ID again.
-        let new_device_id = init_ctx.get_device_id()?;
+        let new_device_id = commands.get_device_id()?;
         ostd::info!("PS/2 mouse upgraded device ID: 0x{:02X}", new_device_id);
         mouse_type =
             MouseType::from_device_id(new_device_id).ok_or(I8042ControllerError::DeviceUnknown)?;
     }
 
     // Enable data reporting.
-    init_ctx.enable_data_reporting()?;
-
-    let mut irq_line = IrqLine::alloc()
-        .and_then(|irq_line| {
-            IRQ_CHIP
-                .get()
-                .unwrap()
-                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
-        })
-        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-    irq_line.on_active(handle_mouse_input);
-    IRQ_LINE.call_once(|| irq_line);
+    commands.enable_data_reporting()?;
 
     // Create and register the i8042 mouse device.
-    let mouse_device = Arc::new(I8042Mouse::new());
-    let registered_device = aster_input::register_device(mouse_device);
-    REGISTERED_DEVICE.call_once(|| registered_device);
+    let registered_device = aster_input::register_device(port.clone(), Box::new(I8042Mouse::new()))
+        .map_err(|_| I8042ControllerError::InputRegistrationFailed)?;
 
     // Configure the mouse's type based on its device ID.
-    let mut state = PACKET_STATE.lock();
-    state.set_mouse_type(mouse_type);
+    PACKET_STATE.lock().set_mouse_type(mouse_type);
 
+    commands.set_input_handler(move |data| handle_mouse_input(&registered_device, data));
     Ok(())
 }
 
-struct InitCtx<'a>(&'a mut I8042Controller);
+trait MouseCommands {
+    fn get_device_id(&mut self) -> Result<u8, I8042ControllerError>;
+    fn enable_intellimouse(&mut self) -> Result<(), I8042ControllerError>;
+    fn set_sample_rate(&mut self, rate: u8) -> Result<(), I8042ControllerError>;
+    fn enable_data_reporting(&mut self) -> Result<(), I8042ControllerError>;
+}
 
-impl InitCtx<'_> {
+impl MouseCommands for CommandCtx<'_> {
     fn get_device_id(&mut self) -> Result<u8, I8042ControllerError> {
         let mut buf = [0u8; cmd::GetDeviceId::RES_LEN];
         self.command::<cmd::GetDeviceId>(&[], &mut buf)?;
@@ -102,30 +118,15 @@ impl InitCtx<'_> {
         // Reference: <https://wiki.osdev.org/Mouse_Input#Init/Detection_Command_Sequences>
         self.set_sample_rate(SAMPLE_RATE_200)?;
         self.set_sample_rate(SAMPLE_RATE_100)?;
-        self.set_sample_rate(SAMPLE_RATE_80)?;
-        Ok(())
+        self.set_sample_rate(SAMPLE_RATE_80)
     }
 
     fn set_sample_rate(&mut self, rate: u8) -> Result<(), I8042ControllerError> {
-        let mut buf = [0u8; cmd::SetSampleRate::RES_LEN];
-        self.command::<cmd::SetSampleRate>(&[rate], &mut buf)?;
-        Ok(())
+        self.command::<cmd::SetSampleRate>(&[rate], &mut [])
     }
 
     fn enable_data_reporting(&mut self) -> Result<(), I8042ControllerError> {
-        let mut buf = [0u8; cmd::EnableDataReporting::RES_LEN];
-        self.command::<cmd::EnableDataReporting>(&[], &mut buf)?;
-        Ok(())
-    }
-}
-
-impl CommandCtx for InitCtx<'_> {
-    fn controller(&mut self) -> &mut I8042Controller {
-        self.0
-    }
-
-    fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.write_to_second_port(data)
+        self.command::<cmd::EnableDataReporting>(&[], &mut [])
     }
 }
 
@@ -215,19 +216,9 @@ impl InputDevice for I8042Mouse {
     }
 }
 
-fn handle_mouse_input(_trap_frame: &TrapFrame) {
-    let Some(controller) = I8042_CONTROLLER.get() else {
-        return;
-    };
-    let Some(data) = controller.lock().receive_data() else {
-        ostd::warn!("PS/2 mouse has no input data");
-        return;
-    };
-
+fn handle_mouse_input(registered_device: &RegisteredInputDevice, data: u8) {
     let mut packet_state = PACKET_STATE.lock();
-    if let Some(events) = packet_state.process_byte(data)
-        && let Some(registered_device) = REGISTERED_DEVICE.get()
-    {
+    if let Some(events) = packet_state.process_byte(data) {
         registered_device.submit_events(&events);
     }
 }

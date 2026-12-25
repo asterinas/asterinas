@@ -6,6 +6,7 @@ use core::{any::Any, fmt::Debug};
 use ostd::sync::{RwLock, WriteIrqDisabled};
 
 use crate::{
+    class::InputClassDevice,
     event_type_codes::{EventTypes, KeyCode, KeyCodeSet, KeyStatus, RelCode, RelCodeSet, SynEvent},
     input_handler::BoundInputHandler,
     unregister_device,
@@ -276,18 +277,17 @@ pub trait InputDevice: Send + Sync + Any + Debug {
 /// Registered input device that can submit events to handlers.
 #[derive(Debug)]
 pub struct RegisteredInputDevice {
-    /// Original device.
-    device: Arc<dyn InputDevice>,
+    source: Arc<InputClassDevice>,
     /// Reference to bound handlers for direct event dispatch.
     handlers: Arc<RwLock<Vec<BoundInputHandler>, WriteIrqDisabled>>,
 }
 
 impl RegisteredInputDevice {
     pub(crate) fn new(
-        device: Arc<dyn InputDevice>,
+        source: Arc<InputClassDevice>,
         handlers: Arc<RwLock<Vec<BoundInputHandler>, WriteIrqDisabled>>,
     ) -> Self {
-        Self { device, handlers }
+        Self { source, handlers }
     }
 
     /// Submits multiple events in batch.
@@ -295,14 +295,14 @@ impl RegisteredInputDevice {
         debug_assert!(
             events.iter().all(|e| self.is_event_supported(e)),
             "Device '{}' submitted unsupported event",
-            self.device.name()
+            self.source.backend().name()
         );
 
         let handlers = self.handlers.read();
         if handlers.is_empty() {
             ostd::debug!(
                 "dropped events from device {} because it has no handlers",
-                self.device.name()
+                self.source.backend().name()
             );
             return;
         }
@@ -312,9 +312,9 @@ impl RegisteredInputDevice {
         }
     }
 
-    /// Gets the underlying device reference.
-    pub fn device(&self) -> &Arc<dyn InputDevice> {
-        &self.device
+    /// Returns the registered `inputN` device.
+    pub fn device(&self) -> &Arc<InputClassDevice> {
+        &self.source
     }
 
     /// Counts the number of connected handlers.
@@ -324,7 +324,7 @@ impl RegisteredInputDevice {
 
     /// Checks if the device supports a specific event based on its capabilities.
     fn is_event_supported(&self, event: &InputEvent) -> bool {
-        let capability = self.device.capability();
+        let capability = self.source.backend().capability();
 
         match event {
             InputEvent::Sync(_) => capability.support_event_type(EventTypes::SYN),
@@ -470,6 +470,6 @@ impl InputCapability {
 
 impl Drop for RegisteredInputDevice {
     fn drop(&mut self) {
-        unregister_device(&self.device).unwrap();
+        unregister_device(&self.source);
     }
 }

@@ -2,8 +2,8 @@
 
 //! Event device (evdev) support.
 //!
-//! Character device with major number 13. The minor numbers are dynamically allocated.
-//! Devices appear as `/dev/input/eventX` where X is the minor number.
+//! Evdev connects to each input source and registers an `eventM` child in the input class.
+//! The device model creates `/dev/input/eventM` with major number 13 and a dynamic minor.
 //!
 //! Reference: <https://elixir.bootlin.com/linux/v6.17/source/include/uapi/linux/major.h>
 
@@ -12,14 +12,18 @@ mod file;
 use alloc::format;
 use core::{
     fmt::Debug,
+    ops::Deref,
     sync::atomic::{AtomicU32, Ordering},
 };
 
+use aster_device::common::{AnyDevice, DevNum};
 use aster_input::{
+    class::{InputClassDevice, InputClassMember},
     event_type_codes::SynEvent,
-    input_dev::{InputDevice, InputEvent},
+    input_dev::InputEvent,
     input_handler::{ConnectError, InputHandler, InputHandlerClass},
 };
+use aster_systree::SysObj;
 use device_id::{DeviceId, MajorId, MinorId};
 use file::{
     EVDEV_BUFFER_SIZE, EvdevEvent, EvdevFile, EvdevFileInner, is_syn_dropped_event,
@@ -29,7 +33,7 @@ use spin::Once;
 
 use super::{
     Device, DeviceType,
-    registry::char::{MajorIdOwner, acquire_major, register, unregister},
+    registry::char::{self, MajorIdOwner},
 };
 use crate::{
     fs::{devtmpfs::DevtmpfsNodeMeta, file::PerOpenFileOps},
@@ -43,12 +47,58 @@ const EVDEV_MAJOR_ID: u16 = 13;
 /// Global minor number allocator for evdev devices.
 static EVDEV_MINOR_COUNTER: AtomicU32 = AtomicU32::new(0);
 
-/// Global registry of evdev devices.
-static EVDEV_DEVICES: Mutex<BTreeMap<MinorId, Arc<EvdevDevice>>> = Mutex::new(BTreeMap::new());
+/// Connects an `eventM` class device to the input core and the character device registry.
+#[derive(Debug)]
+struct EvdevEndpoint(Arc<InputClassDevice>);
+
+impl EvdevEndpoint {
+    fn handler(&self) -> &dyn InputHandler {
+        let InputClassMember::Event(handler) = self.0.payload() else {
+            unreachable!("evdev endpoints always wrap event devices");
+        };
+        handler.as_ref()
+    }
+}
+
+impl Deref for EvdevEndpoint {
+    type Target = EvdevDevice;
+
+    fn deref(&self) -> &Self::Target {
+        let handler: &dyn Any = self.handler();
+        handler.downcast_ref().unwrap()
+    }
+}
+
+impl InputHandler for EvdevEndpoint {
+    fn handle_events(&self, events: &[InputEvent]) {
+        self.handler().handle_events(events);
+    }
+}
+
+impl Device for EvdevEndpoint {
+    fn type_(&self) -> DeviceType {
+        DeviceType::Char
+    }
+
+    fn id(&self) -> DeviceId {
+        self.0.devnum().unwrap().id()
+    }
+
+    fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
+        // The device model creates the node when the device is added.
+        None
+    }
+
+    fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
+        let (file, producer) = EvdevFile::new(EVDEV_BUFFER_SIZE, Arc::downgrade(&self.0));
+        self.attach_file(file.inner().clone(), producer);
+        Ok(Box::new(file))
+    }
+}
 
 struct EvdevDevice {
     /// Input device associated with this evdev.
-    device: Arc<dyn InputDevice>,
+    device: Arc<InputClassDevice>,
     /// List of opened evdev files with their producers.
     ///
     /// # Deadlock Prevention
@@ -57,38 +107,25 @@ struct EvdevDevice {
     /// We must make sure that this lock is taken with the local IRQs disabled.
     /// Otherwise, we would be vulnerable to deadlock.
     opened_files: SpinLock<Vec<(Arc<EvdevFileInner>, RbProducer<EvdevEvent>)>>,
-    /// Device ID.
-    id: DeviceId,
 }
 
 impl Debug for EvdevDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let device_name = self.device.name();
+        let device_name = self.device.backend().name();
         let opened_count = self.opened_files.disable_irq().lock().len();
-        let id_minor = self.id.minor();
         f.debug_struct("EvdevDevice")
             .field("device_name", &device_name)
             .field("opened_count", &opened_count)
-            .field("id_minor", &id_minor)
             .finish_non_exhaustive()
     }
 }
 
 impl EvdevDevice {
-    pub(self) fn new(minor: u32, device: Arc<dyn InputDevice>) -> Self {
-        let major = MajorId::new(EVDEV_MAJOR_ID);
-        let minor_id = MinorId::new(minor);
-
+    fn new(device: Arc<InputClassDevice>) -> Self {
         Self {
             device,
             opened_files: SpinLock::new(Vec::new()),
-            id: DeviceId::new(major, minor_id),
         }
-    }
-
-    /// Checks if this evdev device is associated with the given input device.
-    pub(self) fn matches_input_device(&self, input_device: &Arc<dyn InputDevice>) -> bool {
-        Arc::ptr_eq(&self.device, input_device)
     }
 
     /// Adds an opened evdev file to this evdev device.
@@ -162,7 +199,7 @@ impl EvdevDevice {
                     // the device drivers from breaking the invariant of the packet count.
                     ostd::warn!(
                         "Received dropped event from evdev device '{}'",
-                        self.device.name()
+                        self.device.backend().name()
                     );
                     continue;
                 }
@@ -172,51 +209,11 @@ impl EvdevDevice {
             }
         }
     }
-
-    /// Creates a new opened evdev file for this evdev device.
-    fn create_file(self: &Arc<Self>, buffer_size: usize) -> Result<Box<EvdevFile>> {
-        // Create the evdev file and get the producer.
-        let (file, producer) = EvdevFile::new(buffer_size, Arc::downgrade(self));
-
-        // Attach the opened evdev file to this device.
-        self.attach_file(file.inner().clone(), producer);
-
-        Ok(Box::new(file))
-    }
 }
 
 impl InputHandler for EvdevDevice {
     fn handle_events(&self, events: &[InputEvent]) {
         self.pass_events(events);
-    }
-}
-
-impl Device for EvdevDevice {
-    fn type_(&self) -> DeviceType {
-        DeviceType::Char
-    }
-
-    fn id(&self) -> DeviceId {
-        self.id
-    }
-
-    fn devtmpfs_meta(&self) -> Option<DevtmpfsNodeMeta> {
-        Some(DevtmpfsNodeMeta::new(format!("input/event{}", self.id.minor().get())).unwrap())
-    }
-
-    fn open(&self) -> Result<Box<dyn PerOpenFileOps>> {
-        // Get the device from the registry.
-        let devices = EVDEV_DEVICES.lock();
-        let Some(evdev) = devices.get(&self.id.minor()) else {
-            return Err(errno!(
-                ENODEV,
-                "the evdev device does not exist in the registry"
-            ));
-        };
-
-        // Create a new opened evdev file for this evdev device.
-        let file = evdev.create_file(EVDEV_BUFFER_SIZE)?;
-        Ok(file as Box<dyn PerOpenFileOps>)
     }
 }
 
@@ -229,65 +226,60 @@ impl InputHandlerClass for EvdevHandlerClass {
         "evdev"
     }
 
-    fn connect(&self, dev: Arc<dyn InputDevice>) -> Result<Arc<dyn InputHandler>, ConnectError> {
-        // Allocate a new minor number.
-        let minor = EVDEV_MINOR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let minor_id = MinorId::new(minor);
-
-        // Create an evdev device.
-        let evdev = Arc::new(EvdevDevice::new(minor, dev.clone()));
-
-        // Register the device with the char device subsystem.
-        register(evdev.clone()).map_err(|_| ConnectError::InternalError)?;
-
-        // Add to our registry for looking up during disconnection.
-        EVDEV_DEVICES.lock().insert(minor_id, evdev.clone());
-
-        // Return the device as a handler instance.
-        Ok(evdev as _)
-    }
-
-    fn disconnect(&self, dev: &Arc<dyn InputDevice>) {
-        let mut devices = EVDEV_DEVICES.lock();
-        let device_name = dev.name();
-
-        // Find the device by checking if it matches the input device.
-        let mut found_minor = None;
-        for (minor, evdev) in devices.iter() {
-            if evdev.matches_input_device(dev) {
-                found_minor = Some(*minor);
-                break;
-            }
+    fn connect(
+        &self,
+        source: &Arc<InputClassDevice>,
+    ) -> Result<Arc<dyn InputHandler>, ConnectError> {
+        if !matches!(source.payload(), InputClassMember::Source(_)) {
+            unreachable!("the input core only connects handlers to input sources");
         }
 
-        let Some(minor) = found_minor else {
-            ostd::warn!(
-                "Attempted to disconnect device '{}' but it did not connect to evdev",
-                device_name
-            );
+        let minor = EVDEV_MINOR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id = DeviceId::new(MajorId::new(EVDEV_MAJOR_ID), MinorId::new(minor));
+        let evdev = Box::new(EvdevDevice::new(source.clone()));
+        let event = InputClassDevice::builder(
+            source.class(),
+            format!("event{minor}"),
+            InputClassMember::Event(evdev),
+        )
+        .parent(source.clone())
+        .devnum(DevNum::char(id))
+        .build();
+
+        let endpoint = Arc::new(EvdevEndpoint(event.clone()));
+        char::register(endpoint.clone()).map_err(|_| ConnectError::DeviceNodeCreationFailed)?;
+
+        if let Err(err) = aster_device::add_device(&event) {
+            char::unregister(id).unwrap();
+            ostd::warn!("cannot register event{minor}: {err:?}");
+            return Err(ConnectError::DeviceNodeCreationFailed);
+        }
+
+        Ok(endpoint)
+    }
+
+    fn disconnect(&self, source: &Arc<InputClassDevice>) {
+        let event = source.class().devices().into_iter().find(|device| {
+            matches!(device.payload(), InputClassMember::Event(_))
+                && device
+                    .parent()
+                    .is_some_and(|parent| parent.id() == source.id())
+        });
+
+        let Some(event) = event else {
+            ostd::warn!("no evdev device for {}", source.backend().name());
             return;
         };
 
-        let evdev = devices.remove(&minor).unwrap();
-        let device_id = evdev.id();
-
-        // Unregister from the char device subsystem.
-        if let Err(err) = unregister(device_id) {
-            ostd::warn!(
-                "Failed to unregister evdev device '{}' (minor: {}): {:?}",
-                device_name,
-                minor.get(),
-                err
-            );
+        let id = event.devnum().unwrap().id();
+        if let Err(err) = aster_device::remove_device(&event) {
+            ostd::warn!("cannot remove evdev device {id:?}: {err:?}");
+            return;
         }
 
-        // TODO: Implement device node deletion when the functionality is available.
-        ostd::info!(
-            "Disconnected evdev device '{}' (minor: {}), device node /dev/input/event{} still exists",
-            device_name,
-            minor.get(),
-            minor.get()
-        );
+        if let Err(err) = char::unregister(id) {
+            ostd::warn!("cannot unregister evdev device {id:?}: {err:?}");
+        }
     }
 }
 
@@ -295,7 +287,7 @@ pub(super) fn init_in_first_kthread() {
     use aster_input::input_handler::RegisteredInputHandlerClass;
 
     static EVDEV_MAJOR: Once<MajorIdOwner> = Once::new();
-    EVDEV_MAJOR.call_once(|| acquire_major(MajorId::new(EVDEV_MAJOR_ID)).unwrap());
+    EVDEV_MAJOR.call_once(|| char::acquire_major(MajorId::new(EVDEV_MAJOR_ID)).unwrap());
 
     static REGISTERED_EVDDEV_CLASS: Once<RegisteredInputHandlerClass> = Once::new();
     let handler_class = Arc::new(EvdevHandlerClass);

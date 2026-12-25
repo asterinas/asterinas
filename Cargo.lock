@@ -262,7 +262,9 @@ version = "0.1.0"
 dependencies = [
  "aster-cmdline",
  "aster-core",
+ "aster-device",
  "aster-input",
+ "aster-platform",
  "bitflags 2.13.0",
  "component",
  "ostd",
@@ -273,6 +275,8 @@ dependencies = [
 name = "aster-input"
 version = "0.1.0"
 dependencies = [
+ "aster-device",
+ "aster-systree",
  "bitflags 2.13.0",
  "bitvec",
  "component",
@@ -353,6 +357,15 @@ dependencies = [
  "fdt-util",
  "int-to-c-enum",
  "ostd",
+ "spin",
+]
+
+[[package]]
+name = "aster-platform"
+version = "0.1.0"
+dependencies = [
+ "aster-device",
+ "component",
  "spin",
 ]
 
@@ -474,6 +487,7 @@ dependencies = [
  "dma-pool",
  "fdt-util",
  "id-alloc",
+ "inherit-methods-macro",
  "int-to-c-enum",
  "io-util",
  "ostd",

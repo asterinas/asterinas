@@ -4,6 +4,7 @@
 #define DEVICE_MODEL_TEST_COMMON_H
 
 #include <errno.h>
+#include <glob.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,7 +30,7 @@ struct device_node {
 };
 
 struct device_spec {
-	/* Canonical absolute path to the device directory under `/sys/devices`. */
+	/* Absolute path under `/sys/devices`. Glob patterns must match exactly one device. */
 	const char *path;
 	/*
 	 * Canonical `subsystem` link target under `/sys/bus` or `/sys/class`.
@@ -42,7 +43,8 @@ struct device_spec {
 	 */
 	const char *driver;
 	/*
-	 * Canonical target of a class device's `device` link to its parent.
+	 * Expected parent path for a class device's `device` link.
+	 * Glob patterns must match exactly one parent.
 	 * `NULL` requires the link to be absent. Only checked for class devices.
 	 */
 	const char *device_link;
@@ -117,7 +119,7 @@ static inline int check_link(const char *path, const char *target)
  */
 static inline int check_subsystem(const char *device, const char *subsystem)
 {
-	char path[PATH_MAX];
+	char path[PATH_MAX + 1 + NAME_MAX];
 	const char *members = "";
 
 	snprintf(path, sizeof(path), "%s/subsystem", device);
@@ -144,7 +146,7 @@ static inline int check_subsystem(const char *device, const char *subsystem)
  */
 static inline int check_driver(const char *device, const char *driver)
 {
-	char path[PATH_MAX];
+	char path[PATH_MAX + 1 + NAME_MAX];
 
 	snprintf(path, sizeof(path), "%s/driver", device);
 	if (!driver)
@@ -156,22 +158,6 @@ static inline int check_driver(const char *device, const char *driver)
 	return check_link(path, device);
 }
 
-/* Checks a class device's `device` link, or its absence when no target is specified. */
-static inline int check_device_link(const struct device_spec *spec)
-{
-	/* Bus devices may expose `device` as an attribute instead of a parent link. */
-	if (!spec->subsystem ||
-	    strncmp(spec->subsystem, "/sys/class/", strlen("/sys/class/")))
-		return 0;
-
-	char path[PATH_MAX];
-
-	snprintf(path, sizeof(path), "%s/device", spec->path);
-	if (!spec->device_link)
-		return check_absent(path);
-	return check_link(path, spec->device_link);
-}
-
 /*
  * Checks the type and permissions of `spec->node->path`,
  * and that its device number matches `<spec->path>/dev`.
@@ -181,7 +167,7 @@ static inline int check_device_link(const struct device_spec *spec)
  */
 static inline int check_node(const struct device_spec *spec)
 {
-	char path[PATH_MAX];
+	char path[PATH_MAX + 1 + NAME_MAX];
 	struct stat st;
 	unsigned int major_id, minor_id;
 
@@ -230,14 +216,63 @@ static inline int check_node(const struct device_spec *spec)
 	return 0;
 }
 
+/* Resolves a path pattern to exactly one device. */
+static inline int resolve_device_path(const char *pattern, char path[PATH_MAX])
+{
+	glob_t paths = { 0 };
+	int found = glob(pattern, 0, NULL, &paths);
+	if (found || paths.gl_pathc != 1) {
+		globfree(&paths);
+		return device_error(pattern,
+				    "expected exactly one matching device");
+	}
+
+	size_t len = strlen(paths.gl_pathv[0]);
+	if (len >= PATH_MAX) {
+		globfree(&paths);
+		return device_error(pattern, "device path is too long");
+	}
+	memcpy(path, paths.gl_pathv[0], len + 1);
+	globfree(&paths);
+	return 0;
+}
+
+/* Checks a class device's `device` link, or its absence when no target is specified. */
+static inline int check_device_link(const struct device_spec *spec)
+{
+	/* Bus devices may expose `device` as an attribute instead of a parent link. */
+	if (!spec->subsystem ||
+	    strncmp(spec->subsystem, "/sys/class/", strlen("/sys/class/")))
+		return 0;
+
+	char path[PATH_MAX + 1 + NAME_MAX];
+
+	snprintf(path, sizeof(path), "%s/device", spec->path);
+	if (!spec->device_link)
+		return check_absent(path);
+
+	char parent[PATH_MAX];
+	if (resolve_device_path(spec->device_link, parent) < 0)
+		return -1;
+	return check_link(path, parent);
+}
+
 /*
  * Checks a device's canonical path, membership links, attributes, and node.
  * Returns `-1` with a diagnostic and sets `errno` on failure for `TEST_SUCC()`.
  */
 static inline int check_device(const struct device_spec *spec)
 {
-	char path[PATH_MAX], resolved[PATH_MAX];
+	char path[PATH_MAX + 1 + NAME_MAX], resolved[PATH_MAX];
 	struct stat st;
+
+	/* Resolve the pattern so all checks use the unique matching device path. */
+	char device_path[PATH_MAX];
+	if (resolve_device_path(spec->path, device_path) < 0)
+		return -1;
+	struct device_spec matched = *spec;
+	matched.path = device_path;
+	spec = &matched;
 
 	/* Require an existing directory at its canonical path under `/sys/devices`. */
 	if (strncmp(spec->path, "/sys/devices/", strlen("/sys/devices/")))
