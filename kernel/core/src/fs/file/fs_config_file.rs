@@ -101,8 +101,7 @@ impl FsConfigFile {
                 _ => {
                     // TODO: Validate filesystem-specific mount options when filesystem APIs
                     // expose their supported options.
-                    append_option(&mut config.extra_options, key, None);
-                    Ok(())
+                    append_option(&mut config.extra_options, key, None)
                 }
             },
             FsConfigState::AwaitingMount(_) => {
@@ -130,13 +129,11 @@ impl FsConfigFile {
                 _ => {
                     // TODO: Validate filesystem-specific mount options when filesystem APIs
                     // expose their supported options.
-                    append_option(&mut config.extra_options, key, Some(value));
-                    Ok(())
+                    append_option(&mut config.extra_options, key, Some(value))
                 }
             },
             FsConfigState::Reconfiguring(_) => {
-                append_option(&mut config.extra_options, key, Some(value));
-                Ok(())
+                append_option(&mut config.extra_options, key, Some(value))
             }
             FsConfigState::AwaitingMount(_) => {
                 Err(errno!(EBUSY, "the file system is awaiting fsmount"))
@@ -341,7 +338,16 @@ impl FileLike for DetachedMountFile {
     }
 }
 
-fn append_option(options: &mut String, key: &str, value: Option<&str>) {
+/// Appends an option to the accumulated option string.
+///
+/// Linux keeps these options in a single page-sized buffer and rejects an
+/// option that would not fit, so the total length is bounded here as well.
+fn append_option(options: &mut String, key: &str, value: Option<&str>) -> Result<()> {
+    let option_len = key.len() + value.map_or(0, |value| value.len() + 1);
+    if options.len() + option_len + 2 > PAGE_SIZE {
+        return Err(errno!(EINVAL, "the filesystem options are too large"));
+    }
+
     if !options.is_empty() {
         options.push(',');
     }
@@ -350,4 +356,6 @@ fn append_option(options: &mut String, key: &str, value: Option<&str>) {
         options.push('=');
         options.push_str(value);
     }
+
+    Ok(())
 }
