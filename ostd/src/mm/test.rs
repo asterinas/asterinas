@@ -363,35 +363,45 @@ mod io {
                 .unwrap()
         };
 
-        // Initially 0, expect 0 -> succeed and set to 100
-        let (val, ok) = cmpxchg(0, 100);
-        assert_eq!(val, 0);
-        assert!(ok);
+        for (a, b, c, d, e) in [
+            (0, 100, 200, 300, 400),
+            (0, u32::MAX, u32::MAX - 1, u32::MAX - 2, u32::MAX - 3),
+        ] {
+            // a -> b, succeed
+            let (val, ok) = cmpxchg(a, b);
+            assert_eq!(val, a);
+            assert!(ok);
 
-        // Now 100, expect 100 -> succeed and set to 200
-        let (val, ok) = cmpxchg(100, 200);
-        assert_eq!(val, 100);
-        assert!(ok);
+            // d -> e while memory is b, fail
+            let (val, ok) = cmpxchg(d, e);
+            assert_eq!(val, b);
+            assert!(!ok);
 
-        // Now 200, but we expect 300 -> fail, memory stays 200
-        let (val, ok) = cmpxchg(300, 400);
-        assert_eq!(val, 200);
-        assert!(!ok);
+            // b -> c, succeed
+            let (val, ok) = cmpxchg(b, c);
+            assert_eq!(val, b);
+            assert!(ok);
 
-        // Still 200, expect 200 -> succeed and set to 300
-        let (val, ok) = cmpxchg(200, 300);
-        assert_eq!(val, 200);
-        assert!(ok);
+            // d -> e while memory is c, fail
+            let (val, ok) = cmpxchg(d, e);
+            assert_eq!(val, c);
+            assert!(!ok);
 
-        // Now 300, expect 200 -> fail, memory stays 300
-        let (val, ok) = cmpxchg(200, 400);
-        assert_eq!(val, 300);
-        assert!(!ok);
+            // Check with raw reader
+            let mut reader = segment.reader().to_fallible();
+            assert_eq!(reader.atomic_load::<u32>().unwrap(), c);
+            assert_eq!(reader.read_val::<u32>().unwrap(), c);
 
-        // Final check with raw reader
-        let mut reader = segment.reader().to_fallible();
-        assert_eq!(reader.atomic_load::<u32>().unwrap(), 300);
-        assert_eq!(reader.read_val::<u32>().unwrap(), 300);
+            // c -> a, succeed
+            let (val, ok) = cmpxchg(c, a);
+            assert_eq!(val, c);
+            assert!(ok);
+
+            // c -> e while memory is a, fail
+            let (val, ok) = cmpxchg(c, e);
+            assert_eq!(val, a);
+            assert!(!ok);
+        }
     }
 
     /// Tests the `fill_zeros` method in Fallible mode.
