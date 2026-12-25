@@ -89,6 +89,34 @@ bitflags! {
         /// mapping could remain writable after this flag is set,
         /// allowing writes to bypass the owner's synchronization.
         const MANAGED_DIRTY = 1 << 7;
+
+        // Page-state updates must preserve the owner's bits.
+        const _ = OwnerFlags::all().into_page_flags().bits();
+    }
+}
+
+bitflags! {
+    /// Per-page flags defined by the cache owner.
+    ///
+    /// Each page starts with empty flags. Only a [`LockedCachePage`] can access
+    /// them. The owner assigns their meaning and invalidates them as needed,
+    /// including when it changes the page contents.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) struct OwnerFlags: u8 {
+        const _ = !0;
+    }
+}
+
+impl OwnerFlags {
+    // Reserve the high byte of the existing atomic word for the owner.
+    const SHIFT: u32 = u32::BITS - u8::BITS;
+
+    /// Returns a [`PageFlags`] mask with the owner flags in the high byte.
+    ///
+    /// All other bits are zero so callers can set or clear the owner flags
+    /// without changing the page state.
+    const fn into_page_flags(self) -> PageFlags {
+        PageFlags::from_bits_retain((self.bits() as u32) << Self::SHIFT)
     }
 }
 
@@ -391,6 +419,26 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
 
     fn page(&self) -> &CachePage {
         self.page.as_ref().expect("page already taken").borrow()
+    }
+
+    /// Returns the owner's flags for this page.
+    pub(crate) fn owner_flags(&self) -> OwnerFlags {
+        let flags = self.metadata().flags.load(Ordering::Relaxed);
+        OwnerFlags::from_bits_retain((flags.bits() >> OwnerFlags::SHIFT) as u8)
+    }
+
+    /// Sets the specified owner flags.
+    pub(crate) fn insert_owner_flags(&self, flags: OwnerFlags) {
+        self.metadata()
+            .flags
+            .fetch_insert(flags.into_page_flags(), Ordering::Relaxed);
+    }
+
+    /// Clears the specified owner flags.
+    pub(crate) fn remove_owner_flags(&self, flags: OwnerFlags) {
+        self.metadata()
+            .flags
+            .fetch_remove(flags.into_page_flags(), Ordering::Relaxed);
     }
 
     /// Returns whether a backed page is still attached to its original cache.
