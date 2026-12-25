@@ -190,6 +190,11 @@ pub struct BarManager {
 }
 
 impl BarManager {
+    /// Iterates over the device's present BARs.
+    pub fn bars(&self) -> impl Iterator<Item = &Bar> {
+        self.bars.iter().flatten()
+    }
+
     /// Gains access to the BAR space and returns `None` if that BAR is absent.
     pub fn bar(&self, idx: u8) -> Option<&Bar> {
         self.bars[idx as usize].as_ref()

@@ -6,7 +6,7 @@ use alloc::sync::Weak;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use aster_framebuffer::{
-    console::FramebufferConsole, font::BitmapFont, framebuffer::FRAMEBUFFER, mode::ConsoleMode,
+    console::FramebufferConsole, font::BitmapFont, graphics::GraphicsClassDevice, mode::ConsoleMode,
 };
 use int_to_c_enum::TryFromInt;
 use ostd::sync::{LocalIrqDisabled, SpinLock, SpinLockGuard};
@@ -270,7 +270,7 @@ impl VtConsole {
     }
 
     /// Allocates this VT.
-    pub(super) fn allocate(&self) {
+    pub(super) fn allocate(&self, framebuffer: Option<&Arc<GraphicsClassDevice>>) {
         let mode = {
             let inner = self.inner.lock();
             inner.console_mode
@@ -278,9 +278,9 @@ impl VtConsole {
 
         let mut backend = self.backend.lock();
         if !matches!(*backend, VtConsoleBackend::Framebuffer(_))
-            && let Some(fb) = FRAMEBUFFER.get()
+            && let Some(fb) = framebuffer
         {
-            let mut console = FramebufferConsole::new(fb.clone());
+            let mut console = FramebufferConsole::new(fb.payload().clone());
             console.set_mode(mode);
             *backend = VtConsoleBackend::Framebuffer(console);
         }

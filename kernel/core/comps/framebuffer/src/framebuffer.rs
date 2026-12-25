@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 
-use align_ext::AlignExt;
 use ostd::{
     Error, Result,
-    boot::boot_info,
+    boot::BootloaderFramebufferArg,
     io::IoMem,
     mm::{CachePolicy, HasSize, PAGE_SIZE, VmIo},
     sync::Mutex,
 };
-use spin::Once;
 
 use crate::pixel::{Pixel, PixelFormat, RenderedPixel};
 
@@ -58,84 +56,56 @@ struct FbCmap {
     entries: Vec<ColorMapEntry>,
 }
 
-pub static FRAMEBUFFER: Once<Arc<FrameBuffer>> = Once::new();
-
-pub(crate) fn init() {
-    let Some(framebuffer_arg) = boot_info().framebuffer_arg else {
-        ostd::warn!("Framebuffer not found");
-        return;
-    };
-
-    if framebuffer_arg.address == 0 {
-        ostd::error!("Framebuffer address is zero");
-        return;
-    }
-
-    if framebuffer_arg.address % PAGE_SIZE != 0 {
-        ostd::error!("Framebuffer address is not page-aligned");
-        return;
-    }
-
-    // FIXME: There are several pixel formats that have the same BPP. We lost the information
-    // during the boot phase, so here we guess the pixel format on a best effort basis.
-    let pixel_format = match framebuffer_arg.bpp {
-        8 => PixelFormat::Grayscale8,
-        16 => PixelFormat::Rgb565,
-        24 => PixelFormat::Rgb888,
-        32 => PixelFormat::BgrReserved,
-        _ => {
-            ostd::error!(
-                "Unsupported framebuffer pixel format: {} bpp",
-                framebuffer_arg.bpp
-            );
-            return;
+impl FrameBuffer {
+    pub(super) fn new(args: BootloaderFramebufferArg) -> Result<Self> {
+        if args.address == 0
+            || !args.address.is_multiple_of(PAGE_SIZE)
+            || args.width == 0
+            || args.height == 0
+        {
+            return Err(Error::InvalidArgs);
         }
-    };
 
-    let framebuffer = {
-        // FIXME: There can be more than `width` pixels per framebuffer line due to alignment
-        // purposes. We need to collect this information during the boot phase.
-        let line_size = framebuffer_arg
-            .width
-            .checked_mul(pixel_format.nbytes())
-            .unwrap();
-        let fb_size = framebuffer_arg
-            .height
-            .checked_mul(line_size)
-            .unwrap()
-            // The framebuffer should cover an entire set of pages. These pages can be mapped to
-            // userspace upon request.
-            .align_up(PAGE_SIZE);
-
-        let fb_base = framebuffer_arg.address;
-        // Use write-combining for framebuffer to enable faster write operations.
-        // Write-combining allows the CPU to combine multiple writes into fewer bus transactions,
-        // which is ideal for framebuffer access patterns (sequential writes).
-        let io_mem = IoMem::acquire_with_cache_policy(
-            fb_base..fb_base.checked_add(fb_size).unwrap(),
-            CachePolicy::WriteCombining,
-        )
-        .unwrap();
-
-        let default_cmap = FbCmap {
-            entries: Vec::new(),
+        // FIXME: There are several pixel formats that have the same BPP. We lost the information
+        // during the boot phase, so here we guess the pixel format on a best effort basis.
+        let pixel_format = match args.bpp {
+            8 => PixelFormat::Grayscale8,
+            16 => PixelFormat::Rgb565,
+            24 => PixelFormat::Rgb888,
+            32 => PixelFormat::BgrReserved,
+            _ => return Err(Error::InvalidArgs),
         };
 
-        FrameBuffer {
+        // FIXME: There can be more than `width` pixels per framebuffer line due to alignment
+        // purposes. We need to collect this information during the boot phase.
+        let line_size = args
+            .width
+            .checked_mul(pixel_format.nbytes())
+            .ok_or(Error::InvalidArgs)?;
+        let size = args
+            .height
+            .checked_mul(line_size)
+            .and_then(|bytes| bytes.checked_next_multiple_of(PAGE_SIZE))
+            .ok_or(Error::InvalidArgs)?;
+        let end = args.address.checked_add(size).ok_or(Error::InvalidArgs)?;
+        let io_mem =
+            IoMem::acquire_with_cache_policy(args.address..end, CachePolicy::WriteCombining)?;
+
+        let framebuffer = Self {
             io_mem,
-            width: framebuffer_arg.width,
-            height: framebuffer_arg.height,
+            width: args.width,
+            height: args.height,
             line_size,
             pixel_format,
-            cmap: Mutex::new(default_cmap),
-        }
-    };
+            cmap: Mutex::new(FbCmap {
+                entries: Vec::new(),
+            }),
+        };
 
-    framebuffer.clear();
-    FRAMEBUFFER.call_once(|| Arc::new(framebuffer));
-}
+        framebuffer.clear();
+        Ok(framebuffer)
+    }
 
-impl FrameBuffer {
     /// Returns the width of the framebuffer in pixels.
     pub fn width(&self) -> usize {
         self.width

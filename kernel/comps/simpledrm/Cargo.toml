@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 aster-core.workspace = true
+aster-device.workspace = true
 aster-drm.workspace = true
 aster-framebuffer.workspace = true
+aster-platform.workspace = true
 component.workspace = true
 ostd.workspace = true
 

@@ -207,6 +207,11 @@ impl<B: Bus> BusHandle<B> {
         self.unbind_inner(dev, None)
     }
 
+    /// Returns the devices currently on the bus.
+    pub fn devices(&self) -> Vec<Arc<BusDevice<B>>> {
+        self.devices.lock().clone()
+    }
+
     /// Binds a specific driver to a device, if the bus matches them.
     pub(crate) fn bind(
         &self,
@@ -345,11 +350,6 @@ impl<B: Bus> BusHandle<B> {
     /// Returns the bus itself.
     fn bus(&self) -> &B {
         &self.bus
-    }
-
-    /// Returns the devices currently on the bus.
-    fn devices(&self) -> Vec<Arc<BusDevice<B>>> {
-        self.devices.lock().clone()
     }
 
     /// Returns the registered drivers.

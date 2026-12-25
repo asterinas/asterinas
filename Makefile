@@ -6,7 +6,11 @@
 TARGET_ARCH ?= x86_64
 BENCHMARK ?= none
 BOOT_METHOD ?= grub-rescue-iso
+ifeq ($(TARGET_ARCH)-$(AUTO_TEST),x86_64-regression)
+BOOT_PROTOCOL ?= linux-efi-handover64
+else
 BOOT_PROTOCOL ?= multiboot2
+endif
 ENABLE_KVM ?= 1
 INTEL_TDX ?= 0
 MEM ?= 8G
@@ -163,6 +167,13 @@ endif
 CARGO_OSDK_BUILD_ARGS += --init-args="/opt/run_conformance_test.sh"
 else ifeq ($(AUTO_TEST), regression)
 ENABLE_REGRESSION_TEST := true
+EXPECT_BOOT_FRAMEBUFFER := 0
+ifeq ($(TARGET_ARCH)-$(INTEL_TDX),x86_64-0)
+ifeq ($(filter microvm tdx,$(SCHEME)),)
+EXPECT_BOOT_FRAMEBUFFER := $(if $(filter linux-efi-%,$(BOOT_PROTOCOL)),1,0)
+endif
+endif
+CARGO_OSDK_BUILD_ARGS += --kcmd-args="EXPECT_BOOT_FRAMEBUFFER=$(EXPECT_BOOT_FRAMEBUFFER)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="INTEL_TDX=$(INTEL_TDX)"
 CARGO_OSDK_BUILD_ARGS += --init-args="/test/run_regression_test.sh"
 else ifeq ($(AUTO_TEST), boot)
