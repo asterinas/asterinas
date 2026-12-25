@@ -25,8 +25,10 @@
 #  - MEM: amount of memory, e.g. "8G";
 #  - VNC_PORT: VNC display number, default is "42" (TCP port 5942),
 #    ignored when QEMU_DISPLAY is set;
+#  - EXT4_IMAGE_NAME: the EXT4 disk image selected by the Makefile.
 #  - XFSTESTS_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
-#    xfstests images (xfstests_test.img and xfstests_scratch.img) to the VM.
+#    the xfstests test and scratch images to the VM.
+#  - XFSTESTS_IMAGE_SUFFIX: optional filename suffix selected by the Makefile.
 #  - EROFSTEST_NEEDS_BLOCK_DEVICES: "true" or "false", whether to attach
 #    erofstest images (erofstest_materials.img, erofstest_scratch.img and
 #    erofstest_scratch2.img) to the VM.
@@ -106,6 +108,9 @@ if [ "$INITRAMFS" = "off" ]; then
     ROOTFS_DRIVE_ARGS="-drive if=none,format=raw,id=rootfs,file=./test/initramfs/build/rootfs.img"
 fi
 
+EXT4_IMAGE_NAME=${EXT4_IMAGE_NAME:-ext4-nojournal.img}
+EXT4_DRIVE_ARGS="-drive if=none,format=raw,id=x3,file=./test/initramfs/build/$EXT4_IMAGE_NAME"
+
 if [ "${XFSTESTS_FS_TYPE:-}" = "virtiofs" ]; then
     VIRTIOFS_TAG=${XFSTESTS_TEST_DEV:-aster-virtiofs}
     VIRTIOFS_SCRATCH_TAG=${XFSTESTS_SCRATCH_DEV:-aster-virtiofs-scratch}
@@ -154,7 +159,7 @@ if [ "$1" = "riscv" ]; then
         -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
-        -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+        $EXT4_DRIVE_ARGS \
         $ROOTFS_RISCV_DEVICE_ARGS \
         -device virtio-blk-device,drive=x3,serial=vext4 \
         -device virtio-blk-device,drive=x2 \
@@ -189,7 +194,7 @@ if [ "$1" = "aarch64" ]; then
         -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
-        -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+        $EXT4_DRIVE_ARGS \
         -device virtio-blk-device,drive=x3,serial=vext4 \
         -device virtio-blk-device,drive=x2 \
         -device virtio-blk-device,drive=x1 \
@@ -223,7 +228,7 @@ if [ "$1" = "tdx" ]; then
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
         $ROOTFS_DRIVE_ARGS \
-        -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+        $EXT4_DRIVE_ARGS \
         -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
         -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
         -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
@@ -259,15 +264,15 @@ COMMON_QEMU_ARGS="\
     -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
     -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
     -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
-    -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
+    $EXT4_DRIVE_ARGS \
     $ROOTFS_DRIVE_ARGS \
 "
 
 # Add drives for the selected conformance suite.
 if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     COMMON_QEMU_ARGS="$COMMON_QEMU_ARGS \
-    -drive if=none,format=raw,id=x4,file=./test/initramfs/build/xfstests_test.img \
-    -drive if=none,format=raw,id=x5,file=./test/initramfs/build/xfstests_scratch.img \
+    -drive if=none,format=raw,id=x4,file=./test/initramfs/build/xfstests_test${XFSTESTS_IMAGE_SUFFIX}.img \
+    -drive if=none,format=raw,id=x5,file=./test/initramfs/build/xfstests_scratch${XFSTESTS_IMAGE_SUFFIX}.img \
 "
 elif [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" = "true" ]; then
     # erofstest inputs are prepared on the host; the guest copies images to scratch disks.
