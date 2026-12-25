@@ -211,6 +211,15 @@ pub(super) fn expand_pod_union(input: DeriveInput) -> TokenStream2 {
         };
     };
 
+    let field_align_asserts = data_union.fields.named.iter().map(|field| {
+        let name = field.ident.as_ref().expect("field name");
+        let ty = &field.ty;
+        let message = format!("insufficient alignment for field `{name}`");
+        quote! {
+            ::core::assert!(align >= ::core::mem::align_of::<#ty>(), #message);
+        }
+    });
+
     // Generate the public struct
     let size_expr = quote!({ ::core::mem::size_of::<#internal_ident #ty_generics>() });
     let align_expr = quote! ({::core::mem::align_of::<#internal_ident #ty_generics>()});
@@ -219,6 +228,7 @@ pub(super) fn expand_pod_union(input: DeriveInput) -> TokenStream2 {
             let size = #size_expr;
             let align = #align_expr;
             assert!(size % align == 0, "size must be a multiple of align");
+            #(#field_align_asserts)*
         };
     };
     let internal_array = quote! {
