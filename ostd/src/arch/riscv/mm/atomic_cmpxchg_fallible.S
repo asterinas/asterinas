@@ -17,14 +17,16 @@
 __atomic_cmpxchg_fallible: # (ptr: *mut u32, old_val: u32, new_val: u32) -> u64
     li t2, {SSTATUS_SUM}
     csrs sstatus, t2
+    sext.w t3, a1
 cmpxchg_load:
-    lr.w t0, (a0)
-    bne t0, a1, cmpxchg_done
+    lr.w.aqrl t0, (a0)
+    bne t0, t3, cmpxchg_done
 cmpxchg_store:
-    sc.w t1, a2, (a0)
+    sc.w.rl t1, a2, (a0)
     bnez t1, cmpxchg_load
 cmpxchg_done:
-    mv a0, t0
+    slli a0, t0, 32
+    srli a0, a0, 32
     csrc sstatus, t2
     ret
 cmpxchg_fault:

@@ -10,11 +10,11 @@
 .type __atomic_cmpxchg_fallible, @function
 __atomic_cmpxchg_fallible: # (ptr: *mut u32, old_val: u32, new_val: u32) -> u64
 cmpxchg_load:
-    ldxr    w4, [x0]
+    ldaxr   w4, [x0]
     cmp     w1, w4
     b.ne    cmpxchg_done
 cmpxchg_store:
-    stxr    w5, w2, [x0]
+    stlxr   w5, w2, [x0]
     cbnz    w5, cmpxchg_load
 cmpxchg_done:
     mov     w0, w4
