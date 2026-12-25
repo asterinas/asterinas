@@ -658,11 +658,11 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
         Err(errno!(EOPNOTSUPP))
     }
 
-    /// Used to check for read/write/execute permissions on a file.
+    /// Checks whether the current task has the requested [`Permission`] on this inode.
     ///
-    /// Similar to Linux, using "fsuid" here allows setting filesystem permissions
-    /// without changing the "normal" uids for other tasks.
-    fn check_permission(&self, mut perm: Permission) -> Result<()> {
+    /// Uses filesystem credentials (`fsuid` and filesystem groups) rather than
+    /// effective credentials, matching Linux DAC permission checks.
+    fn check_permission(&self, perm: Permission) -> Result<()> {
         let Some(task) = Task::current() else {
             return Ok(());
         };
@@ -674,65 +674,72 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
         let metadata = self.metadata()?;
         let mode = metadata.mode;
 
-        // With DAC_OVERRIDE capability, the user can bypass some permission checks.
-        if has_dac_override_capability(&task, posix_thread) {
-            if metadata.type_ == InodeType::Dir {
-                // DACs are overridable for directories, including the search permission
-                // even when the directory has no execute bits set.
-                perm -= Permission::MAY_READ | Permission::MAY_WRITE | Permission::MAY_EXEC;
-            } else {
-                // Read/write DACs are always overridable.
-                perm -= Permission::MAY_READ | Permission::MAY_WRITE;
-
-                // Executable DACs are overridable when there is at least one exec bit set.
-                if perm.may_exec() {
-                    if mode.is_owner_executable()
-                        || mode.is_group_executable()
-                        || mode.is_other_executable()
-                    {
-                        perm -= Permission::MAY_EXEC;
-                    } else {
-                        return Err(errno!(
-                            EACCES,
-                            "root execute permission denied: no execute bits set"
-                        ));
-                    }
-                }
-            }
-        }
-
-        if metadata.uid == creds.fsuid() {
-            if (perm.may_read() && !mode.is_owner_readable())
-                || (perm.may_write() && !mode.is_owner_writable())
-                || (perm.may_exec() && !mode.is_owner_executable())
-            {
-                return Err(errno!(EACCES, "owner permission check failed"));
-            }
+        let (can_read, can_write, can_exec) = if metadata.uid == creds.fsuid() {
+            (
+                mode.is_owner_readable(),
+                mode.is_owner_writable(),
+                mode.is_owner_executable(),
+            )
         } else if creds.has_group_for_fs_access(metadata.gid) {
-            if (perm.may_read() && !mode.is_group_readable())
-                || (perm.may_write() && !mode.is_group_writable())
-                || (perm.may_exec() && !mode.is_group_executable())
-            {
-                return Err(errno!(EACCES, "group permission check failed"));
-            }
-        } else if (perm.may_read() && !mode.is_other_readable())
-            || (perm.may_write() && !mode.is_other_writable())
-            || (perm.may_exec() && !mode.is_other_executable())
-        {
-            return Err(errno!(EACCES, "other permission check failed"));
+            (
+                mode.is_group_readable(),
+                mode.is_group_writable(),
+                mode.is_group_executable(),
+            )
+        } else {
+            (
+                mode.is_other_readable(),
+                mode.is_other_writable(),
+                mode.is_other_executable(),
+            )
+        };
+
+        let is_allowed = (!perm.may_read() || can_read)
+            && (!perm.may_write() || can_write)
+            && (!perm.may_exec() || can_exec);
+        if is_allowed {
+            return Ok(());
         }
 
-        Ok(())
+        // Check capability overrides only after ordinary DAC denial so LSM
+        // capability hooks are not triggered when normal permissions suffice.
+        // Reference: <https://man7.org/linux/man-pages/man7/capabilities.7.html>.
+        if metadata.type_ == InodeType::Dir {
+            if !perm.may_write() && has_capability(&task, posix_thread, CapSet::DAC_READ_SEARCH) {
+                return Ok(());
+            }
+            if has_capability(&task, posix_thread, CapSet::DAC_OVERRIDE) {
+                return Ok(());
+            }
+            return Err(errno!(EACCES, "directory permission check failed"));
+        }
+
+        let is_read_only = perm.may_read() && !perm.may_write() && !perm.may_exec();
+        if is_read_only && has_capability(&task, posix_thread, CapSet::DAC_READ_SEARCH) {
+            return Ok(());
+        }
+
+        // Unlike directories, non-directory execute permission requires at least
+        // one execute bit to be set even with `CAP_DAC_OVERRIDE`.
+        let has_any_exec_bit =
+            mode.is_owner_executable() || mode.is_group_executable() || mode.is_other_executable();
+        if (!perm.may_exec() || has_any_exec_bit)
+            && has_capability(&task, posix_thread, CapSet::DAC_OVERRIDE)
+        {
+            return Ok(());
+        }
+
+        Err(errno!(EACCES, "permission check failed"))
     }
 }
 
-fn has_dac_override_capability(task: &CurrentTask, posix_thread: &PosixThread) -> bool {
+fn has_capability(task: &CurrentTask, posix_thread: &PosixThread, cap: CapSet) -> bool {
     let thread_local = task.as_thread_local().unwrap();
     let user_ns = thread_local.borrow_user_ns();
     lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
         user_ns.as_ref(),
         posix_thread,
-        CapSet::DAC_OVERRIDE,
+        cap,
     ))
     .is_ok()
 }
