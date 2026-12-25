@@ -297,8 +297,7 @@ impl BlockGroup {
         'search: while requested_count > 0 {
             let mut start = 0;
             while let Some(range) = bitmap.find_free(start, requested_count) {
-                // Skip blocks pending release even though their bitmap bits are clear.
-                // Recovery can restore their old mappings until the transaction commits.
+                // A cleared bit may still be awaiting journal commit or cache invalidation.
                 if let Some((_, &end)) = metadata.pending_frees.range(..range.end).next_back()
                     && end > range.start
                 {
@@ -348,7 +347,7 @@ impl BlockGroup {
     /// or be rolling back an allocation returned by [`Self::alloc_blocks`].
     ///
     /// If `should_defer_reuse` is set, every bit must be allocated. The whole
-    /// range stays unavailable until [`Self::release_pending_frees`] after commit.
+    /// range stays unavailable until [`Self::release_pending_frees`].
     /// Otherwise already clear bits do not contribute to the returned count.
     pub(super) fn free_validated_blocks(
         &self,
@@ -410,6 +409,14 @@ impl BlockGroup {
         }
         metadata.desc.free_blocks_count = new_free;
         Ok(u32::from(nr_blocks_to_free))
+    }
+
+    /// Makes a pending free available for allocation.
+    ///
+    /// Panics unless `bits` matches a pending range in this group's block bitmap.
+    pub(super) fn release_pending_frees(&self, bits: Range<u16>) {
+        let mut meta = self.metadata.write();
+        assert_eq!(meta.pending_frees.remove(&bits.start), Some(bits.end));
     }
 
     /// Reserves the portions of `ranges` that fall in this group.

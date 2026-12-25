@@ -2,24 +2,24 @@
 
 //! Symlink storage and access for EXT2/EXT4 inodes.
 //!
-//! Ext4 distinguishes two storage strategies for symbolic link targets:
+//! Both storage formats reserve one byte for a trailing NUL. The inode's
+//! file size counts only the target bytes.
 //!
-//! - **Fast symlink** — targets up to 59 bytes are stored inline in the
-//!   60-byte raw block-pointer area of the inode (`i_block[0..15]`) without
-//!   allocating any data blocks. One byte is reserved for the
-//!   Linux-compatible trailing NUL.
-//! - **Slow symlink** — longer targets are written to an allocated data block
-//!   through the normal page-cache path.
+//! - A **fast symlink** stores up to 59 target bytes in the inode's 60-byte
+//!   block pointer area without allocating a data block.
+//! - A **slow symlink** stores a longer target in one data block through
+//!   the page cache.
+//!
+//! Reference: <https://docs.kernel.org/filesystems/ext4/ifork.html#symbolic-links>
 
 #![short_vis_path::add(ext4)]
 
 use super::{
-    super::Ext4, Inode, InodeInner, InodePayload, MAX_FAST_SYMLINK_LEN, RAW_BLOCK_PTRS_LEN,
-    block_mapping::RawBlockPtrs,
+    Inode, InodeInner, InodePayload, MAX_FAST_SYMLINK_LEN, NewInodeType, RAW_BLOCK_PTRS_LEN,
 };
-use crate::fs::ext4::{FilePerm, prelude::*, utils};
+use crate::fs::ext4::{FilePerm, journal::MetadataUpdate, prelude::*, utils};
 
-/// Inline fast-symlink target stored in the raw `i_block` byte area.
+/// A symlink target stored inline in the inode.
 #[derive(Debug)]
 pub(super) struct FastSymlinkTarget {
     block_ptrs: [u32; RAW_BLOCK_PTRS_LEN],
@@ -30,14 +30,8 @@ impl FastSymlinkTarget {
         Self { block_ptrs }
     }
 
-    fn new_zeros() -> Self {
-        Self {
-            block_ptrs: [0; RAW_BLOCK_PTRS_LEN],
-        }
-    }
-
     fn write(&mut self, target: &[u8]) {
-        debug_assert!(target.len() <= MAX_FAST_SYMLINK_LEN);
+        debug_assert!(target.len() < MAX_FAST_SYMLINK_LEN);
         self.block_ptrs.as_mut_bytes()[..target.len()].copy_from_slice(target);
     }
 
@@ -72,9 +66,9 @@ impl Inode {
             return Err(errno!(ENAMETOOLONG));
         }
 
-        self.create_initialized_child(name, InodeType::SymLink, perm, |fs, child| {
+        self.create_initialized_child(name, NewInodeType::SymLink, perm, |child, update| {
             let mut child_inner = child.inner.write();
-            child_inner.write_symlink_target(fs, target)?;
+            child_inner.write_symlink_target(update, target)?;
             child_inner.set_mtime_ctime(utils::now());
             Ok(())
         })
@@ -87,36 +81,26 @@ impl InodeInner {
         matches!(self.payload, InodePayload::FastSymlink { .. })
     }
 
-    fn write_symlink_target(&mut self, fs: &Arc<Ext4>, target: &str) -> Result<()> {
+    /// Initializes the target of a newly created symlink.
+    fn write_symlink_target(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        target: &str,
+    ) -> Result<()> {
+        debug_assert_eq!(self.file_size(), 0);
+        let InodePayload::FastSymlink { target: inline } = &mut self.payload else {
+            unreachable!("a new symlink starts with an empty inline target");
+        };
         let target_len = target.len();
 
-        // Linux reserves one byte in `i_block` for a trailing NUL.
-        if target.len() < MAX_FAST_SYMLINK_LEN {
-            // Fast path: store target inline in the block pointer area.
-            if let InodePayload::DataBacked { block_manager, .. } = &self.payload {
-                block_manager.truncate_to_byte_len(0)?;
-            }
-            let mut fast_target = FastSymlinkTarget::new_zeros();
-            fast_target.write(target.as_bytes());
-            self.payload = InodePayload::FastSymlink {
-                target: fast_target,
-            };
+        // The trailing NUL must fit alongside the target.
+        if target_len < MAX_FAST_SYMLINK_LEN {
+            inline.write(target.as_bytes());
         } else {
-            // Slow path: write through the page cache.
-            if !matches!(self.payload, InodePayload::DataBacked { .. }) {
-                let raw_block_ptrs = RawBlockPtrs::new(
-                    InodePayload::xattr_sectors(self.desc.file_acl),
-                    [0; RAW_BLOCK_PTRS_LEN],
-                );
-                self.payload = InodePayload::new_data_backed(
-                    self.file_size(),
-                    raw_block_ptrs,
-                    Arc::downgrade(fs),
-                    false,
-                );
-            }
-            self.prepare_write(fs.as_ref(), 0, target_len)?;
+            self.payload = InodePayload::new_data_backed(update.fs, &self.desc);
+            self.prepare_write(update, 0, target_len)?;
             self.page_cache().write_bytes(0, target.as_bytes())?;
+            self.flush_data_before_commit(update, 0..target_len)?;
         }
 
         self.set_file_size(target_len);
@@ -127,7 +111,7 @@ impl InodeInner {
         let link_size = self.file_size();
 
         if let InodePayload::FastSymlink { target } = &self.payload {
-            // Exclude the Linux-compatible trailing NUL byte from the target.
+            // Never return the byte reserved for the trailing NUL.
             let read_len = link_size.min(MAX_FAST_SYMLINK_LEN - 1);
             let target_bytes = target.read(read_len);
             return String::from_utf8(target_bytes)

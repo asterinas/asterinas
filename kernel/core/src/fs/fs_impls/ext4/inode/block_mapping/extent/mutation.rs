@@ -5,6 +5,7 @@
 use ostd::mm::io::util::HasVmReaderWriter;
 
 use super::{
+    super::{TruncateBudget, TruncateProgress},
     AllocationMode, ExtentTree, MappingChange, RawBlockPtrs, SECTORS_PER_BLOCK,
     node::{
         EXTERNAL_NODE_CAPACITY, Extent, ExtentIdx, ExtentNode, INLINE_NODE_CAPACITY,
@@ -18,98 +19,253 @@ use crate::{
 };
 
 impl ExtentTree {
-    /// Ensures the range is allocated and initialized, allocating zeroed blocks
-    /// for holes and zeroing existing unwritten ranges. Initialized mappings
-    /// are preserved; earlier successful updates remain if a later update fails.
-    #[cfg(ktest)]
-    pub(in block_mapping) fn allocate_range_blocks(
-        &mut self,
-        fs: &Ext4,
-        start: usize,
-        end: usize,
-    ) -> Result<()> {
-        self.allocate_range(fs, start, end, AllocationMode::Initialized)
-    }
-
     pub(in block_mapping) fn allocate_range(
         &mut self,
-        fs: &Ext4,
+        update: &mut MetadataUpdate<'_>,
         start: usize,
         end: usize,
         mode: AllocationMode,
-    ) -> Result<()> {
-        let unwritten = mode == AllocationMode::Unwritten;
+    ) -> Result<MappingChange> {
         if end as u128 > u128::from(Iblock::MAX) || start > end {
             return Err(errno!(EINVAL, "invalid logical allocation range"));
         }
-        let (start, end) = (start as Iblock, end as Iblock);
-        if self.lookup_cache.lock().covers_initialized(start..end) {
-            return Ok(());
+        let mut change = MappingChange::Unchanged;
+        let mut current = start as Iblock;
+        while current < end as Iblock {
+            let (next, effect) = self.allocate_run(update, current, end as Iblock, mode)?;
+            if effect == MappingChange::Changed {
+                change = effect;
+            }
+            current = next;
         }
-        let mut current = start;
-        while current < end {
-            match self.lookup_mapping_range(fs, current, end)? {
-                ExtentMappingRange::Mapped { logical, extent } => {
-                    if !unwritten && extent.is_unwritten() {
-                        let bid = extent.physical_block(current);
-                        zero_new_blocks(fs, &(bid..bid + (logical.end - current)))?;
-                        self.mark_written(fs, current as usize, logical.end as usize)?;
-                    }
-                    current = logical.end;
+        Ok(change)
+    }
+
+    /// Prepares at most one insertion or unwritten conversion. A short physical
+    /// allocation ends the run even if the logical hole continues.
+    pub(in block_mapping) fn allocate_run(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        current: Iblock,
+        end: Iblock,
+        mode: AllocationMode,
+    ) -> Result<(Iblock, MappingChange)> {
+        let fs = update.fs;
+        let unwritten = mode == AllocationMode::Unwritten;
+        if self.lookup_cache.lock().covers_initialized(current..end) {
+            return Ok((end, MappingChange::Unchanged));
+        }
+        match self.lookup_mapping_range(fs, current, end)? {
+            ExtentMappingRange::Mapped { logical, extent } => {
+                if !unwritten && extent.is_unwritten() {
+                    let bid = extent.physical_block(current);
+                    zero_new_blocks(fs, &(bid..bid + (logical.end - current)))?;
+                    self.mark_written(update, current as usize, logical.end as usize)?;
+                    return Ok((logical.end, MappingChange::Changed));
                 }
-                ExtentMappingRange::Hole(hole) => {
-                    let path = self.lookup_path(fs, current)?;
-                    let NodeEntries::Leaf(entries) = &path.levels.last().unwrap().node.entries
-                    else {
-                        unreachable!()
-                    };
-                    let predecessor = entries
-                        .partition_point(|extent| extent.logical_end() <= u64::from(current));
-                    let goal = predecessor
-                        .checked_sub(1)
-                        .map(|slot| entries[slot].start() + u32::from(entries[slot].len()))
-                        .unwrap_or_else(|| {
-                            *self
-                                .allocation_goal
-                                .get_or_insert_with(|| fs.extent_allocation_goal())
-                        });
-                    let mut update = PreparedUpdate::new(
-                        fs,
-                        (*path.levels[0].node).clone(),
-                        self.raw_block_ptrs.sector_count,
-                    );
-                    let max_len = if unwritten {
-                        MAX_UNWRITTEN_EXTENT_LEN
-                    } else {
-                        MAX_INITIALIZED_EXTENT_LEN
-                    };
-                    let data = update
-                        .allocations
-                        .allocate((hole.end - current).min(u32::from(max_len)), Some(goal))?;
-                    if !unwritten {
-                        zero_new_blocks(fs, &data)?;
-                    }
-                    let extent = Extent::new(current, (data.end - data.start) as u16, data.start)
-                        .with_unwritten(unwritten);
-                    let mut node = (*path.levels.last().unwrap().node).clone();
-                    let NodeEntries::Leaf(entries) = &mut node.entries else {
-                        unreachable!()
-                    };
-                    let at = entries.partition_point(|e| e.block() < extent.block());
-                    entries.insert(at, extent);
-                    merge_adjacent_extents(entries);
-                    self.finish_leaf_update(&path, &mut update, node)?;
-                    let update_end = current
-                        .checked_add(u32::from(extent.len()))
-                        .ok_or_else(|| errno!(EINVAL, "extent logical range overflow"))?;
-                    update.invalidated = current..update_end;
-                    update.account(self.raw_block_ptrs.sector_count)?;
-                    self.accept_update(update)?;
-                    current = update_end;
+                Ok((logical.end, MappingChange::Unchanged))
+            }
+            ExtentMappingRange::Hole(hole) => {
+                let mut path = self.lookup_path(fs, current)?;
+                let NodeEntries::Leaf(entries) = &path.levels.last().unwrap().node.entries else {
+                    unreachable!()
+                };
+                let predecessor =
+                    entries.partition_point(|extent| extent.logical_end() <= u64::from(current));
+                let goal = predecessor
+                    .checked_sub(1)
+                    .map(|slot| entries[slot].start() + u32::from(entries[slot].len()))
+                    .unwrap_or_else(|| {
+                        *self
+                            .allocation_goal
+                            .get_or_insert_with(|| fs.extent_allocation_goal())
+                    });
+                let mut pending = PendingExtentUpdate::new(
+                    update,
+                    path.levels[0].node.clone(),
+                    self.raw_block_ptrs.sector_count,
+                );
+                let max_len = if unwritten {
+                    MAX_UNWRITTEN_EXTENT_LEN
+                } else {
+                    MAX_INITIALIZED_EXTENT_LEN
+                };
+                let data =
+                    pending.allocate((hole.end - current).min(u32::from(max_len)), Some(goal))?;
+                if !unwritten {
+                    zero_new_blocks(fs, &data)?;
+                }
+                let extent = Extent::new(current, (data.end - data.start) as u16, data.start)
+                    .with_unwritten(unwritten);
+
+                let NodeEntries::Leaf(entries) = &mut path.levels.last_mut().unwrap().node.entries
+                else {
+                    unreachable!()
+                };
+                let at = entries.partition_point(|e| e.block() < extent.block());
+                entries.insert(at, extent);
+                merge_adjacent_extents(entries);
+                Self::finish_leaf_update(path, &mut pending)?;
+                let update_end = current
+                    .checked_add(u32::from(extent.len()))
+                    .ok_or_else(|| errno!(EINVAL, "extent logical range overflow"))?;
+                pending.invalidated_range = current..update_end;
+                pending.account(self.raw_block_ptrs.sector_count)?;
+                self.accept_update(pending)?;
+                Ok((update_end, MappingChange::Changed))
+            }
+        }
+    }
+
+    /// Publishes only initialized intervals after their data I/O has completed.
+    pub(in block_mapping) fn mark_written(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        start: usize,
+        end: usize,
+    ) -> Result<()> {
+        let fs = update.fs;
+        if start > end || end as u128 > u128::from(Iblock::MAX) {
+            return Err(errno!(EINVAL, "invalid logical conversion range"));
+        }
+        let mut current = start as u64;
+        while current < end as u64 {
+            let mut path = self.lookup_path(fs, current as Iblock)?;
+
+            let NodeEntries::Leaf(entries) = &mut path.levels.last_mut().unwrap().node.entries
+            else {
+                unreachable!()
+            };
+            let Some(at) = entries.iter().position(|e| e.covers(current as Iblock)) else {
+                return Err(errno!(EIO, "unmapped range during unwritten conversion"));
+            };
+            let extent = entries[at];
+            let stop = extent.logical_end().min(end as u64);
+            if extent.is_unwritten() {
+                let mut replacement = Vec::new();
+                if u64::from(extent.block()) < current {
+                    replacement.push(extent.slice(extent.block(), current));
+                }
+                replacement.push(extent.slice(current as Iblock, stop).with_unwritten(false));
+                if stop < extent.logical_end() {
+                    replacement.push(extent.slice(stop as Iblock, extent.logical_end()));
+                }
+                entries.splice(at..at + 1, replacement);
+                merge_adjacent_extents(entries);
+                let mut pending = PendingExtentUpdate::new(
+                    update,
+                    path.levels[0].node.clone(),
+                    self.raw_block_ptrs.sector_count,
+                );
+                Self::finish_leaf_update(path, &mut pending)?;
+                pending.invalidated_range = current as Iblock..stop as Iblock;
+                pending.account(self.raw_block_ptrs.sector_count)?;
+                self.accept_update(pending)?;
+            }
+            current = stop;
+        }
+        Ok(())
+    }
+
+    /// Removes only the suffix subtrees intersecting the new end.
+    /// Preparation errors leave the mapping unchanged; release errors after
+    /// acceptance leave the new mapping dirty and may leave blocks allocated.
+    pub(in block_mapping) fn truncate_to_byte_len(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        new_size: usize,
+    ) -> Result<()> {
+        let mut budget = TruncateBudget::new(update, InodeType::File);
+        let pending = self.prepare_truncate(update, new_size, &mut budget)?;
+        if budget.progress == TruncateProgress::More {
+            return Err(errno!(
+                E2BIG,
+                "mapping cleanup requires another transaction"
+            ));
+        }
+        self.commit_truncate(pending, InodeType::File)
+    }
+
+    /// Builds and validates a candidate without changing mappings or freeing blocks.
+    pub(in block_mapping) fn prepare_truncate<'a, 'fs>(
+        &self,
+        update: &'a mut MetadataUpdate<'fs>,
+        new_size: usize,
+        budget: &mut TruncateBudget,
+    ) -> Result<Option<PendingExtentUpdate<'a, 'fs>>> {
+        let fs = update.fs;
+        let keep = new_size.div_ceil(BLOCK_SIZE) as u64;
+        if keep >= u64::from(Iblock::MAX) {
+            return Ok(None);
+        }
+        let root = self.root_node(fs)?;
+        root.validate_bounds(0, u64::from(Iblock::MAX), true)?;
+        let mut pending =
+            PendingExtentUpdate::new(update, root.clone(), self.raw_block_ptrs.sector_count);
+        pending.invalidated_range = keep as Iblock..Iblock::MAX;
+        let result = Self::prune_node(
+            &root,
+            0..u64::from(Iblock::MAX),
+            true,
+            keep,
+            &mut pending,
+            budget,
+        )?;
+        if budget.progress == TruncateProgress::More && pending.blocks_to_free.is_empty() {
+            return Err(errno!(E2BIG, "insufficient credits for one extent path"));
+        }
+        pending.root = match result {
+            PruneResult::Unchanged => return Ok(None),
+            PruneResult::Removed => ExtentNode {
+                depth: 0,
+                capacity: INLINE_NODE_CAPACITY,
+                entries: NodeEntries::Leaf(Vec::new()),
+            },
+            PruneResult::Replaced(root) => root,
+        };
+        while let NodeEntries::Index(entries) = &pending.root.entries {
+            // Collapsing the root is optional. It can retire an additional
+            // node from a subtree that was untouched by pruning.
+            if entries.len() != 1 || budget.remaining < TruncateBudget::NODE_CREDITS {
+                break;
+            }
+            let bid = entries[0].leaf();
+            let child = match pending.nodes.get(&bid) {
+                Some(node) => node.clone(),
+                None => ExtentNode::load(fs, bid, pending.root.depth - 1)?,
+            };
+            if child.len() > INLINE_NODE_CAPACITY {
+                break;
+            }
+            pending.root = child;
+            pending.root.capacity = INLINE_NODE_CAPACITY;
+            budget.take_node();
+            pending.retire_node(bid);
+        }
+        pending.account(self.raw_block_ptrs.sector_count)?;
+        pending.validate_and_reserve_node_pages()?;
+        Ok(Some(pending))
+    }
+
+    /// Publishes a prepared truncation. A failure to free retired blocks
+    /// after publication leaves the shorter mapping in effect.
+    pub(in block_mapping) fn commit_truncate(
+        &mut self,
+        pending: Option<PendingExtentUpdate<'_, '_>>,
+        type_: InodeType,
+    ) -> Result<()> {
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        if type_ == InodeType::Dir && pending.update.is_journaled() {
+            // Directory data is metadata too. Node revokes are deduplicated.
+            for range in &pending.blocks_to_free {
+                for bid in range.clone() {
+                    pending.update.retire_metadata_block(bid)?;
                 }
             }
         }
-        Ok(())
+        self.accept_validated_update(pending)
     }
 
     /// Stages changed nodes, propagating only new indexes or changed first keys.
@@ -177,142 +333,31 @@ impl ExtentTree {
         Ok(())
     }
 
-    /// Publishes only initialized intervals after their data I/O has completed.
-    pub(in block_mapping) fn mark_written(
-        &mut self,
-        fs: &Ext4,
-        start: usize,
-        end: usize,
-    ) -> Result<()> {
-        if start > end || end as u128 > u128::from(Iblock::MAX) {
-            return Err(errno!(EINVAL, "invalid logical conversion range"));
-        }
-        let mut current = start as u64;
-        while current < end as u64 {
-            let path = self.lookup_path(fs, current as Iblock)?;
-            let mut node = (*path.levels.last().unwrap().node).clone();
-            let NodeEntries::Leaf(entries) = &mut node.entries else {
-                unreachable!()
-            };
-            let Some(at) = entries.iter().position(|e| e.covers(current as Iblock)) else {
-                return Err(errno!(EIO, "unmapped range during unwritten conversion"));
-            };
-            let extent = entries[at];
-            let stop = extent.logical_end().min(end as u64);
-            if extent.is_unwritten() {
-                let mut replacement = Vec::new();
-                if u64::from(extent.block()) < current {
-                    replacement.push(extent.slice(extent.block(), current));
-                }
-                replacement.push(extent.slice(current as Iblock, stop).with_unwritten(false));
-                if stop < extent.logical_end() {
-                    replacement.push(extent.slice(stop as Iblock, extent.logical_end()));
-                }
-                entries.splice(at..at + 1, replacement);
-                merge_adjacent_extents(entries);
-                let mut update = PreparedUpdate::new(
-                    fs,
-                    (*path.levels[0].node).clone(),
-                    self.raw_block_ptrs.sector_count,
-                );
-                self.finish_leaf_update(&path, &mut update, node)?;
-                update.invalidated = current as Iblock..stop as Iblock;
-                update.account(self.raw_block_ptrs.sector_count)?;
-                self.accept_update(update)?;
-            }
-            current = stop;
-        }
-        Ok(())
-    }
-
-    /// Removes only the suffix subtrees intersecting the new end.
-    /// Preparation errors leave the mapping unchanged; release errors after
-    /// acceptance leave the new mapping dirty and may leave blocks allocated.
-    pub(in block_mapping) fn truncate_to_byte_len(
-        &mut self,
-        fs: &Ext4,
-        new_size: usize,
-    ) -> Result<()> {
-        let update = self.prepare_truncate(fs, new_size)?;
-        self.commit_truncate(update)
-    }
-
-    /// Publishes a validated candidate; only retired-block cleanup can fail.
-    pub(in block_mapping) fn commit_truncate(
-        &mut self,
-        update: Option<PreparedUpdate<'_>>,
-    ) -> Result<()> {
-        match update {
-            Some(update) => self.accept_validated_update(update),
-            None => Ok(()),
-        }
-    }
-
-    /// Builds and validates a candidate without changing mappings or freeing blocks.
-    pub(in block_mapping) fn prepare_truncate<'a>(
-        &self,
-        fs: &'a Ext4,
-        new_size: usize,
-    ) -> Result<Option<PreparedUpdate<'a>>> {
-        let keep = new_size.div_ceil(BLOCK_SIZE) as u64;
-        if keep >= u64::from(Iblock::MAX) {
-            return Ok(None);
-        }
-        let root = self.root_node(fs)?;
-        root.validate_bounds(0, u64::from(Iblock::MAX), true)?;
-        let mut update = PreparedUpdate::new(fs, (*root).clone(), self.raw_block_ptrs.sector_count);
-        update.invalidated = keep as Iblock..Iblock::MAX;
-        let result = self.prune_node(
-            fs,
-            &root,
-            0..u64::from(Iblock::MAX),
-            true,
-            keep,
-            &mut update,
-        )?;
-        update.root = match result {
-            PruneResult::Unchanged => return Ok(None),
-            PruneResult::Removed => ExtentNode {
-                depth: 0,
-                capacity: INLINE_NODE_CAPACITY,
-                entries: NodeEntries::Leaf(Vec::new()),
-            },
-            PruneResult::Replaced(root) => root,
-        };
-        while let NodeEntries::Index(entries) = &update.root.entries {
-            if entries.len() != 1 {
-                break;
-            }
-            let bid = entries[0].leaf();
-            let child = match update.nodes.get(&bid) {
-                Some(node) => node.clone(),
-                None => self.node_cache.load(fs, bid, update.root.depth - 1)?,
-            };
-            if child.len() > INLINE_NODE_CAPACITY {
-                break;
-            }
-            update.root = (*child).clone();
-            update.root.capacity = INLINE_NODE_CAPACITY;
-            update.retire_node(bid);
-        }
-        update.account(self.raw_block_ptrs.sector_count)?;
-        self.validate_update(&update)?;
-        Ok(Some(update))
-    }
-
     fn prune_node(
-        &self,
-        fs: &Ext4,
         node: &ExtentNode,
         bounds: Range<u64>,
         root: bool,
         keep: u64,
-        update: &mut PreparedUpdate<'_>,
+        pending: &mut PendingExtentUpdate<'_, '_>,
+        budget: &mut TruncateBudget,
     ) -> Result<PruneResult> {
         node.validate_bounds(bounds.start, bounds.end, root)?;
         // No candidate is needed for an unchanged node or a fully retired one.
         let entries = match &node.entries {
             NodeEntries::Leaf(entries) => {
+                // Choose a suffix from the right. Keep all unprocessed extents
+                // reachable from the root, including any partially removed run.
+                let mut boundary = keep;
+                for &e in entries.iter().rev().take_while(|e| e.logical_end() > keep) {
+                    let start = e.physical_block(keep.max(u64::from(e.block())) as Iblock);
+                    let end = e.start() + u32::from(e.len());
+                    let cut = budget.take_data(pending.update.fs, start..end);
+                    if cut > start {
+                        boundary = u64::from(e.block()) + u64::from(cut - e.start());
+                        break;
+                    }
+                }
+                let keep = boundary;
                 let first_removed = entries.partition_point(|e| e.logical_end() <= keep);
                 if first_removed == entries.len() {
                     return Ok(PruneResult::Unchanged);
@@ -327,8 +372,8 @@ impl ExtentTree {
                     if len != 0 {
                         kept.push(e.slice(e.block(), u64::from(e.block()) + u64::from(len)));
                     }
-                    update
-                        .retired
+                    pending
+                        .blocks_to_free
                         .push(e.start() + u32::from(len)..e.start() + u32::from(e.len()));
                 }
                 NodeEntries::Leaf(kept)
@@ -336,53 +381,58 @@ impl ExtentTree {
             NodeEntries::Index(entries) => {
                 // Only the child spanning the boundary and its right siblings
                 // can change. Retained subtrees are never loaded.
+                let fs = pending.update.fs;
                 let first = entries
                     .partition_point(|e| u64::from(e.block()) <= keep)
                     .saturating_sub(1);
-                let mut kept: Option<Vec<ExtentIdx>> = None;
-                for (batch_index, indexes) in entries[first..].chunks(READ_BATCH_NODES).enumerate()
-                {
-                    let children = self.node_cache.load_children(fs, indexes, node.depth - 1)?;
-                    for (offset, (&e, child)) in indexes.iter().zip(children).enumerate() {
-                        let i = first + batch_index * READ_BATCH_NODES + offset;
+                let mut nr_kept = entries.len();
+                let mut changed = false;
+                'siblings: for indexes in entries[first..].rchunks(READ_BATCH_NODES) {
+                    let mut batch = IoBatch::with_capacity(indexes.len());
+                    utils::submit_and_wait(&mut batch, |batch| {
+                        for index in indexes {
+                            fs.metadata_cache
+                                .read_page_async(index.leaf() as usize, batch)?;
+                        }
+                        Ok(())
+                    })?;
+                    for &e in indexes.iter().rev() {
+                        if !budget.take_node() {
+                            break 'siblings;
+                        }
+                        let child = ExtentNode::load(fs, e.leaf(), node.depth - 1)?;
                         let end = entries
-                            .get(i + 1)
+                            .get(nr_kept)
                             .map_or(bounds.end, |e| u64::from(e.block()));
-                        let result = self.prune_node(
-                            fs,
+                        let result = Self::prune_node(
                             &child,
                             u64::from(e.block())..end,
                             false,
                             keep,
-                            update,
+                            pending,
+                            budget,
                         )?;
-                        let child = match result {
-                            PruneResult::Unchanged => {
-                                if let Some(kept) = &mut kept {
-                                    kept.push(e);
-                                }
-                                continue;
+                        match result {
+                            PruneResult::Unchanged => break 'siblings,
+                            PruneResult::Removed => {
+                                nr_kept -= 1;
+                                changed = true;
+                                pending.retire_node(e.leaf());
                             }
-                            PruneResult::Removed => None,
-                            PruneResult::Replaced(child) => Some(child),
-                        };
-                        let kept = kept.get_or_insert_with(|| {
-                            let mut kept = Vec::with_capacity(i + usize::from(child.is_some()));
-                            kept.extend_from_slice(&entries[..i]);
-                            kept
-                        });
-                        if let Some(child) = child {
-                            kept.push(ExtentIdx::new(child.first_key().unwrap(), e.leaf()));
-                            update.nodes.insert(e.leaf(), Arc::new(child));
-                        } else {
-                            update.retire_node(e.leaf());
+                            PruneResult::Replaced(child) => {
+                                // A retained child keeps its first key. All
+                                // earlier siblings belong to the retained prefix.
+                                pending.nodes.insert(e.leaf(), child);
+                                changed = true;
+                                break 'siblings;
+                            }
                         }
                     }
                 }
-                let Some(kept) = kept else {
+                if !changed {
                     return Ok(PruneResult::Unchanged);
-                };
-                NodeEntries::Index(kept)
+                }
+                NodeEntries::Index(entries[..nr_kept].to_vec())
             }
         };
         let empty = match &entries {

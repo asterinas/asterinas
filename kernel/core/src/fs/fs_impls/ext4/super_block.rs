@@ -232,8 +232,11 @@ impl TryFrom<RawSuperBlock> for SuperBlock {
         // Unknown compatible bits may be ignored but must survive writeback.
         let feature_compat = FeatureCompatSet::from_bits_retain(sb.feature_compat);
 
-        let allowed_incompat =
+        let mut allowed_incompat =
             FeatureInCompatSet::FILETYPE.bits() | FeatureInCompatSet::EXTENTS.bits();
+        if feature_compat.contains(FeatureCompatSet::HAS_JOURNAL) {
+            allowed_incompat |= FeatureInCompatSet::RECOVER.bits();
+        }
         if (sb.feature_incompat & !allowed_incompat) != 0 {
             return Err(errno!(EINVAL, "unsupported incompat feature"));
         }
@@ -337,9 +340,11 @@ impl SuperBlock {
         let mut metadata_blocks = 1u64;
         let mut upper_limit = (1u64 << 32) - 1;
 
-        // `i_blocks` stores the total 512-byte sector count for data and
-        // indirect metadata. Linux keeps ext2 one filesystem block below the
-        // 32-bit sector accounting limit.
+        // Data and indirect blocks share a 32-bit count of 512-byte sectors.
+        // Round down to whole filesystem blocks before subtracting the
+        // indirect blocks needed to address a fully allocated file.
+        //
+        // Reference: <https://elixir.bootlin.com/linux/v7.0/source/fs/ext2/super.c#L744-L792>
         upper_limit >>= block_size_bits - 9;
 
         max_blocks += 1u64 << (block_size_bits - 2);
@@ -723,7 +728,7 @@ pub(super) enum ErrorsBehavior {
     Panic = 3,
 }
 
-/// OS that created the filesystem (`s_creator_os`).
+/// Operating system that created the filesystem.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
 pub(super) enum OsId {
@@ -734,7 +739,7 @@ pub(super) enum OsId {
     Lites = 4,
 }
 
-/// The ext2 revision level (`s_rev_level`).
+/// Revision of the on-disk filesystem format.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
 pub(super) enum RevLevel {
@@ -921,7 +926,7 @@ mod test {
         assert!(sb.is_backup_group(7));
         assert!(sb.is_backup_group(9)); // 3^2
         assert!(sb.is_backup_group(25)); // 5^2
-        // 2, 4, 6 are not backups with sparse_super.
+        // Sparse superblock backups skip groups 2, 4, and 6.
         assert!(!sb.is_backup_group(2));
         assert!(!sb.is_backup_group(4));
         assert!(!sb.is_backup_group(6));

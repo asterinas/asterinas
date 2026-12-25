@@ -7,7 +7,7 @@
 use ostd::mm::io::util::HasVmReaderWriter;
 use smallvec::SmallVec;
 
-use super::{MappingChange, RawBlockPtrs, TruncateProgress};
+use super::{MappingChange, RawBlockPtrs, TruncateBudget, TruncateProgress};
 use crate::{
     fs::ext4::{fs::Ext4, journal::MetadataUpdate, metadata::MetadataReader, prelude::*},
     vm::page_cache::{CachePageExt, LockedCachePage},
@@ -176,6 +176,138 @@ impl BlockPtrTree {
         let mut guard = self.allocate_blocks(update, indirect_blks, data_blks, &walk)?;
         self.link_allocated_blocks(&mut guard, &walk)?;
         Ok(ResolvedBlockRange::NewlyAllocated(guard.commit()))
+    }
+
+    /// Frees a suffix bottom up. A subtree remains linked until its final
+    /// child has been freed in this or an earlier transaction.
+    pub(super) fn truncate_batch(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        new_size: usize,
+        budget: &mut TruncateBudget,
+    ) -> Result<()> {
+        let keep = new_size.div_ceil(BLOCK_SIZE);
+        let mut roots = self.raw_block_ptrs.block_ptrs;
+        let mut end = 12 + PTRS_PER_BLOCK + PTRS_PER_BLOCK.pow(2) + PTRS_PER_BLOCK.pow(3);
+        for depth in (1..=3).rev() {
+            if keep >= end || budget.progress == TruncateProgress::More {
+                break;
+            }
+            end -= PTRS_PER_BLOCK.pow(depth);
+            let root = &mut roots[11 + depth as usize];
+            if *root != 0
+                && self.trim_indirect(update, budget, *root, depth, keep.saturating_sub(end))?
+            {
+                *root = 0;
+            }
+        }
+        if keep < 12 && budget.progress == TruncateProgress::Complete {
+            self.trim_data_slots(update, budget, &mut roots[keep..12])?;
+        }
+        self.raw_block_ptrs.block_ptrs = roots;
+        Ok(())
+    }
+
+    /// Returns whether the caller can unlink this now-empty indirect block.
+    fn trim_indirect(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        budget: &mut TruncateBudget,
+        bid: Ext4Bid,
+        depth: u32,
+        keep: usize,
+    ) -> Result<bool> {
+        if !budget.take_node() {
+            return Ok(false);
+        }
+        let mut slots = vec![0u32; PTRS_PER_BLOCK];
+        self.lock_indirect_block(bid)?
+            .0
+            .read_bytes(0, slots.as_mut_bytes())?;
+        if depth == 1 {
+            self.trim_data_slots(update, budget, &mut slots[keep..])?;
+        } else {
+            let span = PTRS_PER_BLOCK.pow(depth - 1);
+            for i in (keep / span..PTRS_PER_BLOCK).rev() {
+                if budget.progress == TruncateProgress::More {
+                    break;
+                }
+                if slots[i] != 0
+                    && self.trim_indirect(
+                        update,
+                        budget,
+                        slots[i],
+                        depth - 1,
+                        keep.saturating_sub(i * span),
+                    )?
+                {
+                    slots[i] = 0;
+                }
+            }
+        }
+        if slots.iter().all(|&slot| slot == 0) {
+            update.retire_metadata_block(bid)?;
+            self.release_range(update, bid..bid + 1)?;
+            return Ok(true);
+        }
+        self.edit_indirect(update, self.lock_indirect_block(bid)?, |block| {
+            Ok(block.0.write_bytes(0, slots.as_bytes())?)
+        })?;
+        Ok(false)
+    }
+
+    /// Groups adjacent data pointers so a contiguous leaf costs one bitmap
+    /// and descriptor per group, independently of the number of pointers.
+    fn trim_data_slots(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        budget: &mut TruncateBudget,
+        slots: &mut [Ext4Bid],
+    ) -> Result<()> {
+        let mut end = slots.len();
+        while end != 0 && budget.progress == TruncateProgress::Complete {
+            if slots[end - 1] == 0 {
+                end -= 1;
+                continue;
+            }
+            let mut first = end - 1;
+            while first > 0 && slots[first - 1] != 0 && slots[first - 1] == slots[first] - 1 {
+                first -= 1;
+            }
+            let range = update
+                .fs
+                .validate_data_range(slots[first], (end - first) as u32)?;
+            let start = budget.take_data(update.fs, range.clone());
+            if start == range.end {
+                break;
+            }
+            if budget.type_ == InodeType::Dir {
+                for bid in start..range.end {
+                    update.retire_metadata_block(bid)?;
+                }
+            }
+            self.release_range(update, start..range.end)?;
+            let cut = first + (start - range.start) as usize;
+            slots[cut..end].fill(0);
+            end = cut;
+        }
+        Ok(())
+    }
+
+    fn release_range(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        range: Range<Ext4Bid>,
+    ) -> Result<()> {
+        let blocks = range.end - range.start;
+        let sectors = self
+            .raw_block_ptrs
+            .sector_count
+            .checked_sub(blocks * SECTORS_PER_BLOCK)
+            .ok_or_else(|| errno!(EUCLEAN, "invalid indirect block accounting"))?;
+        update.free_blocks(range.start, blocks)?;
+        self.raw_block_ptrs.sector_count = sectors;
+        Ok(())
     }
 
     /// Frees blocks beyond the new file length on a best-effort basis.
