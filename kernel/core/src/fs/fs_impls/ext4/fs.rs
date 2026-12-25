@@ -215,6 +215,26 @@ impl Ext4 {
         Ok(ext2)
     }
 
+    /// Adds the journal's sorted physical ranges to the affected block groups.
+    pub(super) fn reserve_journal_blocks(&mut self, mut ranges: &[Range<Ext4Bid>]) -> Result<()> {
+        for group in &mut self.block_groups {
+            let Some(first) = ranges.first() else {
+                break;
+            };
+            if first.start > group.last_block() {
+                continue;
+            }
+            let end = group.last_block() + 1;
+            let count = ranges.partition_point(|range| range.start < end);
+            group.add_system_zones(&ranges[..count])?;
+            // Keep a crossing extent for the next group as well.
+            let consumed = ranges[..count].partition_point(|range| range.end <= end);
+            ranges = &ranges[consumed..];
+        }
+        debug_assert!(ranges.is_empty());
+        Ok(())
+    }
+
     /// Returns the block device.
     pub(super) fn block_device(&self) -> &dyn BlockDevice {
         self.block_device.as_ref()
@@ -865,6 +885,36 @@ mod test {
             } else {
                 mounted.root_inode().unwrap();
             }
+        }
+    }
+
+    #[ktest]
+    fn mount_rejects_overlapping_group_metadata() {
+        clocks::init_for_ktest();
+        let mut f = ExtFixtureBuilder::new(2, 256)
+            .with_mount_flavor(MountFlavor::Ext4)
+            .build()
+            .unwrap();
+
+        // Each target is already allocated, so checking the block bitmap alone
+        // cannot distinguish it from a valid inode bitmap.
+        for group_idx in 0..2 {
+            let desc = f.descs[group_idx];
+            for bid in [
+                desc.block_bitmap_bid,
+                desc.inode_table_bid + f.sb.nr_inode_table_blocks_per_group() - 1,
+                f.sb.bid(group_idx),
+                f.sb.group_descriptors_bid(group_idx),
+            ] {
+                f.descs[group_idx].inode_bitmap_bid = bid;
+                f.disk.write_group_desc_table(&f.sb, &f.descs);
+                assert_errno!(
+                    Ext4::open(f.disk.clone(), FsFlags::empty(), MountFlavor::Ext4, None),
+                    Errno::EINVAL,
+                    "group {group_idx}, inode bitmap block {bid}"
+                );
+            }
+            f.descs[group_idx] = desc;
         }
     }
 

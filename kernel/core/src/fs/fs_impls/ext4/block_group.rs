@@ -139,7 +139,7 @@ impl BlockGroup {
             group_desc.inode_bitmap_bid..group_desc.inode_bitmap_bid + 1,
             group_desc.inode_table_bid
                 ..group_desc.inode_table_bid + nr_inode_table_blocks_per_group,
-        ]);
+        ])?;
         Ok(group)
     }
 
@@ -410,6 +410,38 @@ impl BlockGroup {
         }
         metadata.desc.free_blocks_count = new_free;
         Ok(u32::from(nr_blocks_to_free))
+    }
+
+    /// Reserves the portions of `ranges` that fall in this group.
+    ///
+    /// Distinct metadata structures must not share a page in the metadata cache.
+    /// The zones become immutable before ordinary inodes can cache mappings.
+    pub(super) fn add_system_zones(&mut self, ranges: &[Range<Ext4Bid>]) -> Result<()> {
+        let start = self.first_block;
+        let end = self.last_block + 1;
+        self.system_zones.extend(
+            ranges
+                .iter()
+                .map(|range| range.start.max(start)..range.end.min(end))
+                .filter(|range| !range.is_empty()),
+        );
+        self.system_zones.sort_unstable_by_key(|zone| zone.start);
+        if self
+            .system_zones
+            .windows(2)
+            .any(|pair| pair[0].end > pair[1].start)
+        {
+            return Err(errno!(EINVAL, "overlapping block group metadata"));
+        }
+
+        self.system_zones.dedup_by(|next, prev| {
+            if next.start != prev.end {
+                return false;
+            }
+            prev.end = next.end;
+            true
+        });
+        Ok(())
     }
 
     /// Checks address bounds and protected metadata without scanning allocation bits.
