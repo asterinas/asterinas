@@ -45,8 +45,10 @@ fn check_offset_and_len(offset: i64, len: i64, ctx: &Context) -> Result<()> {
             "offset is less than 0, or len is less than or equal to 0"
         ));
     }
+    // A range that wraps around is beyond any possible file size, which Linux
+    // reports as `EFBIG`.
     if offset.checked_add(len).is_none() {
-        return Err(errno!(EINVAL, "offset+len has overflowed"));
+        return Err(errno!(EFBIG, "offset+len exceeds the maximum file size"));
     }
 
     let max_file_size = {
