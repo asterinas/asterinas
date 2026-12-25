@@ -273,7 +273,12 @@ pub(super) fn make_valid_super_block(nr_block_groups: u32) -> SuperBlock {
 }
 
 pub(super) fn make_valid_group_desc(sb: &SuperBlock, group_idx: usize) -> RawBlockGroup {
-    let first = sb.group_first_block_no(group_idx);
+    // The primary and backup tables share the metadata cache with the bitmaps.
+    let first = if sb.has_super_block(group_idx) {
+        sb.group_descriptors_bid(group_idx) + sb.group_descriptor_blocks_count()
+    } else {
+        sb.group_first_block_no(group_idx)
+    };
     RawBlockGroup {
         block_bitmap_bid: first,
         inode_bitmap_bid: first + 1,
@@ -392,22 +397,13 @@ pub(super) struct Group0Layout {
 }
 
 pub(super) fn group0_layout(sb: &SuperBlock) -> Group0Layout {
-    let sb_bid = sb.bid(0);
     let group_desc_bid = sb.group_descriptors_bid(0);
-
-    let skip_reserved = |mut b: u32| -> u32 {
-        while b == sb_bid || b == group_desc_bid {
-            b += 1;
-        }
-        b
-    };
-
-    let mut next = skip_reserved(sb.group_first_block_no(0));
-    let block_bitmap_bid = next;
-    next = skip_reserved(next + 1);
-    let inode_bitmap_bid = next;
-    next = skip_reserved(next + 1);
-    let inode_table_bid = next;
+    let RawBlockGroup {
+        block_bitmap_bid,
+        inode_bitmap_bid,
+        inode_table_bid,
+        ..
+    } = make_valid_group_desc(sb, 0);
     let first_data_bid = inode_table_bid + sb.nr_inode_table_blocks_per_group();
 
     Group0Layout {
@@ -554,6 +550,15 @@ type PreparedFixture = (
 );
 
 impl ExtFixture {
+    /// Force the next metadata lookup to observe a fixture edit or a device error.
+    pub(super) fn evict_metadata(&self, bid: u32) {
+        let start = bid as usize * BLOCK_SIZE;
+        self.fs
+            .metadata_cache
+            .evict_range(start..start + BLOCK_SIZE)
+            .unwrap();
+    }
+
     pub(super) fn root(&self) -> Arc<Inode> {
         self.fs.read_inode(ROOT_INO).unwrap()
     }
@@ -689,10 +694,6 @@ impl ExtFixtureBuilder {
 
         let layout = group0_layout(&sb);
         validate_group0_layout(&sb, &layout)?;
-        descs[0].block_bitmap_bid = layout.block_bitmap_bid;
-        descs[0].inode_bitmap_bid = layout.inode_bitmap_bid;
-        descs[0].inode_table_bid = layout.inode_table_bid;
-
         if let Some(counts) = &self.group_free_blocks {
             for (desc, count) in descs.iter_mut().zip(counts) {
                 desc.free_blocks_count = *count;
@@ -725,25 +726,16 @@ impl ExtFixtureBuilder {
         group_idx: usize,
     ) {
         let first = sb.group_first_block_no(group_idx);
-        let last = sb.group_last_block_no(group_idx);
-
+        // Reserve any superblock and descriptor table before the bitmaps.
+        for bit in 0..desc.block_bitmap_bid - first {
+            set_bit_lsb0(bitmap, bit as usize);
+        }
         set_bit_lsb0(bitmap, (desc.block_bitmap_bid - first) as usize);
         set_bit_lsb0(bitmap, (desc.inode_bitmap_bid - first) as usize);
 
         let nr_inode_table_blocks_per_group = sb.nr_inode_table_blocks_per_group();
         for i in 0..nr_inode_table_blocks_per_group {
             set_bit_lsb0(bitmap, (desc.inode_table_bid + i - first) as usize);
-        }
-
-        if group_idx == 0 {
-            let sb_bid = sb.bid(0);
-            if sb_bid >= first && sb_bid <= last {
-                set_bit_lsb0(bitmap, (sb_bid - first) as usize);
-            }
-            let group_desc_bid = sb.group_descriptors_bid(0);
-            if group_desc_bid >= first && group_desc_bid <= last {
-                set_bit_lsb0(bitmap, (group_desc_bid - first) as usize);
-            }
         }
     }
 

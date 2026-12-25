@@ -3,7 +3,7 @@
 use ostd::prelude::ktest;
 
 use super::{
-    ExtentTree, RawBlockPtrs, SECTORS_PER_BLOCK,
+    AllocationMode, ExtentTree, RawBlockPtrs, SECTORS_PER_BLOCK,
     mutation::ZERO_BATCH_BLOCKS,
     node::{
         ENTRY_SIZE, EXTENT_MAGIC, Extent, ExtentNode, NodeEntries, RawExtent, RawExtentHeader,
@@ -89,14 +89,13 @@ fn extent_lookup_visits_only_selected_path() {
     write_leaf(&f.disk, 40, 0, 41);
     // An unreadable sibling must not affect a query in the first leaf.
     f.disk.fail_read_block(Some(42));
-    let mut tree =
-        ExtentTree::new(RawBlockPtrs::new(24, index_root(&[(0, 40), (100, 42)]))).unwrap();
+    let tree = ExtentTree::new(RawBlockPtrs::new(24, index_root(&[(0, 40), (100, 42)]))).unwrap();
     let reads = f.disk.block_reads(40);
     assert_eq!(tree.lookup_readable_block(&f.fs, 0).unwrap(), Some(41));
     assert_eq!(f.disk.block_reads(40) - reads, 1);
     assert_eq!(f.disk.block_reads(42), 0);
     tree.lookup_mapping_range(&f.fs, 1, 100).unwrap();
-    tree.node_cache.remove(40);
+    f.evict_metadata(40);
     f.disk.fail_read_block(Some(40));
     assert_eq!(tree.lookup_readable_block(&f.fs, 0).unwrap(), Some(41));
     assert_eq!(tree.lookup_readable_block(&f.fs, 1).unwrap(), None);
@@ -128,12 +127,16 @@ fn extent_lookup_bounds_holes_and_checks_parent_keys() {
     );
     let limit = u32::MAX as usize;
     tree.allocate_range_blocks(&f.fs, limit - 1, limit).unwrap();
-    tree.mark_written(&f.fs, limit - 1, limit).unwrap();
+    tree.mark_written(&mut f.fs.unjournaled_update(), limit - 1, limit)
+        .unwrap();
     assert_errno!(
         tree.allocate_range_blocks(&f.fs, limit, limit + 1),
         Errno::EINVAL
     );
-    assert_errno!(tree.mark_written(&f.fs, limit, limit + 1), Errno::EINVAL);
+    assert_errno!(
+        tree.mark_written(&mut f.fs.unjournaled_update(), limit, limit + 1),
+        Errno::EINVAL
+    );
     assert_errno!(tree.lookup_readable_block(&f.fs, u32::MAX), Errno::EINVAL);
     assert_errno!(tree.lookup_mapping_range(&f.fs, 100, 100), Errno::EINVAL);
     assert_errno!(tree.lookup_mapping_range(&f.fs, 101, 100), Errno::EINVAL);
@@ -148,56 +151,56 @@ fn extent_lookup_bounds_holes_and_checks_parent_keys() {
 }
 
 #[ktest]
-fn extent_node_cache_retains_failed_writeback() {
-    use super::{cache::ExtentNodeCache, node::ExtentNode};
-
+fn extent_pages_retain_failed_writeback() {
     let f = extent_fixture_builder(2, 2048).build().unwrap();
     write_leaf(&f.disk, 40, 0, 41);
-    let mut cache = ExtentNodeCache::new();
-    let node = cache.load(&f.fs, 40, 0).unwrap();
-    cache.load(&f.fs, 40, 0).unwrap();
-    assert_eq!(f.disk.block_reads(40), 1);
+    let mut tree = ExtentTree::new(RawBlockPtrs::new(16, index_root(&[(0, 40)]))).unwrap();
+    assert_eq!(tree.lookup_readable_block(&f.fs, 0).unwrap(), Some(41));
     let changed = inline_root(leaf_header(1), &[RawExtent::new(0, 1, 42)]);
-    cache.stage(40, Arc::new(ExtentNode::parse(changed.as_bytes()).unwrap()));
-    let sibling = Arc::new(ExtentNode::parse(changed.as_bytes()).unwrap());
-    cache.stage(80, sibling);
     let parent = index_root(&[(0, 40)]);
-    cache.stage(81, Arc::new(ExtentNode::parse(parent.as_bytes()).unwrap()));
+    for (bid, raw) in [(40, changed), (80, changed), (81, parent)] {
+        let node = ExtentNode::parse(raw.as_bytes()).unwrap();
+        let page = if bid == 40 {
+            f.fs.lock_metadata_page(bid).unwrap()
+        } else {
+            f.fs.lock_new_metadata_page(bid).unwrap()
+        };
+        node.write_page(&page);
+        page.set_managed_dirty();
+        tree.dirty_nodes.insert(bid, node.depth);
+    }
     f.disk.fail_write_block(Some(40));
-    assert!(cache.sync(&f.fs).is_err());
-    assert!(cache.is_dirty());
+    assert!(tree.sync_metadata(&f.fs).is_err());
+    assert!(!tree.dirty_nodes.is_empty());
     // Submit siblings before waiting, even when one completes with an
     // error. A failed child batch must not submit its parent level.
     assert_eq!(f.disk.block_writes(80), 1);
     assert_eq!(f.disk.block_writes(81), 0);
-    assert_eq!(
-        cache.load(&f.fs, 40, 0).unwrap().first_key(),
-        node.first_key()
-    );
-    // Clean-cache pressure must not evict authoritative dirty versions.
-    for bid in 43..78 {
-        write_leaf(&f.disk, bid, 0, 41);
-        cache.load(&f.fs, bid, 0).unwrap();
-    }
-    let dirty_node = cache.load(&f.fs, 40, 0).unwrap();
+    f.evict_metadata(40);
+    let dirty_node = ExtentNode::load(f.fs.as_ref(), 40, 0).unwrap();
     let NodeEntries::Leaf(entries) = &dirty_node.entries else {
         unreachable!()
     };
     assert_eq!(entries[0].start(), 42);
     assert_eq!(f.disk.block_reads(40), 1);
     f.disk.fail_write_block(None);
-    cache.sync(&f.fs).unwrap();
-    assert!(!cache.is_dirty());
+    tree.sync_metadata(&f.fs).unwrap();
+    assert!(tree.dirty_nodes.is_empty());
     assert_eq!(f.disk.block_writes(40), 2);
     // Retain the entire failed batch for conservative retry.
     assert_eq!(f.disk.block_writes(80), 2);
     assert_eq!(f.disk.block_writes(81), 1);
-    for bid in 43..78 {
-        write_leaf(&f.disk, bid, 0, 41);
-        cache.load(&f.fs, bid, 0).unwrap();
-    }
-    cache.load(&f.fs, 40, 0).unwrap();
+    let reloaded = ExtentNode::load(f.fs.as_ref(), 40, 0).unwrap();
+    assert_eq!(f.disk.block_reads(40), 1);
+    f.evict_metadata(40);
+    let from_disk = ExtentNode::load(f.fs.as_ref(), 40, 0).unwrap();
     assert_eq!(f.disk.block_reads(40), 2);
+    for node in [reloaded, from_disk] {
+        let NodeEntries::Leaf(entries) = &node.entries else {
+            unreachable!()
+        };
+        assert_eq!(entries[0].start(), 42);
+    }
 }
 
 #[ktest]
@@ -213,12 +216,13 @@ fn extent_status_and_last_lookup_track_mutations() {
     tree.allocate_range_blocks(&f.fs, 10, 11).unwrap();
     assert!(tree.lookup_cache.lock().lookup(2, 3).is_some());
 
-    tree.truncate_to_byte_len(&f.fs, 0).unwrap();
+    let mut update = f.fs.unjournaled_update();
+    tree.truncate_to_byte_len(&mut update, 0).unwrap();
     assert_eq!(tree.lookup_readable_block(&f.fs, 2).unwrap(), None);
-    let occupied = f.fs.alloc_blocks(1, old).unwrap();
+    let occupied = update.alloc_blocks(1, old).unwrap();
     tree.allocate_range_blocks(&f.fs, 2, 3).unwrap();
     assert_ne!(tree.lookup_readable_block(&f.fs, 2).unwrap(), Some(old));
-    f.fs.free_blocks(occupied.start, 1).unwrap();
+    update.free_blocks(occupied.start, 1).unwrap();
 }
 
 #[ktest]
@@ -253,7 +257,7 @@ fn extent_non_rightmost_split_leaves_sibling_unread_and_unwritten() {
     let NodeEntries::Index(indexes) = root.entries else {
         unreachable!()
     };
-    let right = tree.node_cache.load(&f.fs, indexes[1].leaf(), 0).unwrap();
+    let right = ExtentNode::load(f.fs.as_ref(), indexes[1].leaf(), 0).unwrap();
     assert_eq!(right.capacity, (BLOCK_SIZE - ENTRY_SIZE) / ENTRY_SIZE);
     assert_eq!(tree.lookup_readable_block(&f.fs, 0).unwrap(), Some(41));
     assert!(tree.lookup_readable_block(&f.fs, 2).unwrap().is_some());
@@ -298,7 +302,8 @@ fn extent_leaf_updates_propagate_only_changed_parent_indexes() {
     let sectors = 4 * SECTORS_PER_BLOCK;
     let mut tree = ExtentTree::new(RawBlockPtrs::new(sectors, root)).unwrap();
     // Converting part of the leaf changes neither its first key nor accounting.
-    tree.mark_written(&f.fs, 10, 11).unwrap();
+    tree.mark_written(&mut f.fs.unjournaled_update(), 10, 11)
+        .unwrap();
     f.disk.fail_write_block(Some(40));
     tree.sync_metadata(&f.fs).unwrap();
     assert_eq!(f.disk.block_writes(40), 0);
@@ -441,7 +446,7 @@ fn extent_truncate_batches_suffix_reads_without_touching_retained_subtrees() {
     let free = f.fs.super_block().read_state().free_blocks_count();
     f.disk.fail_read_block(Some(42));
     assert_errno!(
-        tree.truncate_to_byte_len(&f.fs, 200 * BLOCK_SIZE),
+        tree.truncate_to_byte_len(&mut f.fs.unjournaled_update(), 200 * BLOCK_SIZE),
         Errno::EIO
     );
     // Submit independent suffix reads before waiting, even if one fails.
@@ -455,7 +460,8 @@ fn extent_truncate_batches_suffix_reads_without_touching_retained_subtrees() {
 
     // An unreadable retained subtree must not prevent suffix truncation.
     f.disk.fail_read_block(Some(40));
-    tree.truncate_to_byte_len(&f.fs, 200 * BLOCK_SIZE).unwrap();
+    tree.truncate_to_byte_len(&mut f.fs.unjournaled_update(), 200 * BLOCK_SIZE)
+        .unwrap();
     assert_eq!(f.disk.block_reads(40), 0);
     assert_eq!(f.disk.block_reads(41), 0);
     assert_eq!(tree.raw_block_ptrs().sector_count, 4 * SECTORS_PER_BLOCK);
@@ -467,14 +473,15 @@ fn extent_truncate_batches_suffix_reads_without_touching_retained_subtrees() {
     f.disk.fail_read_block(None);
     assert_eq!(tree.lookup_readable_block(&f.fs, 0).unwrap(), Some(80));
     assert_eq!(tree.lookup_readable_block(&f.fs, 100).unwrap(), Some(90));
-    tree.truncate_to_byte_len(&f.fs, 0).unwrap();
+    tree.truncate_to_byte_len(&mut f.fs.unjournaled_update(), 0)
+        .unwrap();
     assert_eq!(tree.raw_block_ptrs().sector_count, 0);
     assert_eq!(
         f.fs.super_block().read_state().free_blocks_count(),
         free + 8
     );
 
-    // More than one read batch, with enough leaves to evict clean cache entries.
+    // More than one read batch of sibling leaves.
     let allocated = core::iter::once(40).chain(50..85).chain(200..235).collect();
     let f = extent_fixture_builder(1, 2048)
         .with_blocks_per_group(2048)
@@ -521,10 +528,18 @@ fn extent_truncate_batches_suffix_reads_without_touching_retained_subtrees() {
     let cached =
         ExtentNode::parse(inline_root(leaf_header(1), &[RawExtent::new(310, 1, 231)]).as_bytes())
             .unwrap();
-    tree.node_cache.stage(81, Arc::new(cached));
+    {
+        let page = f.fs.lock_new_metadata_page(81).unwrap();
+        cached.write_page(&page);
+        page.set_managed_dirty();
+        tree.dirty_nodes.insert(81, cached.depth);
+    }
     let free = f.fs.super_block().read_state().free_blocks_count();
     f.disk.fail_read_block(Some(82));
-    assert_errno!(tree.truncate_to_byte_len(&f.fs, 0), Errno::EIO);
+    assert_errno!(
+        tree.truncate_to_byte_len(&mut f.fs.unjournaled_update(), 0),
+        Errno::EIO
+    );
     assert_eq!(f.disk.block_reads(84), 1);
     assert_eq!(f.disk.block_reads(81), 0);
     assert!(tree.has_dirty_metadata());
@@ -532,7 +547,8 @@ fn extent_truncate_batches_suffix_reads_without_touching_retained_subtrees() {
     assert_eq!(tree.raw_block_ptrs().sector_count, raw.sector_count);
     assert_eq!(f.fs.super_block().read_state().free_blocks_count(), free);
     f.disk.fail_read_block(None);
-    tree.truncate_to_byte_len(&f.fs, 20 * BLOCK_SIZE).unwrap();
+    tree.truncate_to_byte_len(&mut f.fs.unjournaled_update(), 20 * BLOCK_SIZE)
+        .unwrap();
     assert_eq!(tree.raw_block_ptrs().sector_count, 4 * SECTORS_PER_BLOCK);
     assert_eq!(tree.lookup_readable_block(&f.fs, 0).unwrap(), Some(200));
     assert_eq!(tree.lookup_readable_block(&f.fs, 10).unwrap(), Some(201));
@@ -541,7 +557,8 @@ fn extent_truncate_batches_suffix_reads_without_touching_retained_subtrees() {
         f.fs.super_block().read_state().free_blocks_count(),
         free + 67
     );
-    tree.truncate_to_byte_len(&f.fs, 0).unwrap();
+    tree.truncate_to_byte_len(&mut f.fs.unjournaled_update(), 0)
+        .unwrap();
     assert_eq!(tree.raw_block_ptrs().sector_count, 0);
     assert_eq!(
         f.fs.super_block().read_state().free_blocks_count(),
@@ -562,7 +579,7 @@ fn extent_split_prune_preserves_metadata_accounting() {
         tree.allocate_range_blocks(&f.fs, i * 3, i * 3 + 1).unwrap();
     }
     // Node modifications remain in memory until explicit metadata sync.
-    assert!(tree.node_cache.is_dirty());
+    assert!(!tree.dirty_nodes.is_empty());
     tree.sync_metadata(&f.fs).unwrap();
     let mut restored = ExtentTree::new(tree.raw_block_ptrs()).unwrap();
     // The shared userspace remount test checks every data/hole interval.
@@ -572,20 +589,22 @@ fn extent_split_prune_preserves_metadata_accounting() {
         352 * SECTORS_PER_BLOCK
     );
     let retained_bid = restored.raw_block_ptrs().block_ptrs[4];
-    restored.node_cache.remove(retained_bid);
+    f.evict_metadata(retained_bid);
     f.disk.fail_read_block(Some(retained_bid as usize));
     restored
-        .truncate_to_byte_len(&f.fs, 900 * BLOCK_SIZE)
+        .truncate_to_byte_len(&mut f.fs.unjournaled_update(), 900 * BLOCK_SIZE)
         .unwrap();
     f.disk.fail_read_block(None);
     restored
-        .truncate_to_byte_len(&f.fs, 7 * BLOCK_SIZE)
+        .truncate_to_byte_len(&mut f.fs.unjournaled_update(), 7 * BLOCK_SIZE)
         .unwrap();
     assert_eq!(
         restored.raw_block_ptrs().sector_count,
         3 * SECTORS_PER_BLOCK
     );
-    restored.truncate_to_byte_len(&f.fs, 0).unwrap();
+    restored
+        .truncate_to_byte_len(&mut f.fs.unjournaled_update(), 0)
+        .unwrap();
     assert_eq!(f.fs.super_block().read_state().free_blocks_count(), before);
 }
 
@@ -670,7 +689,7 @@ fn extent_tree_preserves_root_layout_accounting_and_dirty_state() {
     // Shrinking releases the leaf, preserves the partial final block, then
     // releases all remaining data and restores the original free count.
     restored
-        .truncate_to_byte_len(&fixture.fs, 2 * BLOCK_SIZE + 1)
+        .truncate_to_byte_len(&mut fixture.fs.unjournaled_update(), 2 * BLOCK_SIZE + 1)
         .unwrap();
     assert_eq!(
         restored.raw_block_ptrs().sector_count,
@@ -694,7 +713,9 @@ fn extent_tree_preserves_root_layout_accounting_and_dirty_state() {
     }
     restored.clear_inode_dirty();
     assert!(!restored.has_dirty_metadata());
-    restored.truncate_to_byte_len(&fixture.fs, 0).unwrap();
+    restored
+        .truncate_to_byte_len(&mut fixture.fs.unjournaled_update(), 0)
+        .unwrap();
     assert!(restored.has_dirty_metadata());
     assert_eq!(restored.raw_block_ptrs().sector_count, 0);
     assert_eq!(
@@ -740,7 +761,8 @@ fn extent_tree_large_allocation_zeroing_and_reclamation() {
             .unwrap();
         assert_eq!(contents, [0; BLOCK_SIZE]);
     }
-    tree.truncate_to_byte_len(&fixture.fs, 0).unwrap();
+    tree.truncate_to_byte_len(&mut fixture.fs.unjournaled_update(), 0)
+        .unwrap();
     assert_eq!(
         fixture.fs.super_block().read_state().free_blocks_count(),
         free_before
@@ -871,13 +893,13 @@ fn extent_tree_rejects_wrong_child_depth_before_mutation() {
         .segment()
         .write_bytes(Bid::new(40).to_offset(), &bytes)
         .unwrap();
-    let cache = super::cache::ExtentNodeCache::new();
-    assert_errno!(cache.load(&f.fs, 40, 0), Errno::EUCLEAN);
+    assert_errno!(ExtentNode::load(f.fs.as_ref(), 40, 0), Errno::EUCLEAN);
     assert_eq!(f.disk.block_reads(40), 1);
-    // A rejected depth must not populate the cache; a matching load rereads it.
-    cache.load(&f.fs, 40, 1).unwrap();
+    // Check the parent depth even on a physical cache hit.
+    f.evict_metadata(40);
+    ExtentNode::load(f.fs.as_ref(), 40, 1).unwrap();
     assert_eq!(f.disk.block_reads(40), 2);
-    assert_errno!(cache.load(&f.fs, 40, 0), Errno::EUCLEAN);
+    assert_errno!(ExtentNode::load(f.fs.as_ref(), 40, 0), Errno::EUCLEAN);
     assert_eq!(f.disk.block_reads(40), 2);
     let root = index_root(&[(0, 40)]);
     let mut tree = ExtentTree::new(RawBlockPtrs::new(24, root)).unwrap();
@@ -904,8 +926,9 @@ fn extent_tree_growth_failure_preserves_mapping_and_accounting() {
     );
     let mut tree = ExtentTree::new(RawBlockPtrs::new(32, root)).unwrap();
     let free_before = fixture.fs.super_block().read_state().free_blocks_count();
-    let candidate = fixture.fs.alloc_blocks(1, 0).unwrap();
-    fixture.fs.free_blocks(candidate.start, 1).unwrap();
+    let mut update = fixture.fs.unjournaled_update();
+    let candidate = update.alloc_blocks(1, 0).unwrap();
+    update.free_blocks(candidate.start, 1).unwrap();
     fixture
         .disk
         .fail_write_block(Some(candidate.start as usize));
@@ -932,7 +955,18 @@ fn extent_tree_growth_failure_preserves_mapping_and_accounting() {
     }
     assert_eq!(tree.lookup_readable_block(&fixture.fs, 8).unwrap(), None);
 }
+
 impl ExtentTree {
+    fn allocate_range_blocks(&mut self, fs: &Ext4, start: usize, end: usize) -> Result<()> {
+        self.allocate_range(
+            &mut fs.unjournaled_update(),
+            start,
+            end,
+            AllocationMode::Initialized,
+        )
+        .map(|_| ())
+    }
+
     /// Returns the mapped physical range beginning at `iblock`.
     ///
     /// The returned range is capped at `max_blocks` and at the end of the
@@ -953,22 +987,12 @@ impl ExtentTree {
     }
 
     fn extents(&self, fs: &Ext4) -> Result<Vec<Extent>> {
-        fn visit(
-            tree: &ExtentTree,
-            fs: &Ext4,
-            node: &ExtentNode,
-            out: &mut Vec<Extent>,
-        ) -> Result<()> {
+        fn visit(fs: &Ext4, node: &ExtentNode, out: &mut Vec<Extent>) -> Result<()> {
             match &node.entries {
                 NodeEntries::Leaf(entries) => out.extend_from_slice(entries),
                 NodeEntries::Index(entries) => {
                     for e in entries {
-                        visit(
-                            tree,
-                            fs,
-                            tree.node_cache.load(fs, e.leaf(), node.depth - 1)?.as_ref(),
-                            out,
-                        )?;
+                        visit(fs, &ExtentNode::load(fs, e.leaf(), node.depth - 1)?, out)?;
                     }
                 }
             }
@@ -976,7 +1000,6 @@ impl ExtentTree {
         }
         let mut out = Vec::new();
         visit(
-            self,
             fs,
             &ExtentNode::parse(self.raw_block_ptrs.block_ptrs.as_bytes())?,
             &mut out,

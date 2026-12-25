@@ -5,7 +5,7 @@
 pub(crate) use dirent_visitor::DirentVisitor;
 pub(crate) use direntry_vec::DirEntryVecExt;
 pub(crate) use endpoint::{Endpoint, EndpointState};
-pub(crate) use id_bitmap::IdBitmap;
+pub(crate) use id_bitmap::{BitmapState, IdBitmap};
 
 use crate::{
     process::{Gid, Uid, posix_thread::AsPosixThread},

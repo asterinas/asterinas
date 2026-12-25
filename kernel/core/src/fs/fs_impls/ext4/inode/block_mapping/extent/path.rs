@@ -2,13 +2,11 @@
 
 #![short_vis_path::add(inode, block_mapping)]
 
-#[cfg(ktest)]
-use super::node::ExtentIdx;
 use super::{
-    ExtentTree,
-    node::{Extent, ExtentNode, NodeEntries},
+    ExtentReader, ExtentTree,
+    node::{Extent, ExtentNode, NodeEntries, VerifiedExtentNodeView},
 };
-use crate::fs::fs_impls::ext4::{fs::Ext4, prelude::*};
+use crate::fs::fs_impls::ext4::{fs::Ext4, metadata::MetadataReader, prelude::*};
 
 /// One operation's path, retained under the owning mapping lock.
 #[derive(Debug)]
@@ -21,7 +19,7 @@ pub(super) struct ExtentPath {
 #[derive(Debug)]
 pub(super) struct PathLevel {
     pub(super) bid: Option<Ext4Bid>,
-    pub(super) node: Arc<ExtentNode>,
+    pub(super) node: ExtentNode,
     pub(super) slot: usize,
     pub(super) upper: Iblock,
 }
@@ -71,61 +69,42 @@ impl ExtentTree {
             }
         }
     }
-}
 
-impl ExtentTree {
-    pub(super) fn root_node(&self, fs: &Ext4) -> Result<Arc<ExtentNode>> {
-        if let Some(node) = self.root_cache.lock().as_ref() {
-            return Ok(node.clone());
-        }
-        let node = Arc::new(ExtentNode::parse(
-            self.raw_block_ptrs.block_ptrs.as_bytes(),
-        )?);
-        node.validate_addresses(fs)?;
-        *self.root_cache.lock() = Some(node.clone());
-        Ok(node)
-    }
-
-    pub(super) fn lookup_path(&self, fs: &Ext4, iblock: Iblock) -> Result<ExtentPath> {
+    /// Returns the path to the leaf where `iblock` belongs, even for a hole.
+    pub(super) fn lookup_path(&self, fs: &impl ExtentReader, iblock: Iblock) -> Result<ExtentPath> {
+        let mut levels = Vec::new();
         let mut node = self.root_node(fs)?;
         let mut bid = None;
         let mut lower = 0;
         let mut upper = Iblock::MAX;
-        let mut levels = Vec::new();
         loop {
             node.validate_bounds(u64::from(lower), u64::from(upper), bid.is_none())?;
-            match &node.entries {
-                NodeEntries::Leaf(entries) => {
-                    let slot = entries
-                        .partition_point(|e| e.block() <= iblock)
-                        .saturating_sub(1);
-                    levels.push(PathLevel {
-                        bid,
-                        node,
-                        slot,
-                        upper,
-                    });
-                    return Ok(ExtentPath { levels });
-                }
-                NodeEntries::Index(entries) => {
-                    let slot = entries
-                        .partition_point(|e| e.block() <= iblock)
-                        .saturating_sub(1);
-                    let child_bid = entries[slot].leaf();
-                    lower = entries[slot].block();
-                    let parent_upper = upper;
-                    upper = entries.get(slot + 1).map_or(upper, |e| e.block());
-                    let expected_child_depth = node.depth - 1;
-                    levels.push(PathLevel {
-                        bid,
-                        node,
-                        slot,
-                        upper: parent_upper,
-                    });
-                    node = self.node_cache.load(fs, child_bid, expected_child_depth)?;
-                    bid = Some(child_bid);
-                }
-            }
+            let NodeEntries::Index(entries) = &node.entries else {
+                // Only index nodes have a selected child slot.
+                levels.push(PathLevel {
+                    bid,
+                    node,
+                    slot: 0,
+                    upper,
+                });
+                return Ok(ExtentPath { levels });
+            };
+            let slot = entries
+                .partition_point(|e| e.block() <= iblock)
+                .saturating_sub(1);
+            let child_bid = entries[slot].leaf();
+            lower = entries[slot].block();
+            let child_upper = entries.get(slot + 1).map_or(upper, |e| e.block());
+            let child_depth = node.depth - 1;
+            levels.push(PathLevel {
+                bid,
+                node,
+                slot,
+                upper,
+            });
+            node = ExtentNode::load(fs, child_bid, child_depth)?;
+            bid = Some(child_bid);
+            upper = child_upper;
         }
     }
 
@@ -135,36 +114,88 @@ impl ExtentTree {
         iblock: Iblock,
         end: Iblock,
     ) -> Result<ExtentMappingRange> {
-        if end <= iblock {
-            return Err(errno!(EINVAL, "invalid extent query range"));
-        }
-        if let Some(mapping_range) = self.cached_mapping_range(iblock, end) {
-            return Ok(mapping_range);
-        }
-        let mapping_range = self.lookup_mapping_range_uncached(fs, iblock, end)?;
-        self.cache_mapping_range(&mapping_range);
-        Ok(mapping_range)
+        self.lookup_range(fs, iblock..end, &mut None)
     }
 
-    fn cached_mapping_range(&self, iblock: Iblock, end: Iblock) -> Option<ExtentMappingRange> {
-        self.lookup_cache.lock().lookup(iblock, end)
+    pub(super) fn root_node(&self, fs: &impl MetadataReader) -> Result<ExtentNode> {
+        let node = ExtentNode::parse(self.raw_block_ptrs.block_ptrs.as_bytes())?;
+        node.validate_addresses(fs)?;
+        Ok(node)
     }
 
-    fn cache_mapping_range(&self, mapping_range: &ExtentMappingRange) {
-        self.lookup_cache.lock().record(mapping_range.clone());
-    }
-
-    fn lookup_mapping_range_uncached(
+    fn lookup_range(
         &self,
         fs: &Ext4,
-        iblock: Iblock,
-        end: Iblock,
+        range: Range<Iblock>,
+        cursor: &mut Option<ExtentChildRef>,
     ) -> Result<ExtentMappingRange> {
-        if end <= iblock {
+        if range.is_empty() {
             return Err(errno!(EINVAL, "invalid extent query range"));
         }
-        let path = self.lookup_path(fs, iblock)?;
-        Ok(leaf_mapping_range(path.levels.last().unwrap(), iblock, end))
+        if cursor.is_none()
+            && let Some(hit) = self.lookup_cache.lock().lookup(range.start, range.end)
+        {
+            return Ok(hit);
+        }
+        let mapping = self.lookup_range_in_tree(fs, range, cursor)?;
+        self.lookup_cache.lock().record(mapping.clone());
+        Ok(mapping)
+    }
+
+    /// Walks the tree to find the mapping or hole at `range.start`, clipped
+    /// to `range.end`. A cursor can reuse a leaf while the mapping is stable.
+    fn lookup_range_in_tree(
+        &self,
+        fs: &Ext4,
+        range: Range<Iblock>,
+        cursor: &mut Option<ExtentChildRef>,
+    ) -> Result<ExtentMappingRange> {
+        let mut child =
+            if let Some(leaf) = cursor.as_ref().filter(|l| l.bounds.contains(&range.start)) {
+                leaf.clone()
+            } else {
+                let root = self.root_node(fs)?;
+                root.validate_bounds(0, u64::from(Iblock::MAX), true)?;
+                match root.entries {
+                    NodeEntries::Leaf(entries) => {
+                        let (prev, next) = Extent::neighbors(&entries, range.start);
+                        return Ok(ExtentMappingRange::from_leaf(range, prev, next));
+                    }
+                    NodeEntries::Index(entries) => {
+                        let slot = entries
+                            .partition_point(|e| e.block() <= range.start)
+                            .saturating_sub(1);
+                        let end = entries.get(slot + 1).map_or(Iblock::MAX, |e| e.block());
+                        ExtentChildRef {
+                            bid: entries[slot].leaf(),
+                            depth: root.depth - 1,
+                            bounds: entries[slot].block()..end,
+                        }
+                    }
+                }
+            };
+
+        loop {
+            let page = fs.lock_metadata_page(child.bid)?;
+            let view =
+                VerifiedExtentNodeView::from_locked_page(fs, &page, child.depth, &child.bounds)?;
+            let next = view.upper_bound(range.start)?;
+            if child.depth == 0 {
+                let stop = view.key_or_end(next, child.bounds.end)?;
+                let prev = next.checked_sub(1).map(|i| view.extent(i)).transpose()?;
+                // Keep the old cursor usable if loading a sibling failed.
+                *cursor = Some(child);
+                return Ok(ExtentMappingRange::from_leaf(range, prev, Some(stop)));
+            }
+            let slot = next.saturating_sub(1);
+            let index = view.index(slot)?;
+            let end = view.key_or_end(slot + 1, child.bounds.end)?;
+            child = ExtentChildRef {
+                bid: index.leaf(),
+                depth: child.depth - 1,
+                bounds: index.block()..end,
+            };
+        }
     }
 }
 
@@ -173,115 +204,22 @@ impl ExtentTree {
 #[derive(Debug)]
 pub(in inode) struct ExtentRangeCursor {
     fs: Arc<Ext4>,
-    path: Option<ExtentPath>,
+    leaf: Option<ExtentChildRef>,
 }
 
 impl ExtentRangeCursor {
     pub(in block_mapping) fn new(fs: Arc<Ext4>) -> Self {
-        Self { fs, path: None }
+        Self { fs, leaf: None }
     }
 
     /// Returns the mapped or hole interval beginning at the requested start.
-    ///
-    /// Calls must advance monotonically while holding the mapping read lock.
     fn next_range(
         &mut self,
         tree: &ExtentTree,
         range: Range<Iblock>,
     ) -> Result<ExtentMappingRange> {
-        if range.is_empty() {
-            return Err(errno!(EINVAL, "invalid extent query range"));
-        }
-        // Only a new cursor uses result hints; an established path must keep
-        // advancing so a later miss does not resume from an obsolete leaf.
-        if self.path.is_none() {
-            if let Some(mapping_range) = tree.cached_mapping_range(range.start, range.end) {
-                return Ok(mapping_range);
-            }
-            self.path = Some(tree.lookup_path(&self.fs, range.start)?);
-        }
-        while range.start >= self.path.as_ref().unwrap().levels.last().unwrap().upper {
-            // Advance publishes the new suffix only after every load succeeds.
-            self.advance(tree)?;
-        }
-        let leaf = self.path.as_ref().unwrap().levels.last().unwrap();
-        let mapping_range = leaf_mapping_range(leaf, range.start, range.end);
-        tree.cache_mapping_range(&mapping_range);
-        Ok(mapping_range)
+        tree.lookup_range(&self.fs, range, &mut self.leaf)
     }
-
-    fn advance(&mut self, tree: &ExtentTree) -> Result<()> {
-        let path = self.path.as_ref().unwrap();
-        for level in (0..path.levels.len() - 1).rev() {
-            let parent = &path.levels[level];
-            let NodeEntries::Index(entries) = &parent.node.entries else {
-                unreachable!()
-            };
-            let slot = parent.slot + 1;
-            let Some(entry) = entries.get(slot) else {
-                continue;
-            };
-            let mut lower = entry.block();
-            let mut upper = entries.get(slot + 1).map_or(parent.upper, |e| e.block());
-            let mut bid = entry.leaf();
-            let mut depth = parent.node.depth - 1;
-            let mut suffix = Vec::new();
-            loop {
-                let node = tree.node_cache.load(&self.fs, bid, depth)?;
-                node.validate_bounds(u64::from(lower), u64::from(upper), false)?;
-                let next = match &node.entries {
-                    NodeEntries::Leaf(_) => None,
-                    NodeEntries::Index(entries) => Some((
-                        entries[0].leaf(),
-                        entries[0].block(),
-                        entries.get(1).map_or(upper, |e| e.block()),
-                    )),
-                };
-                suffix.push(PathLevel {
-                    bid: Some(bid),
-                    node,
-                    slot: 0,
-                    upper,
-                });
-                let Some((next_bid, next_lower, next_upper)) = next else {
-                    break;
-                };
-                bid = next_bid;
-                lower = next_lower;
-                upper = next_upper;
-                depth -= 1;
-            }
-            let path = self.path.as_mut().unwrap();
-            path.levels.truncate(level + 1);
-            path.levels[level].slot = slot;
-            path.levels.extend(suffix);
-            return Ok(());
-        }
-        Err(errno!(
-            EUCLEAN,
-            "extent cursor has no successor before boundary"
-        ))
-    }
-}
-
-fn leaf_mapping_range(leaf: &PathLevel, iblock: Iblock, end: Iblock) -> ExtentMappingRange {
-    let NodeEntries::Leaf(entries) = &leaf.node.entries else {
-        unreachable!()
-    };
-    let next = entries.partition_point(|e| e.block() <= iblock);
-    if let Some(e) = next
-        .checked_sub(1)
-        .and_then(|i| entries.get(i))
-        .copied()
-        .filter(|e| e.covers(iblock))
-    {
-        return ExtentMappingRange::Mapped {
-            logical: iblock..end.min(e.logical_end() as Iblock),
-            extent: e,
-        };
-    }
-    let stop = entries.get(next).map_or(leaf.upper, |e| e.block());
-    ExtentMappingRange::Hole(iblock..end.min(stop))
 }
 
 impl ExtentMappingRange {
@@ -301,17 +239,38 @@ impl ExtentMappingRange {
         range.end = end.min(range.end);
         self
     }
+
+    fn from_leaf(range: Range<Iblock>, prev: Option<Extent>, next: Option<Iblock>) -> Self {
+        if let Some(extent) = prev.filter(|e| e.covers(range.start)) {
+            return Self::Mapped {
+                logical: range.start..range.end.min(extent.logical_end() as Iblock),
+                extent,
+            };
+        }
+        Self::Hole(range.start..range.end.min(next.unwrap_or(Iblock::MAX)))
+    }
+}
+
+/// A child block and the constraints imposed by its parent.
+#[derive(Clone, Debug)]
+struct ExtentChildRef {
+    bid: Ext4Bid,
+    depth: u16,
+    bounds: Range<Iblock>,
 }
 
 #[cfg(ktest)]
 mod tests {
     use ostd::prelude::ktest;
 
-    use super::{super::RawBlockPtrs, *};
+    use super::{
+        super::{RawBlockPtrs, node::ExtentIdx},
+        *,
+    };
     use crate::fs::ext4::{fs::MountFlavor, test_utils::ExtFixtureBuilder};
 
     #[ktest]
-    fn extent_cursor_reuses_path_within_leaf_and_across_sibling() {
+    fn extent_cursor_reuses_leaf_and_retries_siblings() {
         let f = ExtFixtureBuilder::new(1, 2048)
             .with_mount_flavor(MountFlavor::Ext4)
             .build()
@@ -344,13 +303,9 @@ mod tests {
         };
         let mut raw = [0u32; 15];
         root.write_into(raw.as_mut_bytes());
-        let mut tree = ExtentTree::new(RawBlockPtrs::new(48, raw)).unwrap();
+        let tree = ExtentTree::new(RawBlockPtrs::new(48, raw)).unwrap();
         let mut cursor = ExtentRangeCursor::new(f.fs.clone());
         cursor.next_range(&tree, 0..102).unwrap();
-        let root_handle = cursor.path.as_ref().unwrap().levels[0].node.clone();
-        let another_path = tree.lookup_path(&f.fs, 2).unwrap();
-        assert!(Arc::ptr_eq(&root_handle, &another_path.levels[0].node));
-
         assert!(
             matches!(cursor.next_range(&tree, 1..102).unwrap(),ExtentMappingRange::Hole(r) if r == (1..2))
         );
@@ -362,13 +317,9 @@ mod tests {
         tree.lookup_mapping_range(&f.fs, 100, 102).unwrap();
         cursor.next_range(&tree, 100..102).unwrap();
         assert_eq!(
-            cursor.path.as_ref().unwrap().levels.last().unwrap().bid,
-            Some(42)
+            cursor.leaf.as_ref().map(|leaf| leaf.bounds.start),
+            Some(100)
         );
-        assert!(Arc::ptr_eq(
-            &root_handle,
-            &cursor.path.as_ref().unwrap().levels[0].node
-        ));
         assert_eq!(f.disk.block_reads(40), 1);
         assert_eq!(f.disk.block_reads(42), 1);
         // A miss after the cached sibling advances from that sibling. Failed
@@ -378,8 +329,8 @@ mod tests {
         f.disk.fail_read_block(Some(44));
         assert!(cursor.next_range(&tree, 200..202).is_err());
         assert_eq!(
-            cursor.path.as_ref().unwrap().levels.last().unwrap().bid,
-            Some(42)
+            cursor.leaf.as_ref().map(|leaf| leaf.bounds.start),
+            Some(100)
         );
         assert_eq!(f.disk.block_reads(40), 1);
         assert_eq!(f.disk.block_reads(42), 1);
@@ -388,25 +339,21 @@ mod tests {
             ExtentMappingRange::Mapped { logical, extent }
                 if logical == (200..201) && extent.physical_block(200) == 53));
         assert_eq!(
-            cursor.path.as_ref().unwrap().levels.last().unwrap().bid,
-            Some(44)
+            cursor.leaf.as_ref().map(|leaf| leaf.bounds.start),
+            Some(200)
         );
-        assert!(Arc::ptr_eq(
-            &root_handle,
-            &cursor.path.as_ref().unwrap().levels[0].node
-        ));
         assert_eq!(f.disk.block_reads(40), 1);
         assert_eq!(f.disk.block_reads(42), 1);
         assert_eq!(f.disk.block_reads(44), 2);
         // Separate data-I/O calls must retain proven mapped and hole facts,
         // even after the underlying clean node has been evicted.
         drop(cursor);
-        tree.node_cache = super::super::cache::ExtentNodeCache::new();
+        f.evict_metadata(40);
         let mut range = 0..3;
         let mut cursor = ExtentRangeCursor::new(f.fs.clone());
         tree.next_io_range(&mut range, &mut cursor).unwrap();
         tree.next_io_range(&mut range, &mut cursor).unwrap();
-        tree.node_cache = super::super::cache::ExtentNodeCache::new();
+        f.evict_metadata(40);
         f.disk.fail_read_block(Some(40));
         for (start, stop) in [(0, 1), (1, 2)] {
             let mut range = start..stop;
@@ -418,12 +365,12 @@ mod tests {
         // to the requested leaf rather than loading the unreadable first leaf.
         let mut cursor = ExtentRangeCursor::new(f.fs.clone());
         cursor.next_range(&tree, 0..1).unwrap();
-        assert!(cursor.path.is_none());
+        assert!(cursor.leaf.is_none());
         assert!(matches!(cursor.next_range(&tree, 201..202).unwrap(),
             ExtentMappingRange::Hole(r) if r == (201..202)));
         assert_eq!(
-            cursor.path.as_ref().unwrap().levels.last().unwrap().bid,
-            Some(44)
+            cursor.leaf.as_ref().map(|leaf| leaf.bounds.start),
+            Some(200)
         );
         assert!(cursor.next_range(&tree, 202..202).is_err());
         assert!(
