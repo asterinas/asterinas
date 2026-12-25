@@ -75,6 +75,7 @@ FN_TEST(kill_dead_thread)
 
 	cpid = ASSERT_SUCC(fork());
 	if (cpid == 0) {
+		die_with_worker();
 		pthread_t tid;
 		ASSERT(pthread_create(&tid, NULL, background_thread, NULL) ==
 		       0);

@@ -4,13 +4,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 static char dir[] = "/tmp/anonymous_bind_XXXXXX";
@@ -25,8 +25,7 @@ FN_BEFORE_ALL(init)
 {
 	struct stat original, current;
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
-	ASSERT_SUCC(mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	// Use a fresh tmpfs because the underlying filesystem may not
 	// support O_TMPFILE.
@@ -76,13 +75,10 @@ FN_TEST(bind_mount_file_type_error_precedence)
 	ASSERT_ERRNO(mount(path, src, NULL, MS_BIND, NULL), ENOTDIR);
 }
 
-FN_BEFORE_ALL(make_source_unbindable)
-{
-	ASSERT_SUCC(mount(NULL, src, NULL, MS_UNBINDABLE, NULL));
-}
-
 FN_TEST(bind_mount_unbindable_source_error_precedence)
 {
+	ASSERT_SUCC(mount(NULL, src, NULL, MS_UNBINDABLE, NULL));
+
 	// An anonymous target also takes precedence over an unbindable
 	// source mount when the file types match.
 	ASSERT_ERRNO(mount(src_file, named, NULL, MS_BIND, NULL), EINVAL);

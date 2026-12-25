@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 #define STACK_SIZE (1024 * 1024)
@@ -85,16 +86,11 @@ static void wait_fd(int fd)
 	ASSERT_RES(read(fd, &byte, 1), _ret == 1 && byte == 'X');
 }
 
-static int isolate_mount_namespace(void)
-{
-	if (unshare(CLONE_NEWNS) < 0)
-		return -1;
-	return mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL);
-}
-
 static int propagation_child_fn(void *arg)
 {
 	(void)arg;
+	die_with_worker();
+	ASSERT_SUCC(close(parent_to_child[1]));
 	wait_fd(parent_to_child[0]);
 
 	ASSERT_SUCC(access(WORK_DIR "/master/from_parent", F_OK));
@@ -115,6 +111,7 @@ static int propagation_child_fn(void *arg)
 
 FN_TEST(shared_slave_propagation)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(WORK_DIR "/master");
 
 	ASSERT_SUCC(mount("master", WORK_DIR "/master", "tmpfs", 0, NULL));
@@ -128,6 +125,8 @@ FN_TEST(shared_slave_propagation)
 	pid_t pid = ASSERT_SUCC(clone(propagation_child_fn, stack_top,
 				      CLONE_NEWNS | SIGCHLD, NULL));
 
+	ASSERT_SUCC(close(child_to_parent[1]));
+
 	/* A mount added below the shared master reaches the child namespace. */
 	ensure_dir(WORK_DIR "/master/from_parent");
 	ASSERT_SUCC(mount("parent", WORK_DIR "/master/from_parent", "tmpfs", 0,
@@ -139,14 +138,16 @@ FN_TEST(shared_slave_propagation)
 	ASSERT_ERRNO(access(WORK_DIR "/master/from_child/child_file", F_OK),
 		     ENOENT);
 
+	int status;
 	ASSERT_SUCC(kill(pid, SIGKILL));
-	ASSERT_SUCC(waitpid(pid, NULL, 0));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 
 	free(stack);
 	ASSERT_SUCC(close(parent_to_child[0]));
 	ASSERT_SUCC(close(parent_to_child[1]));
 	ASSERT_SUCC(close(child_to_parent[0]));
-	ASSERT_SUCC(close(child_to_parent[1]));
 	ASSERT_SUCC(umount(WORK_DIR "/master/from_parent"));
 	ASSERT_SUCC(rmdir(WORK_DIR "/master/from_parent"));
 	ASSERT_SUCC(rmdir(WORK_DIR "/master/from_child"));
@@ -381,6 +382,7 @@ FN_TEST(move_unbindable_fails)
 
 FN_TEST(slave_private_after_unmount)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(WORK_DIR "/master");
 	ensure_dir(WORK_DIR "/slave");
 
@@ -412,6 +414,7 @@ FN_TEST(slave_private_after_unmount)
 
 FN_TEST(slave_reparented)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	ensure_dir(WORK_DIR "/upstream");
 	ensure_dir(WORK_DIR "/master");
 	ensure_dir(WORK_DIR "/slave");

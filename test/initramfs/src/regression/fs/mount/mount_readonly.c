@@ -3,7 +3,6 @@
 #define _GNU_SOURCE
 
 #include <fcntl.h>
-#include <sched.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -11,6 +10,7 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 #define SOURCE "/tmp/readonly_source"
@@ -21,8 +21,7 @@
 
 FN_BEFORE_ALL(mount_fixtures)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
-	ASSERT_SUCC(mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	ASSERT_SUCC(mkdir(SOURCE, 0755));
 	ASSERT_SUCC(mount("tmpfs", SOURCE, "tmpfs", 0, NULL));

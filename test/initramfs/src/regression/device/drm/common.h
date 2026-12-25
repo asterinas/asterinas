@@ -15,6 +15,8 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include "../../common/test.h"
+
 #define DRM_CARD_DEVICE "/dev/dri/card0"
 #define DRM_RENDER_DEVICE "/dev/dri/renderD128"
 #define DRM_MAJOR 226
@@ -47,9 +49,8 @@ static inline int open_drm_node_or_skip(const char *path)
 
 	if (fd < 0) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr, "DRM tests skipped: %s (%s)\n", path,
-				strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("DRM tests skipped: %s (%s)", path,
+				 strerror(errno));
 		}
 
 		fprintf(stderr, "fatal error: open('%s') failed: %s\n", path,
@@ -98,10 +99,8 @@ static inline drmModeResPtr get_kms_resources_or_skip(int fd)
 		return resources;
 	}
 	if (errno == EOPNOTSUPP) {
-		fprintf(stderr,
-			"KMS tests skipped: device has no modesetting\n");
 		close(fd);
-		exit(EXIT_SUCCESS);
+		SKIP_ALL("KMS tests skipped: device has no modesetting");
 	}
 
 	fprintf(stderr, "fatal error: DRM_IOCTL_MODE_GETRESOURCES failed: %s\n",

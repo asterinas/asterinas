@@ -3,11 +3,11 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
-#include <sched.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 #define MOVE_ROOT "/tmp/move_mount_root"
@@ -21,7 +21,7 @@ static void ensure_dir(const char *path)
 
 FN_TEST(move_mount_rejects_descendant_target)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 
 	ensure_dir(MOVE_ROOT);
 	ASSERT_SUCC(mount("tmpfs", MOVE_ROOT, "tmpfs", 0, NULL));

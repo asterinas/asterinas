@@ -4,12 +4,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sched.h>
 #include <string.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 #include "../../common/by_subsystem/block.h"
 
@@ -24,7 +24,7 @@ FN_BEFORE_ALL(create_mount_dirs)
 	ASSERT_SUCC(mkdir(PRIMARY_MOUNT, 0755));
 	ASSERT_SUCC(mkdir(SECONDARY_MOUNT, 0755));
 
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(isolate_mount_namespace());
 }
 
 FN_TEST(mounts_of_same_block_device_share_filesystem)
@@ -49,19 +49,34 @@ FN_TEST(mounts_of_same_block_device_share_filesystem)
 	/* A file created from the primary mount must be visible from the other. */
 	int file_fd = ASSERT_SUCC(
 		open(PRIMARY_FILE, O_CREAT | O_EXCL | O_WRONLY, 0644));
-	ASSERT_RES(write(file_fd, payload, payload_len),
-		   _ret == (ssize_t)payload_len);
-	ASSERT_SUCC(close(file_fd));
+	ssize_t written = write(file_fd, payload, payload_len);
+	int writer_closed = close(file_fd);
 
-	file_fd = ASSERT_SUCC(open(SECONDARY_FILE, O_RDONLY));
-	ASSERT_RES(read(file_fd, buffer, sizeof(buffer)),
-		   _ret == (ssize_t)payload_len &&
-			   memcmp(buffer, payload, payload_len) == 0);
-	ASSERT_SUCC(close(file_fd));
+	ssize_t nread = -1;
+	int reader_closed = -1;
+	file_fd = open(SECONDARY_FILE, O_RDONLY);
+	if (file_fd >= 0) {
+		nread = read(file_fd, buffer, sizeof(buffer));
+		reader_closed = close(file_fd);
+	}
 
 	/* Removing the file from the secondary mount must remove the same inode. */
-	ASSERT_SUCC(unlink(SECONDARY_FILE));
-	ASSERT_ERRNO(open(PRIMARY_FILE, O_RDONLY), ENOENT);
+	int removed = unlink(SECONDARY_FILE);
+	int remaining = open(PRIMARY_FILE, O_RDONLY);
+	bool missing = remaining == -1 && errno == ENOENT;
+	if (remaining >= 0)
+		close(remaining);
+	if (!missing)
+		unlink(PRIMARY_FILE);
+
+	ASSERT(written == (ssize_t)payload_len);
+	ASSERT(writer_closed == 0);
+	ASSERT(file_fd >= 0);
+	ASSERT(nread == (ssize_t)payload_len);
+	ASSERT(memcmp(buffer, payload, payload_len) == 0);
+	ASSERT(reader_closed == 0);
+	ASSERT(removed == 0);
+	ASSERT(missing);
 
 	ASSERT_SUCC(umount_block_device(SECONDARY_MOUNT));
 	ASSERT_SUCC(umount_block_device(PRIMARY_MOUNT));

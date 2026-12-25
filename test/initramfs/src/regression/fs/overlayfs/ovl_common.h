@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 #ifndef BASE_DIR
@@ -57,6 +58,7 @@ static inline void write_file(const char *path, const char *content)
 /* Creates the base, upper, work, lower and merged directories of the tree. */
 static inline void create_overlay_dirs(void)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	create_dir(BASE_DIR);
 	create_dir(UPPER_DIR);
 	create_dir(WORK_DIR);

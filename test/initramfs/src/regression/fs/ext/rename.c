@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#define _GNU_SOURCE
+
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 #include "fs_test.h"
 
@@ -26,6 +29,7 @@
 
 FN_BEFORE_ALL(prepare_base_dir)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	ASSERT_SUCC(mkdir(BASE_DIR, 0755));
 }
 
@@ -103,14 +107,19 @@ FN_TEST(rename_errno_order)
 	ASSERT_SUCC(mount("tmpfs", CROSS_MOUNT_DIR, "tmpfs", 0, NULL));
 	ASSERT_SUCC(mkdir(CROSS_MOUNT_DIR_CHILD, 0755));
 
-	ASSERT_ERRNO(rename(DIR, CROSS_MOUNT_DIR_CHILD), EXDEV);
-	ASSERT_SUCC(access(DIR, F_OK));
-	ASSERT_SUCC(access(CROSS_MOUNT_DIR_CHILD, F_OK));
+	errno = 0;
+	int result = rename(DIR, CROSS_MOUNT_DIR_CHILD);
+	int error = errno;
+	int source = access(DIR, F_OK);
+	int target = access(CROSS_MOUNT_DIR_CHILD, F_OK);
 
 	ASSERT_SUCC(rmdir(CROSS_MOUNT_DIR_CHILD));
 	ASSERT_SUCC(umount(CROSS_MOUNT_DIR));
 	ASSERT_SUCC(rmdir(CROSS_MOUNT_DIR));
 	REMOVE_TREE(DIR, DIR_CHILD, DIR_GRANDCHILD);
+
+	ASSERT(result == -1 && error == EXDEV);
+	ASSERT(source == 0 && target == 0);
 }
 
 FN_TEST(rename_dir_replace_nlink)

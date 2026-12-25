@@ -36,6 +36,7 @@ FN_TEST(read_write_regs)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		exit(0);
@@ -152,6 +153,7 @@ FN_TEST(setregs_rejects_invalid)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
+		die_with_worker();
 		ASSERT_SUCC(ptrace(PTRACE_TRACEME, 0, 0, 0));
 		ASSERT_SUCC(raise(SIGSTOP));
 		exit(0);

@@ -61,7 +61,7 @@ FN_TEST(unaligned_pwrite_preserves_sector_bytes)
 {
 	int fd;
 	uint8_t original[SECTOR_SIZE * 2];
-	uint8_t after[SECTOR_SIZE * 2];
+	uint8_t after[SECTOR_SIZE * 2] = { 0 };
 	uint8_t patch[] = { 'X', 'Y', 'Z' };
 
 	fd = ASSERT_SUCC(open_block_device(BLOCK_VDB_EXFAT));
@@ -70,17 +70,21 @@ FN_TEST(unaligned_pwrite_preserves_sector_bytes)
 		   _ret == sizeof(original));
 	// Write three bytes around the first sector boundary. A buggy
 	// read-modify-write path may accidentally change adjacent bytes.
-	ASSERT_RES(pwrite(fd, patch, sizeof(patch), SECTOR_SIZE - 1),
-		   _ret == sizeof(patch));
-	ASSERT_RES(pread(fd, after, sizeof(after), 0), _ret == sizeof(after));
+	ssize_t written = pwrite(fd, patch, sizeof(patch), SECTOR_SIZE - 1);
+	ssize_t bytes_read = pread(fd, after, sizeof(after), 0);
+	int prefix = memcmp(original, after, SECTOR_SIZE - 1);
+	int patched = memcmp(after + SECTOR_SIZE - 1, patch, sizeof(patch));
+	int suffix = memcmp(original + SECTOR_SIZE + 2, after + SECTOR_SIZE + 2,
+			    sizeof(original) - SECTOR_SIZE - 2);
 
-	ASSERT(memcmp(original, after, SECTOR_SIZE - 1) == 0);
-	ASSERT(memcmp(after + SECTOR_SIZE - 1, patch, sizeof(patch)) == 0);
-	ASSERT(memcmp(original + SECTOR_SIZE + 2, after + SECTOR_SIZE + 2,
-		      sizeof(original) - SECTOR_SIZE - 2) == 0);
-	// Leave the block device in the same state for later tests.
+	// Restore the shared exFAT boot sector before any check can abort.
 	ASSERT_RES(pwrite(fd, original, sizeof(original), 0),
 		   _ret == sizeof(original));
 
+	ASSERT(written == sizeof(patch));
+	ASSERT(bytes_read == sizeof(after));
+	ASSERT(prefix == 0);
+	ASSERT(patched == 0);
+	ASSERT(suffix == 0);
 	ASSERT_SUCC(close_block_device(fd));
 }

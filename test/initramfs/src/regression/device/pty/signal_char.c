@@ -6,7 +6,6 @@
 #include <pty.h>
 #include <signal.h>
 #include <sys/ioctl.h>
-#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #include "../../common/test.h"
@@ -30,30 +29,16 @@ static void count_signal(int signum)
 	}
 }
 
-FN_BEFORE_ALL(openpty)
+FN_BEFORE_ALL(setup)
 {
 	ASSERT_SUCC(openpty(&master, &slave, NULL, NULL, NULL));
 
 	ASSERT_SUCC(fcntl(master, F_SETFL, O_NONBLOCK));
 	ASSERT_SUCC(fcntl(slave, F_SETFL, O_NONBLOCK));
-}
-
-FN_BEFORE_ALL(new_session)
-{
-	int status;
-
-	if (ASSERT_SUCC(fork()) != 0) {
-		ASSERT_RES(wait(&status),
-			   WIFEXITED(status) && WEXITSTATUS(status) == 0);
-		exit(EXIT_SUCCESS);
-	}
 
 	ASSERT_SUCC(setsid());
 	ASSERT_SUCC(ioctl(slave, TIOCSCTTY, 0));
-}
 
-FN_BEFORE_ALL(signal_handlers)
-{
 	struct sigaction sa = { .sa_handler = count_signal,
 				.sa_flags = SA_RESTART };
 
@@ -220,5 +205,6 @@ FN_TEST(disabled_intr_char)
 FN_AFTER_ALL(cleanup)
 {
 	ASSERT_SUCC(close(slave));
+	ASSERT(signal(SIGHUP, SIG_IGN) != SIG_ERR);
 	ASSERT_SUCC(close(master));
 }

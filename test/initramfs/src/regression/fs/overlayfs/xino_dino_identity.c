@@ -83,6 +83,7 @@ static int scan_merged_dinos(struct merged_dinos *out)
 
 static void setup_overlay_tree(void)
 {
+	ASSERT_SUCC(isolate_mount_namespace());
 	create_dir(LOWER_BASE);
 	create_dir(BASE_DIR);
 

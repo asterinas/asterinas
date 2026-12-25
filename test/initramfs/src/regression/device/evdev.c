@@ -32,9 +32,8 @@ FN_BEFORE_ALL(open_evdev)
 	DIR *dir = opendir(INPUT_DIR);
 	if (!dir) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr, "evdev tests skipped: %s (%s)\n",
-				INPUT_DIR, strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("evdev tests skipped: %s (%s)", INPUT_DIR,
+				 strerror(errno));
 		}
 		fprintf(stderr,
 			"fatal error: setup_open_evdev: opendir('%s') failed: %s\n",
@@ -82,10 +81,8 @@ FN_BEFORE_ALL(open_evdev)
 	closedir(dir);
 
 	if (evdev_count == 0) {
-		fprintf(stderr,
-			"evdev tests skipped: no event devices found in %s\n",
-			INPUT_DIR);
-		exit(EXIT_SUCCESS);
+		SKIP_ALL("evdev tests skipped: no event devices found in %s",
+			 INPUT_DIR);
 	}
 }
 

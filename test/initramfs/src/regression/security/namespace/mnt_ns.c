@@ -11,6 +11,7 @@
 #include <sys/wait.h>
 
 #include "../../common/by_subsystem/capability.h"
+#include "../../common/by_subsystem/mount_namespace.h"
 #include "../../common/test.h"
 
 #define STACK_SIZE (1024 * 1024)
@@ -22,6 +23,11 @@ static int mkdir_if_absent(const char *pathname, mode_t mode)
 
 	errno = 0;
 	return 0;
+}
+
+FN_BEFORE_ALL(private_mount_tree)
+{
+	ASSERT_SUCC(isolate_mount_namespace());
 }
 
 // --- Test for unshare(CLONE_NEWNS) ---
@@ -136,24 +142,45 @@ FN_TEST(clone_newns)
 #define SETNS_MNT "/mnt/setns_target"
 #define SETNS_FILE SETNS_MNT "/target.txt"
 
-// This function runs in a child process to set up a target namespace.
-static int setns_target_fn(int pipe_write_fd)
+static pid_t start_setns_target(void)
 {
-	ASSERT_SUCC(unshare(CLONE_NEWNS));
+	ASSERT_SUCC(mkdir_if_absent("/mnt", 0755));
+	ASSERT_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
 
-	ASSERT_SUCC(mount("ramfs_target", SETNS_MNT, "ramfs", 0, ""));
+	int ready[2];
+	ASSERT_SUCC(pipe(ready));
+	pid_t pid = ASSERT_SUCC(fork());
+	if (pid == 0) {
+		die_with_worker();
+		ASSERT_SUCC(close(ready[0]));
+		ASSERT_SUCC(unshare(CLONE_NEWNS));
+		ASSERT_SUCC(mount("ramfs_target", SETNS_MNT, "ramfs", 0, ""));
 
-	int fd = ASSERT_SUCC(open(SETNS_FILE, O_CREAT | O_WRONLY, 0644));
-	ASSERT_SUCC(close(fd));
+		int fd =
+			ASSERT_SUCC(open(SETNS_FILE, O_CREAT | O_WRONLY, 0644));
+		ASSERT_SUCC(close(fd));
 
-	// Signal to the parent that setup is complete.
-	char ok = 'K';
-	ASSERT_SUCC(write(pipe_write_fd, &ok, 1));
-	ASSERT_SUCC(close(pipe_write_fd));
+		ASSERT_RES(write(ready[1], "K", 1), _ret == 1);
+		ASSERT_SUCC(close(ready[1]));
+		for (;;)
+			pause();
+	}
 
-	// Wait to be killed by the parent.
-	pause();
-	return 0;
+	ASSERT_SUCC(close(ready[1]));
+	char ok;
+	ASSERT_RES(read(ready[0], &ok, 1), _ret == 1 && ok == 'K');
+	ASSERT_SUCC(close(ready[0]));
+	return pid;
+}
+
+static void stop_setns_target(pid_t pid)
+{
+	int status;
+
+	ASSERT_SUCC(kill(pid, SIGKILL));
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }
 
 static int setns_shared_fs_child_fn(void *arg)
@@ -167,25 +194,8 @@ static int setns_shared_fs_child_fn(void *arg)
 
 FN_TEST(setns_newns)
 {
-	// Setup
-	ASSERT_SUCC(mkdir_if_absent("/mnt", 0755));
-	ASSERT_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
-
-	int pipefd[2];
-	ASSERT_SUCC(pipe(pipefd));
-
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		ASSERT_SUCC(close(pipefd[0]));
-		exit(setns_target_fn(pipefd[1]));
-	}
-
-	ASSERT_SUCC(close(pipefd[1]));
-
+	pid_t child_pid = start_setns_target();
 	char buf[10];
-	ASSERT_SUCC(read(pipefd[0], &buf, 1));
-	ASSERT_SUCC(close(pipefd[0]));
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
@@ -204,8 +214,7 @@ FN_TEST(setns_newns)
 	ASSERT_SUCC(access(SETNS_FILE, F_OK));
 
 	// Teardown
-	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_SUCC(waitpid(child_pid, NULL, 0));
+	stop_setns_target(child_pid);
 
 	ASSERT_SUCC(umount(SETNS_MNT));
 	ASSERT_SUCC(rmdir(SETNS_MNT));
@@ -213,27 +222,9 @@ FN_TEST(setns_newns)
 
 FN_TEST(setns_newns_from_ns_file)
 {
-	// Setup
-	ASSERT_SUCC(mkdir_if_absent("/mnt", 0755));
-	ASSERT_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
 	int initial_mnt_ns_fd =
 		ASSERT_SUCC(open("/proc/self/ns/mnt", O_RDONLY));
-
-	int pipefd[2];
-	ASSERT_SUCC(pipe(pipefd));
-
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		ASSERT_SUCC(close(pipefd[0]));
-		exit(setns_target_fn(pipefd[1]));
-	}
-
-	ASSERT_SUCC(close(pipefd[1]));
-
-	char ok;
-	ASSERT_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
-	ASSERT_SUCC(close(pipefd[0]));
+	pid_t child_pid = start_setns_target();
 
 	char buf[64];
 	snprintf(buf, sizeof(buf), "/proc/%d/ns/mnt", child_pid);
@@ -249,8 +240,7 @@ FN_TEST(setns_newns_from_ns_file)
 	ASSERT_SUCC(access(SETNS_FILE, F_OK));
 
 	// Teardown
-	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_SUCC(waitpid(child_pid, NULL, 0));
+	stop_setns_target(child_pid);
 
 	ASSERT_SUCC(umount(SETNS_MNT));
 	ASSERT_SUCC(setns(initial_mnt_ns_fd, CLONE_NEWNS));
@@ -260,25 +250,7 @@ FN_TEST(setns_newns_from_ns_file)
 
 FN_TEST(setns_newns_rejects_shared_fs)
 {
-	// Setup
-	ASSERT_SUCC(mkdir_if_absent("/mnt", 0755));
-	ASSERT_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
-
-	int pipefd[2];
-	ASSERT_SUCC(pipe(pipefd));
-
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		ASSERT_SUCC(close(pipefd[0]));
-		exit(setns_target_fn(pipefd[1]));
-	}
-
-	ASSERT_SUCC(close(pipefd[1]));
-
-	char ok;
-	ASSERT_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
-	ASSERT_SUCC(close(pipefd[0]));
+	pid_t child_pid = start_setns_target();
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
@@ -297,8 +269,7 @@ FN_TEST(setns_newns_rejects_shared_fs)
 
 	// Teardown
 	free(stack);
-	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_SUCC(waitpid(child_pid, NULL, 0));
+	stop_setns_target(child_pid);
 
 	ASSERT_SUCC(rmdir(SETNS_MNT));
 }
@@ -319,27 +290,9 @@ static int exit_child_fn(void *arg)
 // <https://github.com/asterinas/asterinas/issues/4212>).
 FN_TEST(setns_newns_after_shared_fs_exits)
 {
-	// Setup
-	ASSERT_SUCC(mkdir_if_absent("/mnt", 0755));
-	ASSERT_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
 	int initial_mnt_ns_fd =
 		ASSERT_SUCC(open("/proc/self/ns/mnt", O_RDONLY));
-
-	int pipefd[2];
-	ASSERT_SUCC(pipe(pipefd));
-
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		ASSERT_SUCC(close(pipefd[0]));
-		exit(setns_target_fn(pipefd[1]));
-	}
-
-	ASSERT_SUCC(close(pipefd[1]));
-
-	char ok;
-	ASSERT_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
-	ASSERT_SUCC(close(pipefd[0]));
+	pid_t child_pid = start_setns_target();
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
@@ -365,33 +318,14 @@ FN_TEST(setns_newns_after_shared_fs_exits)
 
 	// Teardown
 	free(stack);
-	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_SUCC(waitpid(child_pid, NULL, 0));
+	stop_setns_target(child_pid);
 
 	ASSERT_SUCC(rmdir(SETNS_MNT));
 }
 
 FN_TEST(setns_newns_requires_cap_sys_chroot)
 {
-	// Setup
-	ASSERT_SUCC(mkdir_if_absent("/mnt", 0755));
-	ASSERT_SUCC(mkdir_if_absent(SETNS_MNT, 0755));
-
-	int pipefd[2];
-	ASSERT_SUCC(pipe(pipefd));
-
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		ASSERT_SUCC(close(pipefd[0]));
-		exit(setns_target_fn(pipefd[1]));
-	}
-
-	ASSERT_SUCC(close(pipefd[1]));
-
-	char ok;
-	ASSERT_RES(read(pipefd[0], &ok, 1), _ret == 1 && ok == 'K');
-	ASSERT_SUCC(close(pipefd[0]));
+	pid_t child_pid = start_setns_target();
 
 	int pid_fd = ASSERT_SUCC(syscall(SYS_pidfd_open, child_pid, 0));
 
@@ -410,8 +344,7 @@ FN_TEST(setns_newns_requires_cap_sys_chroot)
 	ASSERT_SUCC(close(pid_fd));
 
 	// Teardown
-	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_SUCC(waitpid(child_pid, NULL, 0));
+	stop_setns_target(child_pid);
 
 	ASSERT_SUCC(rmdir(SETNS_MNT));
 }

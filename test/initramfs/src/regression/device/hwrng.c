@@ -83,6 +83,7 @@ FN_TEST(hwrng_concurrent_readers_get_distinct_data)
 
 		pids[i] = ASSERT_SUCC(fork());
 		if (pids[i] == 0) {
+			die_with_worker();
 			ASSERT_SUCC(close(pipe_fds[i][0]));
 			run_concurrent_reader(pipe_fds[i][1]);
 		}
@@ -327,9 +328,8 @@ static void exit_if_hwrng_is_unavailable(void)
 	fd = open(HWRNG_DEVICE, O_RDONLY);
 	if (fd < 0) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr, "hwrng tests skipped: %s (%s)\n",
-				HWRNG_DEVICE, strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("hwrng tests skipped: %s (%s)", HWRNG_DEVICE,
+				 strerror(errno));
 		}
 		fprintf(stderr, "fatal error: %s: open('%s') failed: %s\n",
 			__func__, HWRNG_DEVICE, strerror(errno));
@@ -341,10 +341,9 @@ static void exit_if_hwrng_is_unavailable(void)
 
 		if (saved_errno == ENODEV || saved_errno == EIO ||
 		    saved_errno == ENXIO) {
-			fprintf(stderr, "hwrng tests skipped: read('%s'): %s\n",
-				HWRNG_DEVICE, strerror(saved_errno));
 			ASSERT_SUCC(close(fd));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("hwrng tests skipped: read('%s'): %s",
+				 HWRNG_DEVICE, strerror(saved_errno));
 		}
 
 		fprintf(stderr, "fatal error: %s: read('%s') failed: %s\n",

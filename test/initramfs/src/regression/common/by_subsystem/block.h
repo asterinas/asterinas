@@ -3,24 +3,28 @@
 #ifndef REGRESSION_BLOCK_H
 #define REGRESSION_BLOCK_H
 
-/*
- * Utilities to operate block devices, which work in both guest Asterinas and
- * host Linux.
+/**
+ * Helpers for opening and mounting prepared regression block devices
+ * on Asterinas and host Linux.
  *
- * By opening a block device via open_block_device(), the device will be opened
- * in guest Asterinas via /dev/vda (or similar) and in host Linux via
- * /dev/loop0 (or similar). These correspond to the same device image, where
- * the underlying file system is prepared as part of the build process.
+ * On Asterinas, `open_block_device()` opens `/dev/vda` through `/dev/vdc`.
+ * On host Linux, run from the repository root with a kernel that supports
+ * `LOOP_CONFIGURE` to attach disk images under `./test/initramfs/build/`.
+ * With `LO_FLAGS_AUTOCLEAR`, Linux detaches the loop device
+ * when the last reference is released, even if the worker dies.
+ * A mounted filesystem holds a reference until it is unmounted.
  *
- * The device can be mounted using mount_block_device(). After use, the mount
- * can be cleaned up and the device can be closed via umount_block_device() and
- * close_block_device(), respectively.
+ * Failure handling differs by platform:
+ * on Asterinas, `open_block_device()` returns `-1` with `errno` set;
+ * on host Linux, setup failures abort the caller via `ASSERT_SUCC()`.
+ * `mount_block_device()`, `umount_block_device()`, and `close_block_device()`
+ * return `0` on success or `-1` with `errno` set on failure.
  */
 
 #include <errno.h>
-#include <sys/mount.h>
-#include <stdio.h>
 #include <fcntl.h>
+#include <stdio.h>
+#include <sys/mount.h>
 #include <unistd.h>
 
 enum block_device {
@@ -44,11 +48,6 @@ static int open_block_device(enum block_device dev)
 
 	errno = ENODEV;
 	return -1;
-}
-
-static int close_block_device(int fd)
-{
-	return close(fd);
 }
 
 #else /* __asterinas__ */
@@ -86,21 +85,22 @@ static int open_block_device(enum block_device dev)
 
 	snprintf(loop_path, sizeof(loop_path), "/dev/loop%d", id);
 	loop_fd = ASSERT_SUCC(open(loop_path, O_RDWR));
-	ASSERT_SUCC(ioctl(loop_fd, LOOP_SET_FD, img_fd));
+	// Let the kernel detach the loop device on the last close
+	// even if the worker dies before teardown.
+	struct loop_config config = { .fd = img_fd,
+				      .info.lo_flags = LO_FLAGS_AUTOCLEAR };
+	ASSERT_SUCC(ioctl(loop_fd, LOOP_CONFIGURE, &config));
 	ASSERT_SUCC(close(img_fd));
 
 	return loop_fd;
 }
 
+#endif /* __asterinas__ */
+
 static int close_block_device(int fd)
 {
-	ASSERT_SUCC(ioctl(fd, LOOP_CLR_FD));
-	ASSERT_SUCC(close(fd));
-
-	return 0;
+	return close(fd);
 }
-
-#endif /* __asterinas__ */
 
 static int __attribute__((unused)) mount_block_device(int fd, const char *path,
 						      const char *fs, int flags)

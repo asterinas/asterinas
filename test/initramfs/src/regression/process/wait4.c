@@ -15,26 +15,47 @@
 static pid_t pid;
 static int status;
 
-FN_BEFORE_ALL(fork_child)
+// The parent waits for the child to call `signal_ready()`.
+// Otherwise `SIGSTOP` could arrive before `die_with_worker()` and leave
+// the child stopped after the worker dies.
+static pid_t fork_waiting_child(int *ready_fd)
 {
-	pid = ASSERT_SUCC(fork());
-
-	if (pid == 0) {
-		// Child entering an infinite loop until killed by parent.
-		while (1) {
-			usleep(100);
-		}
-
-		exit(EXIT_SUCCESS);
+	int ready[2];
+	ASSERT_SUCC(pipe(ready));
+	pid_t child = ASSERT_SUCC(fork());
+	if (child == 0) {
+		die_with_worker();
+		ASSERT_SUCC(close(ready[0]));
+		*ready_fd = ready[1];
+		return 0;
 	}
 
-	// Parent process
-	sleep(1); // Ensure the child process is running
+	ASSERT_SUCC(close(ready[1]));
+	char byte;
+	ASSERT_RES(read(ready[0], &byte, 1), _ret == 1);
+	ASSERT_SUCC(close(ready[0]));
+	return child;
 }
 
-FN_TEST(stop_child)
+static void signal_ready(int fd)
 {
-	// Stop the child process
+	ASSERT_RES(write(fd, "R", 1), _ret == 1);
+	ASSERT_SUCC(close(fd));
+}
+
+FN_BEFORE_ALL(fork_child)
+{
+	int ready_fd;
+	pid = fork_waiting_child(&ready_fd);
+	if (pid == 0) {
+		signal_ready(ready_fd);
+		for (;;)
+			pause();
+	}
+}
+
+FN_TEST(stop_and_continue_child)
+{
 	ASSERT_SUCC(kill(pid, SIGSTOP));
 	ASSERT_RES(wait4(pid, &status, WSTOPPED, NULL),
 		   _ret == pid && WIFSTOPPED(status) &&
@@ -42,10 +63,7 @@ FN_TEST(stop_child)
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WSTOPPED | WNOHANG, NULL),
 		   _ret == 0 && status == 0);
-}
 
-FN_TEST(continue_child)
-{
 	ASSERT_SUCC(kill(pid, SIGCONT));
 	status = 0;
 	ASSERT_RES(wait4(pid, &status, WCONTINUED, NULL),
@@ -169,20 +187,21 @@ FN_TEST(stop_stopped)
 		   _ret == 0 && status == 0);
 }
 
-void *thread_func(void *arg)
+static void *wait_for_signal(void *arg)
 {
-	while (1) {
-		sleep(0.1);
-	}
+	(void)arg;
+	pause();
+	return NULL;
 }
 
-void child_process()
+static void child_process(int ready_fd)
 {
 	pthread_t t1, t2;
 
-	ASSERT(pthread_create(&t1, NULL, thread_func, NULL) == 0);
-	ASSERT(pthread_create(&t2, NULL, thread_func, NULL) == 0);
+	ASSERT(pthread_create(&t1, NULL, wait_for_signal, NULL) == 0);
+	ASSERT(pthread_create(&t2, NULL, wait_for_signal, NULL) == 0);
 
+	signal_ready(ready_fd);
 	pthread_join(t1, NULL);
 	pthread_join(t2, NULL);
 
@@ -191,13 +210,10 @@ void child_process()
 
 FN_TEST(multithread)
 {
-	pid_t child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		child_process();
-	}
-
-	sleep(1);
+	int ready_fd;
+	pid_t child_pid = fork_waiting_child(&ready_fd);
+	if (child_pid == 0)
+		child_process(ready_fd);
 
 	ASSERT_SUCC(kill(child_pid, SIGSTOP));
 	int status = 0;
@@ -208,7 +224,9 @@ FN_TEST(multithread)
 		   _ret == 0);
 
 	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_RES(wait4(child_pid, NULL, 0, NULL), _ret == child_pid);
+	ASSERT_RES(wait4(child_pid, &status, 0, NULL),
+		   _ret == child_pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }
 
 volatile int sigint_counter = 0;
@@ -224,7 +242,7 @@ void handle_sigtrap(int signum, siginfo_t *_info, void *_context)
 	sigtrap_counter += 1;
 }
 
-void child_process2(int *pipe_fds)
+static void child_process2(int *pipe_fds, int ready_fd)
 {
 	ASSERT_SUCC(close(pipe_fds[0]));
 
@@ -234,6 +252,7 @@ void child_process2(int *pipe_fds)
 
 	new_action.sa_sigaction = handle_sigtrap;
 	ASSERT_SUCC(sigaction(SIGTRAP, &new_action, NULL));
+	signal_ready(ready_fd);
 
 	while (1) {
 		usleep(100);
@@ -261,14 +280,12 @@ FN_TEST(nested_signals)
 		ASSERT_SUCC(fcntl(fd, F_SETFL, flags | O_NONBLOCK));
 	}
 
-	int child_pid = ASSERT_SUCC(fork());
-
-	if (child_pid == 0) {
-		child_process2(pipe_fds);
-	}
+	int ready_fd;
+	int child_pid = fork_waiting_child(&ready_fd);
+	if (child_pid == 0)
+		child_process2(pipe_fds, ready_fd);
 
 	ASSERT_SUCC(close(pipe_fds[1]));
-	sleep(1);
 
 	char buf[1] = { 0 };
 
@@ -314,13 +331,14 @@ FN_TEST(nested_signals)
 
 	// SIGKILL
 	ASSERT_SUCC(kill(child_pid, SIGKILL));
-	ASSERT_RES(wait4(child_pid, NULL, 0, NULL), _ret == child_pid);
+	ASSERT_RES(wait4(child_pid, &status, 0, NULL),
+		   _ret == child_pid && WIFSIGNALED(status) &&
+			   WTERMSIG(status) == SIGKILL);
 }
 
 FN_AFTER_ALL(kill_stopped)
 {
 	ASSERT_SUCC(kill(pid, SIGKILL));
-	sleep(1);
 	ASSERT_RES(wait4(pid, &status, WSTOPPED, NULL),
 		   _ret == pid && WIFSIGNALED(status) &&
 			   WTERMSIG(status) == SIGKILL);

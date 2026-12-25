@@ -89,22 +89,20 @@ FN_TEST(execve_symlink)
 	char *const argv[] = { "custom-argv0", NULL };
 	char *const envp[] = { LINK_NAME_ENV, NULL };
 	char child_path[256];
-	int status;
 	pid_t pid;
 
 	get_child_path(child_path, sizeof(child_path));
 	ASSERT_SUCC(symlink(child_path, LINK_PATH));
 
-	pid = ASSERT_SUCC(fork());
+	pid = fork();
 	if (pid == 0) {
 		execve(LINK_PATH, argv, envp);
 		_exit(127);
 	}
 
-	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
-						     WEXITSTATUS(status) == 0);
-
+	bool ok = wait_for_child_success(pid);
 	ASSERT_SUCC(unlink(LINK_PATH));
+	ASSERT(ok);
 }
 
 FN_TEST(execveat_empty_path)

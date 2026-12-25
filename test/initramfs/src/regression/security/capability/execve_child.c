@@ -7,7 +7,7 @@
 #include <sys/syscall.h>
 #include <linux/capability.h>
 
-#include "../../common/test.h"
+#include "../../common/assert.h"
 
 static uint64_t effective;
 static uint64_t permitted;
@@ -16,7 +16,7 @@ static unsigned long secure_exec;
 static bool has_expected_gids;
 static gid_t expected_gid, expected_egid;
 
-FN_BEFORE_ALL(parse_cmdline)
+static void parse_cmdline(void)
 {
 	FILE *fp;
 
@@ -39,7 +39,7 @@ FN_BEFORE_ALL(parse_cmdline)
 	ASSERT_SUCC(fclose(fp));
 }
 
-FN_TEST(check_caps)
+static void check_caps(void)
 {
 	struct __user_cap_header_struct hdr;
 	struct __user_cap_data_struct data[2];
@@ -66,7 +66,7 @@ static unsigned long read_auxval(unsigned long type)
 	return value;
 }
 
-FN_TEST(check_auxv_credentials)
+static void check_auxv_credentials(void)
 {
 	ASSERT(read_auxval(AT_UID) == getuid());
 	ASSERT(read_auxval(AT_EUID) == geteuid());
@@ -77,4 +77,13 @@ FN_TEST(check_auxv_credentials)
 		ASSERT(getgid() == expected_gid);
 		ASSERT(getegid() == expected_egid);
 	}
+}
+
+// Check the credentials set by `execve()` in the process that called it.
+int main(void)
+{
+	parse_cmdline();
+	check_caps();
+	check_auxv_credentials();
+	return EXIT_SUCCESS;
 }

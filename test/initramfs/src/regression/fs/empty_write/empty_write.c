@@ -23,7 +23,6 @@
 enum empty_write_op { OP_WRITE, OP_PWRITE, OP_PWRITEV };
 static const char *const op_names[] = { "write", "pwrite", "pwritev" };
 
-static char path[PATH_MAX];
 /* Keep fixture writes buffered; io_fd may use O_DIRECT. */
 static int fd;
 static int io_fd;
@@ -77,10 +76,13 @@ FN_BEFORE_ALL(create_file)
 	const char *direct_env = getenv("TEST_DIRECT") ?: "0";
 	int direct = strcmp(direct_env, "1") == 0;
 
+	char path[PATH_MAX];
 	ASSERT_RES(snprintf(path, sizeof(path), "%s/empty-write-XXXXXX", dir),
 		   _ret > 0 && (size_t)_ret < sizeof(path));
 	fd = ASSERT_SUCC(mkstemp(path));
-	io_fd = ASSERT_SUCC(open(path, O_RDWR | (direct ? O_DIRECT : 0)));
+	io_fd = open(path, O_RDWR | (direct ? O_DIRECT : 0));
+	ASSERT_SUCC(unlink(path));
+	ASSERT(io_fd >= 0);
 	fprintf(stderr, "fixture=%s mode=%s\n", dir,
 		direct ? "direct" : "buffered");
 }
@@ -127,8 +129,9 @@ FN_TEST(empty_writes_to_sysfs)
 	/* Temporarily allow opening this stable, read-only sysfs attribute for writing. */
 	ASSERT_SUCC(stat(sysfs_attr, &st));
 	ASSERT_SUCC(chmod(sysfs_attr, (st.st_mode & 07777) | S_IWUSR));
-	int sysfs_fd = ASSERT_SUCC(open(sysfs_attr, O_WRONLY));
+	int sysfs_fd = open(sysfs_attr, O_WRONLY);
 	ASSERT_SUCC(chmod(sysfs_attr, st.st_mode & 07777));
+	ASSERT(sysfs_fd >= 0);
 
 	ASSERT_RES(write(sysfs_fd, "", 0), _ret == 0);
 
@@ -150,5 +153,4 @@ FN_AFTER_ALL(cleanup)
 {
 	ASSERT_SUCC(close(io_fd));
 	ASSERT_SUCC(close(fd));
-	ASSERT_SUCC(unlink(path));
 }

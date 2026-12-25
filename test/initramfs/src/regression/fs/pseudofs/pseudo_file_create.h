@@ -46,6 +46,7 @@ FN_BEFORE_ALL(create)
 
 	child = ASSERT_SUCC(fork());
 	if (child == 0) {
+		die_with_worker();
 		pause();
 		exit(-1);
 	}

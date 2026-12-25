@@ -32,9 +32,8 @@ FN_BEFORE_ALL(open_framebuffer)
 	fb_fd = open(FB_DEVICE, O_RDWR);
 	if (fb_fd < 0) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr, "framebuffer tests skipped: %s (%s)\n",
-				FB_DEVICE, strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("framebuffer tests skipped: %s (%s)",
+				 FB_DEVICE, strerror(errno));
 		}
 		fprintf(stderr,
 			"fatal error: setup_open_framebuffer: open('%s') failed: %s\n",
