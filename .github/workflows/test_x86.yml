@@ -245,6 +245,31 @@ jobs:
           restore_osdk_from_cache: true
           restore_kernel_from_cache: true
 
+  erofs:
+    name: erofs
+    runs-on: ubuntu-latest
+    container:
+      image: asterinas/kernel-dev:0.19.0-20261012
+      options: -v /dev:/dev --privileged
+      volumes:
+        - /usr/lib/google-cloud-sdk:/usr/lib/google-cloud-sdk
+        - /usr/local/lib/android:/usr/local/lib/android
+        - /usr/share/dotnet:/usr/share/dotnet
+    timeout-minutes: 30
+    steps:
+      - name: Free disk space
+        run: rm -rf /usr/lib/google-cloud-sdk/* /usr/local/lib/android/* /usr/share/dotnet/*
+      - uses: actions/checkout@v4
+      - name: Run EROFS conformance tests
+        uses: ./.github/actions/test
+        with:
+          auto_test: 'conformance'
+          conformance_test_suite: 'erofs'
+          release: true
+          mem: '12G'
+          restore_osdk_from_cache: true
+          restore_kernel_from_cache: true
+
   pjdfstest:
     name: pjdfstest (${{ matrix.fs_type }})
     runs-on: ubuntu-latest
