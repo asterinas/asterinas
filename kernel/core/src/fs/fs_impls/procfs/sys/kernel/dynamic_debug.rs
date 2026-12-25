@@ -27,33 +27,38 @@ impl DynamicDebugFileOps {
 impl ProcFileOpsByHandle for DynamicDebugFileOps {
     fn open(
         &self,
-        _access_mode: AccessMode,
+        access_mode: AccessMode,
         _status_flags: StatusFlags,
     ) -> Result<Box<dyn PerOpenFileOps>> {
-        let snapshot = dynamic_debug::snapshot();
-        let mut text = String::new();
-        use core::fmt::Write;
-        for rule in snapshot.rules {
-            writeln!(text, "rule {} {}", rule.id(), rule.command()).unwrap();
-        }
-        for site in snapshot.sites {
-            let descriptor = site.descriptor;
-            writeln!(
-                text,
-                "{}:{} [{}] {} {}",
-                descriptor.file(),
-                descriptor.line(),
-                descriptor.module(),
-                descriptor.function(),
-                if site.enabled { "+p" } else { "-p" }
-            )
-            .unwrap();
-        }
-        Ok(Box::new(DynamicDebugHandle(text)))
+        let snapshot = if access_mode.is_readable() {
+            let snapshot = dynamic_debug::snapshot();
+            let mut text = String::new();
+            use core::fmt::Write;
+            for rule in snapshot.rules {
+                writeln!(text, "rule {} {}", rule.id(), rule.command()).unwrap();
+            }
+            for site in snapshot.sites {
+                let descriptor = site.descriptor;
+                writeln!(
+                    text,
+                    "{}:{} [{}] {} {}",
+                    descriptor.file(),
+                    descriptor.line(),
+                    descriptor.module(),
+                    descriptor.function(),
+                    if site.enabled { "+p" } else { "-p" }
+                )
+                .unwrap();
+            }
+            Some(text)
+        } else {
+            None
+        };
+        Ok(Box::new(DynamicDebugHandle(snapshot)))
     }
 }
 
-struct DynamicDebugHandle(String);
+struct DynamicDebugHandle(Option<String>);
 
 impl Pollable for DynamicDebugHandle {
     fn poll(&self, mask: IoEvents, _poller: Option<&mut PollHandle>) -> IoEvents {
@@ -68,8 +73,11 @@ impl FileOps for DynamicDebugHandle {
         writer: &mut VmWriter,
         _status_flags: StatusFlags,
     ) -> Result<usize> {
+        let Some(snapshot) = &self.0 else {
+            return Ok(0);
+        };
         let mut printer = VmPrinter::new_skip(writer, offset);
-        printer.write_bytes(self.0.as_bytes())?;
+        printer.write_bytes(snapshot.as_bytes())?;
         Ok(printer.bytes_written())
     }
 
