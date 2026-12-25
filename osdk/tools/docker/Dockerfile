@@ -158,9 +158,9 @@ RUN apt update \
     grub-efi-amd64 \
     grub2-common \
     libsqlite3-dev      `# used by klint` \
-    libssl-dev          `# used by cargo-udeps` \
+    libssl-dev          `# OpenSSL headers for source builds (e.g., cargo install cargo-udeps)` \
     mtools              `# used by grub-mkrescue` \
-    pkg-config          `# used by cargo-udeps` \
+    pkg-config          `# used by build scripts to find OpenSSL` \
     xorriso \
     && apt clean \
     && rm -rf /var/lib/apt/lists/*
@@ -178,16 +178,6 @@ RUN curl https://sh.rustup.rs -sSf | \
         riscv64imac-unknown-none-elf \
         loongarch64-unknown-none-softfloat \
         aarch64-unknown-none-softfloat
-
-# Install cargo tools
-RUN cargo install --locked \
-    cargo-binutils \
-    cargo-expand@1.0.122 \
-    cargo-udeps@0.1.61 \
-    lychee@0.24.2 \
-    mdbook-mermaid@0.17.0 \
-    mdbook@0.5.2 \
-    typos-cli@1.39.0
 
 #= The final stages to produce the OSDK development image ====================
 
@@ -210,12 +200,24 @@ COPY tools/dev_env/nix /usr/local/share/aster-nix/tools/dev_env/nix
 COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
-# Share QEMU and RustSBI with the Nix development shell.
-# Drop build derivations here so their source trees do not end up in this layer.
-RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg rustsbi /usr/local/rustsbi \
-    && install-aster-nix-pkg qemu /usr/local/qemu \
-    && nix-store --gc --option keep-derivations false \
-    && ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
+# Install the shared host tools, RustSBI, and QEMU from the flake.
+# Symlink each tool's `bin/*` entries into `/usr/local/bin` so multi-binary
+# packages (e.g., `cargo-objcopy`, `rust-objcopy`) are on `PATH`.
+# Use `cp --symbolic-link` to avoid overwriting existing commands or leaving
+# a broken `*` symlink when `bin/` is empty.
+# Drop build derivations and run GC in this layer because a later layer cannot
+# reclaim build dependencies already committed here.
+RUN --mount=type=cache,target=/root/.cache/nix <<'EOF'
+set -eu
+for tool in cargo-binutils cargo-expand cargo-udeps lychee mdbook mdbook-mermaid typos; do
+    install-aster-nix-pkg "$tool" "/usr/local/$tool"
+    cp --symbolic-link "/usr/local/$tool/bin/"* /usr/local/bin/
+done
+install-aster-nix-pkg rustsbi /usr/local/rustsbi
+install-aster-nix-pkg qemu /usr/local/qemu
+nix-store --gc --option keep-derivations false
+ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
+EOF
 ENV PATH="/usr/local/qemu/bin:${PATH}"
 
 # Install OVMF built from the previous stages
