@@ -59,12 +59,92 @@ pub(super) enum AllocationMode {
     Unwritten,
 }
 
+impl AllocationMode {
+    /// Worst case for one run. Direct I/O must have room to convert the
+    /// same run after submission. Indirect paths have at most three levels
+    /// and fit within the extent insertion bound.
+    pub(super) fn run_credits(self) -> usize {
+        match self {
+            Self::Initialized => extent::INSERT_CREDITS,
+            Self::Unwritten => extent::INSERT_CREDITS + extent::CONVERSION_CREDITS,
+        }
+    }
+}
+
 /// Whether preparing the range allocated blocks or converted an unwritten
 /// extent. Buffered writes need this distinction for ordered data writeback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MappingChange {
     Unchanged,
     Changed,
+}
+
+/// Whether a committed suffix removal reached the requested EOF.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TruncateProgress {
+    Complete,
+    More,
+}
+
+/// Bounds a right-to-left tree walk before publishing any changes.
+/// A group bitmap and descriptor may both need to be journaled. Counting
+/// them again for each range also bounds the memory used by deferred frees.
+struct TruncateBudget {
+    remaining: usize,
+    type_: InodeType,
+    progress: TruncateProgress,
+}
+
+impl TruncateBudget {
+    const GROUP_CREDITS: usize = 2;
+    const NODE_CREDITS: usize = 1 + Self::GROUP_CREDITS;
+
+    fn new(update: &MetadataUpdate, type_: InodeType) -> Self {
+        Self {
+            remaining: update.mapping_credits(),
+            type_,
+            progress: TruncateProgress::Complete,
+        }
+    }
+
+    /// A visited external node may be rewritten or revoked and freed.
+    fn take_node(&mut self) -> bool {
+        if self.remaining < Self::NODE_CREDITS {
+            self.progress = TruncateProgress::More;
+            return false;
+        }
+        self.remaining -= Self::NODE_CREDITS;
+        true
+    }
+
+    /// Returns the first physical block of the suffix we can free. A directory
+    /// also needs a revoke for each data block containing directory entries.
+    fn take_data(&mut self, fs: &Ext4, range: Range<Ext4Bid>) -> Ext4Bid {
+        let sb = fs.super_block();
+        let mut end = range.end;
+        while end > range.start {
+            let group = (end - 1 - sb.first_data_block()) / sb.nr_blocks_per_group();
+            let start = range.start.max(sb.group_first_block_no(group as usize));
+            if self.remaining < Self::GROUP_CREDITS {
+                break;
+            }
+            self.remaining -= Self::GROUP_CREDITS;
+            if self.type_ == InodeType::Dir {
+                let count = ((end - start) as usize).min(self.remaining);
+                self.remaining -= count;
+                end -= count as u32;
+                if end > start {
+                    break;
+                }
+            } else {
+                end = start;
+            }
+        }
+        if end > range.start {
+            self.progress = TruncateProgress::More;
+        }
+        end
+    }
 }
 
 /// The classic block-pointer or EXT4 extent representation of a mapping.
@@ -105,16 +185,15 @@ impl RawBlockPtrs {
         encode_device_numbers(major, minor)
     }
 
-    pub(in inode) fn write_device_id(&mut self, device_id: u64) {
+    pub(in inode) fn from_device_id(device_id: u64) -> Self {
         let (major, minor) = decode_device_numbers(device_id);
+        let mut block_ptrs = [0; RAW_BLOCK_PTRS_LEN];
         if major < 256 && minor < 256 {
-            self.block_ptrs[0] = (major << 8) | minor;
-            self.block_ptrs[1] = 0;
+            block_ptrs[0] = (major << 8) | minor;
         } else {
-            self.block_ptrs[0] = 0;
-            self.block_ptrs[1] = (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12);
-            self.block_ptrs[2] = 0;
+            block_ptrs[1] = (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12);
         }
+        Self::new(0, block_ptrs)
     }
 }
 
@@ -128,25 +207,44 @@ pub(super) enum MappingRangeCursor {
 /// The caller must retain that lock until commit or discard, excluding mapping
 /// changes while the mapping lock is released for page-cache preparation.
 #[must_use]
-pub(super) struct PreparedTruncate<'a> {
+pub(super) struct PreparedTruncate<'a, 'fs> {
     mapping: &'a BlockMapping,
-    fs: &'a Ext4,
-    new_size: usize,
-    extent_update: Option<extent::PreparedUpdate<'a>>,
+    action: TruncateAction<'a, 'fs>,
+    budget: TruncateBudget,
 }
 
-impl PreparedTruncate<'_> {
-    /// Publishes the candidate into its original mapping while the inode stays
-    /// write-locked. An error means block release failed after the mapping was
-    /// committed; callers must update inode size before propagating the error.
-    pub(super) fn commit(self) -> Result<()> {
-        match &mut *self.mapping.manager.write() {
-            MappingTreeType::ExtentTree(tree) => tree.commit_truncate(self.extent_update),
-            MappingTreeType::BlockPtrTree(tree) => {
-                tree.truncate_to_byte_len(self.fs, self.new_size);
-                Ok(())
+/// The extent candidate borrows the update during preparation. Block-pointer
+/// mappings defer all changes until commit, so they keep the borrow here.
+enum TruncateAction<'a, 'fs> {
+    BlockPtr {
+        update: &'a mut MetadataUpdate<'fs>,
+        new_size: usize,
+    },
+    Extent(Option<extent::PendingExtentUpdate<'a, 'fs>>),
+}
+
+impl PreparedTruncate<'_, '_> {
+    /// Publishes the candidate while the inode stays write-locked. Mapping
+    /// changes can survive an error, so callers must keep the size consistent
+    /// with the resized cache and abort any active journal on failure.
+    pub(super) fn commit(mut self) -> Result<TruncateProgress> {
+        match (&mut *self.mapping.manager.write(), self.action) {
+            (MappingTreeType::ExtentTree(tree), TruncateAction::Extent(pending)) => {
+                tree.commit_truncate(pending, self.budget.type_)?;
             }
+            (
+                MappingTreeType::BlockPtrTree(tree),
+                TruncateAction::BlockPtr { update, new_size },
+            ) => {
+                if update.is_journaled() {
+                    tree.truncate_batch(update, new_size, &mut self.budget)?;
+                } else {
+                    tree.truncate_to_byte_len(update, new_size);
+                }
+            }
+            _ => unreachable!("mapping format changed during truncation"),
         }
+        Ok(self.budget.progress)
     }
 }
 
@@ -160,14 +258,14 @@ impl MappingTreeType {
 
     fn allocate_range(
         &mut self,
-        fs: &Ext4,
+        update: &mut MetadataUpdate<'_>,
         start: usize,
         end: usize,
         mode: AllocationMode,
-    ) -> Result<()> {
+    ) -> Result<MappingChange> {
         match self {
-            Self::ExtentTree(tree) => tree.allocate_range(fs, start, end, mode),
-            Self::BlockPtrTree(tree) => tree.allocate_range(fs, start, end),
+            Self::ExtentTree(tree) => tree.allocate_range(update, start, end, mode),
+            Self::BlockPtrTree(tree) => tree.allocate_range(update, start, end),
         }
     }
 
@@ -284,20 +382,23 @@ impl BlockMapping {
 
     /// Prepares truncation without changing mappings or releasing blocks.
     /// The owning inode must remain write-locked until commit or discard.
-    pub(super) fn prepare_truncate<'a>(
+    pub(super) fn prepare_truncate<'a, 'fs>(
         &'a self,
-        fs: &'a Ext4,
+        update: &'a mut MetadataUpdate<'fs>,
         new_size: usize,
-    ) -> Result<PreparedTruncate<'a>> {
-        let extent_update = match &*self.manager.read() {
-            MappingTreeType::ExtentTree(tree) => tree.prepare_truncate(fs, new_size)?,
-            MappingTreeType::BlockPtrTree(_) => None,
+        type_: InodeType,
+    ) -> Result<PreparedTruncate<'a, 'fs>> {
+        let mut budget = TruncateBudget::new(update, type_);
+        let action = match &*self.manager.read() {
+            MappingTreeType::ExtentTree(tree) => {
+                TruncateAction::Extent(tree.prepare_truncate(update, new_size, &mut budget)?)
+            }
+            MappingTreeType::BlockPtrTree(_) => TruncateAction::BlockPtr { update, new_size },
         };
         Ok(PreparedTruncate {
             mapping: self,
-            fs,
-            new_size,
-            extent_update,
+            action,
+            budget,
         })
     }
 
@@ -312,13 +413,16 @@ impl BlockMapping {
     /// Use [`Self::prepare_truncate`] to prepare mapping changes before updating
     /// the page cache, then commit the changes and update the inode's file size.
     /// Block-pointer truncation logs internal errors without propagating them.
-    pub(super) fn truncate_to_byte_len(&self, new_size: usize) -> Result<()> {
-        let fs = self.fs()?;
+    pub(super) fn truncate_to_byte_len(
+        &self,
+        update: &mut MetadataUpdate<'_>,
+        new_size: usize,
+    ) -> Result<()> {
         let mut manager = self.manager.write();
         match &mut *manager {
-            MappingTreeType::ExtentTree(tree) => tree.truncate_to_byte_len(&fs, new_size),
+            MappingTreeType::ExtentTree(tree) => tree.truncate_to_byte_len(update, new_size),
             MappingTreeType::BlockPtrTree(tree) => {
-                tree.truncate_to_byte_len(&fs, new_size);
+                tree.truncate_to_byte_len(update, new_size);
                 Ok(())
             }
         }
@@ -333,26 +437,64 @@ impl BlockMapping {
         }
     }
 
-    pub(super) fn mark_direct_written(&self, start: usize, end: usize) -> Result<()> {
-        let fs = self.fs()?;
+    /// Makes unwritten extents in the logical block range `start..end` readable.
+    /// The direct write to these blocks must have completed successfully.
+    pub(super) fn mark_direct_written(
+        &self,
+        update: &mut MetadataUpdate<'_>,
+        start: usize,
+        end: usize,
+    ) -> Result<()> {
         let mut manager = self.manager.write();
         if let MappingTreeType::ExtentTree(tree) = &mut *manager {
-            tree.mark_written(&fs, start, end)?;
+            tree.mark_written(update, start, end)?;
         }
         Ok(())
     }
 
-    /// Allocates holes in `[start, end)` using the requested initialization policy.
-    /// Existing mappings are preserved; block-pointer mappings are always initialized.
+    /// Prepares one run under a journal handle, returning the exclusive
+    /// endpoint. Check credits before the allocator can edit any bitmap.
+    pub(super) fn allocate_run(
+        &self,
+        update: &mut MetadataUpdate<'_>,
+        range: Range<Iblock>,
+        mode: AllocationMode,
+    ) -> Result<(Iblock, MappingChange)> {
+        debug_assert!(!range.is_empty());
+        if update.mapping_credits() < mode.run_credits() {
+            return Err(errno!(E2BIG, "insufficient credits for one mapping change"));
+        }
+        match &mut *self.manager.write() {
+            MappingTreeType::ExtentTree(tree) => {
+                tree.allocate_run(update, range.start, range.end, mode)
+            }
+            MappingTreeType::BlockPtrTree(tree) => {
+                let (blocks, change) =
+                    match tree.resolve_block_range(update, range.start, range.end - range.start)? {
+                        ResolvedBlockRange::Existing(blocks) => (blocks, MappingChange::Unchanged),
+                        ResolvedBlockRange::NewlyAllocated(blocks) => {
+                            (blocks, MappingChange::Changed)
+                        }
+                    };
+                Ok((range.start + blocks.len() as u32, change))
+            }
+        }
+    }
+
+    /// Allocates holes in the logical block range `start..end`.
+    ///
+    /// `Initialized` also zeroes and converts existing unwritten extents.
+    /// Block-pointer mappings always initialize new blocks. The result tells
+    /// the caller whether allocation or conversion changed the mapping.
     pub(super) fn allocate_range_blocks(
         &self,
+        update: &mut MetadataUpdate<'_>,
         start: usize,
         end: usize,
         mode: AllocationMode,
-    ) -> Result<()> {
-        let fs = self.fs()?;
+    ) -> Result<MappingChange> {
         let mut manager = self.manager.write();
-        manager.allocate_range(&fs, start, end, mode)
+        manager.allocate_range(update, start, end, mode)
     }
 
     /// Updates the page-count bound enforced by page-cache I/O submission.
@@ -376,10 +518,12 @@ impl BlockMapping {
         }
     }
 
-    fn lookup_block(&self, iblock: Iblock) -> Result<Option<Ext4Bid>> {
+    fn writeback_fs(&self) -> Result<Arc<Ext4>> {
         let fs = self.fs()?;
-        let manager = self.manager.read();
-        manager.lookup_readable_block(&fs, iblock)
+        if fs.super_block().has_journal() && fs.journal.get().is_none() {
+            return Err(errno!(EROFS));
+        }
+        Ok(fs)
     }
 }
 
@@ -404,7 +548,7 @@ impl BlockAsPageCacheBackend for BlockMapping {
         }
         let iblock =
             Iblock::try_from(idx).map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
-        match self.lookup_block(iblock)? {
+        match self.lookup_readable_block(iblock)? {
             Some(bid) => {
                 let fs = self.fs()?;
                 fs.read_blocks_async(bid, bio_segment, Some(complete_fn), io_batch)
@@ -438,8 +582,7 @@ impl BlockAsPageCacheBackend for BlockMapping {
                 }
                 Backing::Hole | Backing::Unwritten { .. } => {
                     for locked_page in pages.by_ref().take(io_range.logical.len()) {
-                        locked_page.fill_zeros(0, PAGE_SIZE).unwrap();
-                        locked_page.set_initialized();
+                        locked_page.init_zeroed();
                     }
                 }
             }
@@ -459,15 +602,20 @@ impl BlockAsPageCacheBackend for BlockMapping {
         }
         let iblock =
             Iblock::try_from(idx).map_err(|_| errno!(EINVAL, "logical block number overflow"))?;
-        let fs = self.fs()?;
+        let fs = self.writeback_fs()?;
 
-        let bid = match self.lookup_block(iblock)? {
+        let bid = match self.lookup_readable_block(iblock)? {
             Some(bid) => bid,
+            None if fs.journal.get().is_some() => {
+                // Buffered writes and shared write faults must have prepared
+                // an initialized block before dirtying the page.
+                return Err(errno!(EIO, "missing mapping for dirty journaled data"));
+            }
             None => {
                 let mut manager = self.manager.write();
                 // Allocation rechecks the mapping after acquiring the write lock.
                 manager.allocate_range(
-                    &fs,
+                    &mut fs.unjournaled_update(),
                     idx,
                     idx + bio_segment.nblocks(),
                     AllocationMode::Initialized,
@@ -477,7 +625,6 @@ impl BlockAsPageCacheBackend for BlockMapping {
                     .ok_or_else(|| errno!(EIO, "block allocation produced a hole"))?
             }
         };
-
         fs.write_blocks_async(bid, bio_segment, Some(complete_fn), io_batch)
     }
 
@@ -488,8 +635,15 @@ impl BlockAsPageCacheBackend for BlockMapping {
             return Err(errno!(EINVAL, "invalid write size"));
         }
 
-        self.allocate_range_blocks(start_idx, end_idx, AllocationMode::Initialized)?;
-        let fs = self.fs()?;
+        let fs = self.writeback_fs()?;
+        if fs.journal.get().is_none() {
+            self.allocate_range_blocks(
+                &mut fs.unjournaled_update(),
+                start_idx,
+                end_idx,
+                AllocationMode::Initialized,
+            )?;
+        }
         let mut io_ranges = self.iter_io_ranges(start_idx as Iblock..end_idx as Iblock)?;
         while let Some(io_range) = io_ranges.next()? {
             match io_range.backing {

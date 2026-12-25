@@ -22,6 +22,13 @@ pub(super) use path::ExtentRangeCursor;
 pub(in ext4) use reader::{ExtentReader, OnDemandExtentReader};
 pub(in ext4) use readonly::ExtentMapSnapshot;
 
+// An insertion can edit every external node, split each once, and move
+// the inline root to one new block. Each new block (including the data
+// run) can charge a different bitmap and group descriptor.
+const DEPTH: usize = node::MAX_EXTENT_DEPTH as usize;
+pub(super) const INSERT_CREDITS: usize = DEPTH + 3 * (DEPTH + 1) + 2;
+pub(super) const CONVERSION_CREDITS: usize = INSERT_CREDITS - 2;
+
 /// An inode's EXT4 extent mapping and sector accounting.
 ///
 /// The root occupies the inode's 60-byte block pointer area. A depth-zero

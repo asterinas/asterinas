@@ -11,33 +11,19 @@
 
 mod dir_entry;
 
-use core::mem::DropGuard;
-
-use self::dir_entry::{DOT_BYTE, DOT_DOT_BYTE, DirBlockView, DirEntryFileType, DirEntryHeader};
-use super::{super::Ext4, FileFlags, FilePerm, Inode, InodeInner, MAX_LINK_COUNT};
-use crate::fs::ext4::{prelude::*, utils};
-
-/// Information about a candidate directory entry slot.
-#[derive(Clone, Copy, Debug)]
-struct DirSlotInfo {
-    /// Byte offset within the directory (block_idx * BLOCK_SIZE + offset_in_block).
-    dir_offset: usize,
-    /// Current `rec_len` of the candidate slot.
-    slot_rec_len: usize,
-    /// Minimal occupied length of the existing entry head (0 if slot is free).
-    used_rec_len: usize,
-}
-
-/// Located directory entry returned by `find_entry_info`.
-#[derive(Clone, Copy, Debug)]
-struct DirEntryInfo {
-    /// Inode number of the located entry.
-    ino: Ext4Ino,
-    /// Byte offset of the entry within the directory.
-    dir_offset: usize,
-    /// `rec_len` of the entry.
-    entry_rec_len: usize,
-}
+use self::dir_entry::{DOT_BYTE, DOT_DOT_BYTE, DirEntryFileType, DirEntryHeader, LockedDirBlock};
+use super::{
+    FileFlags, FilePerm, Inode, InodeInner, MAX_LINK_COUNT, NewInodeType,
+    block_mapping::MappingChange,
+};
+use crate::fs::{
+    ext4::{
+        journal::{MetadataUpdate, UpdateKind},
+        prelude::*,
+        utils,
+    },
+    vfs::inode::MknodType,
+};
 
 impl Inode {
     /// Looks up a directory entry by name and returns the referenced inode.
@@ -56,17 +42,15 @@ impl Inode {
         offset: usize,
         visitor: &mut dyn DirentVisitor,
     ) -> Result<usize> {
-        let result = {
-            let inner = self.inner.read();
-            inner.readdir_at(offset, visitor)
-        };
-        self.inner.write().set_atime(utils::now());
+        let result = self.visit_dir_entries(offset, visitor);
+        self.set_atime(utils::now());
         result
     }
 
     /// Removes an empty sub-directory.
     pub(in ext4) fn rmdir(&self, name: &str, child: &Inode) -> Result<()> {
         let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Unlink)?;
         let lock_targets = [self, child];
 
         // The `DirDentry.children` lock in the VFS layer keeps the parent
@@ -95,86 +79,57 @@ impl Inode {
         let entry_info = parent_inner.find_entry_info(name)?;
         debug_assert_eq!(entry_info.ino, child.ino);
 
-        parent_inner.delete_entry(&entry_info)?;
+        parent_inner.delete_entry(&mut update, &entry_info)?;
         parent_inner.dec_link_count(1);
         parent_inner.set_mtime_ctime(utils::now());
 
-        Ok(())
+        guards.finish(update)
     }
 
-    /// Creates a child inode and directory entry under this directory.
-    ///
-    /// To create a symbolic link, use [`Inode::create_symlink`] instead.
+    /// Creates a regular file, directory, or socket under this directory.
     pub(in ext4) fn create(
         &self,
         name: &str,
         type_: InodeType,
         perm: FilePerm,
     ) -> Result<Arc<Inode>> {
-        if matches!(type_, InodeType::Unknown | InodeType::SymLink) {
-            return Err(errno!(EINVAL));
-        }
+        let kind = match type_ {
+            InodeType::File => NewInodeType::File,
+            InodeType::Dir => NewInodeType::Dir,
+            InodeType::Socket => NewInodeType::Socket,
+            _ => return Err(errno!(EINVAL)),
+        };
 
-        self.create_initialized_child(name, type_, perm, |fs, child| {
+        self.create_initialized_child(name, kind, perm, |child, update| {
             if type_ == InodeType::Dir {
                 let child_ino = child.ino();
                 let mut child_inner = child.inner.write();
-                child_inner.make_empty(fs, child_ino, self.ino)?;
+                child_inner.make_empty(update, child_ino, self.ino)?;
             }
             Ok(())
         })
     }
 
-    /// Creates a child inode, initializes it, and publishes its directory entry.
-    pub(super) fn create_initialized_child(
+    /// Creates a device node or named pipe with its initial inode contents.
+    pub(in ext4) fn mknod(
         &self,
         name: &str,
-        type_: InodeType,
+        type_: MknodType,
         perm: FilePerm,
-        init_child_fn: impl FnOnce(&Arc<Ext4>, &Inode) -> Result<()>,
     ) -> Result<Arc<Inode>> {
-        let dir_entry_file_type = DirEntryFileType::from(type_);
-
-        // Find a slot before creating the child inode to avoid wasting
-        // an inode allocation if the directory cannot accept a new entry.
-        // The VFS dentry layer has already validated that `name` is absent.
-        let fs = self.fs()?;
-        let mut parent_inner = self.inner.write();
-        let slot = match parent_inner.find_dir_slot(name.len())? {
-            Some(slot) => slot,
-            None => parent_inner.grow_dir_block(&fs)?,
+        // The extended on-disk encoding has 12 major and 20 minor bits.
+        let kind = match type_ {
+            MknodType::CharDevice(id) => NewInodeType::CharDevice(id.try_into()?),
+            MknodType::BlockDevice(id) => NewInodeType::BlockDevice(id.try_into()?),
+            MknodType::NamedPipe => NewInodeType::NamedPipe,
         };
-
-        // The new inode is not yet visible in the inode cache until
-        // `insert_inode` below. This is safe because the VFS dentry
-        // layer holds an `upread` guard on the children set, preventing
-        // concurrent `create` / `lookup_via_fs` on this directory.
-        // So the concurrent `lookup_via_fs` won't create a new `Arc<Inode>`
-        // from `InodeDesc` and then insert it into inode cache.
-        let child = fs.create_inode(self.ino, type_, perm)?;
-        let child_ino = child.ino();
-        let result = init_child_fn(&fs, &child)
-            .and_then(|_| parent_inner.add_entry(&slot, name, child_ino, dir_entry_file_type));
-
-        if let Err(err) = result {
-            // Clear the link count so other resources are reclaimed by `Drop`.
-            let mut child_inner = child.inner.write();
-            child_inner.set_link_count(0);
-            return Err(err);
-        }
-
-        // Link the child dir's `..` to parent dir.
-        if type_ == InodeType::Dir {
-            parent_inner.inc_link_count(1);
-        }
-        parent_inner.set_mtime_ctime(utils::now());
-        fs.insert_inode(child.clone());
-        Ok(child)
+        self.create_initialized_child(name, kind, perm, |_, _| Ok(()))
     }
 
     /// Adds a hard link in this directory to an existing non-directory inode.
     pub(in ext4) fn link(&self, old: &Inode, name: &str) -> Result<()> {
         let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Directory)?;
         let dir_entry_file_type = DirEntryFileType::from(old.type_);
         let lock_targets = [self, old];
         let mut guards = MultiInodeInnerGuards::lock(&lock_targets);
@@ -188,22 +143,26 @@ impl Inode {
         }
 
         let dir_inner = guards.inner_mut(self.ino());
-        let slot = match dir_inner.find_dir_slot(name.len())? {
-            Some(slot) => slot,
-            None => dir_inner.grow_dir_block(&fs)?,
+        let slot = match dir_inner.prepare_dir_slot(&mut update, name.len()) {
+            Ok(slot) => slot,
+            Err(err) => {
+                drop(guards);
+                return update.finish_failed_allocation(err);
+            }
         };
-        dir_inner.add_entry(&slot, name, old.ino, dir_entry_file_type)?;
+        dir_inner.add_entry(&mut update, &slot, name, old.ino, dir_entry_file_type)?;
         dir_inner.set_mtime_ctime(utils::now());
 
         let old_inner = guards.inner_mut(old.ino());
         old_inner.set_ctime(utils::now());
         old_inner.inc_link_count(1);
-        Ok(())
+        guards.finish(update)
     }
 
     /// Removes a non-directory entry from this directory.
     pub(in ext4) fn unlink(&self, name: &str, child: &Inode) -> Result<()> {
         let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Unlink)?;
 
         // The `DirDentry.children` lock in the VFS layer keeps the parent
         // directory entry stable during this operation, so we only need to
@@ -222,7 +181,7 @@ impl Inode {
         let entry_info = parent_inner.find_entry_info(name)?;
         debug_assert_eq!(entry_info.ino, child.ino);
 
-        parent_inner.delete_entry(&entry_info)?;
+        parent_inner.delete_entry(&mut update, &entry_info)?;
         parent_inner.set_mtime_ctime(utils::now());
 
         // Update timestamps before dropping the target link count.
@@ -233,7 +192,7 @@ impl Inode {
             child_inner.write_back_inode_desc(&fs, child.ino())?;
             let _ = fs.remove_inode(child.ino());
         }
-        Ok(())
+        guards.finish(update)
     }
 
     /// Renames or moves an entry from this directory to directory referred by `new_dir_inode`.
@@ -249,7 +208,8 @@ impl Inode {
         // directory entry stable during this operation, so we only need to
         // lock all related inodes in order, without rechecking the lookup
         // result.
-        // Step 2: lock all participating inodes in global ino order.
+        let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Directory)?;
         let lock_targets = [
             self as &Inode,
             new_dir_inode,
@@ -258,20 +218,164 @@ impl Inode {
         ];
         let mut guards = MultiInodeInnerGuards::lock(&lock_targets);
 
-        // Step 3: validate invariants under lock.
         self.validate_rename_invariants(&guards, old_inode, replaced_inode)?;
 
-        // Step 4: apply directory mutations and metadata updates.
-        self.apply_dir_mutations(
+        // Prepare the destination before changing either directory. Once
+        // we start editing entries, a failure can leave a partial rename.
+        let target = guards.inner_mut(new_dir_inode.ino);
+        let file_type = DirEntryFileType::from(old_inode.type_);
+        if replaced_inode.is_some() {
+            target.overwrite_entry(&mut update, new_name, old_inode.ino, file_type)?;
+        } else {
+            let slot = match target.prepare_dir_slot(&mut update, new_name.len()) {
+                Ok(slot) => slot,
+                Err(err) => {
+                    drop(guards);
+                    return update.finish_failed_allocation(err);
+                }
+            };
+            target.add_entry(&mut update, &slot, new_name, old_inode.ino, file_type)?;
+        }
+
+        self.finish_rename(
             &mut guards,
+            &mut update,
             new_dir_inode,
             old_name,
             old_inode,
             replaced_inode,
-            new_name,
         )?;
 
-        Ok(())
+        guards.finish(update)
+    }
+
+    /// Creates a child inode, initializes it, and publishes its directory entry.
+    pub(super) fn create_initialized_child(
+        &self,
+        name: &str,
+        kind: NewInodeType,
+        perm: FilePerm,
+        init_child_fn: impl FnOnce(&Inode, &mut MetadataUpdate<'_>) -> Result<()>,
+    ) -> Result<Arc<Inode>> {
+        let type_ = kind.inode_type();
+        let dir_entry_file_type = DirEntryFileType::from(type_);
+
+        // The VFS dentry layer has already validated that `name` is absent.
+        let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Directory)?;
+        let mut parent_inner = self.inner.write();
+        let slot = parent_inner.find_dir_slot(name.len())?;
+
+        // The new inode is not yet visible in the inode cache until
+        // `insert_inode` below. This is safe because the VFS dentry
+        // layer holds an `upread` guard on the children set, preventing
+        // concurrent `create` / `lookup_via_fs` on this directory.
+        // So the concurrent `lookup_via_fs` won't create a new `Arc<Inode>`
+        // from `InodeDesc` and then insert it into inode cache.
+        let child = update.create_inode(self.ino, kind, perm)?;
+        let child_ino = child.ino();
+        // Do not grow the parent before the child has been initialized.
+        let result = init_child_fn(&child, &mut update).and_then(|_| match slot {
+            Some(slot) => Ok(slot),
+            None => parent_inner.grow_dir_block(&mut update),
+        });
+        let slot = match result {
+            Ok(slot) => slot,
+            Err(err) => {
+                // A partially initialized child can own blocks. Make it a
+                // recoverable orphan before Drop starts the reclaim handle.
+                drop(parent_inner);
+                let mut inner = child.inner.write();
+                inner.set_link_count(0);
+                inner.stage(&mut update, child_ino)?;
+                drop(inner);
+                update.finish()?;
+                return Err(err);
+            }
+        };
+        if let Err(err) =
+            parent_inner.add_entry(&mut update, &slot, name, child_ino, dir_entry_file_type)
+        {
+            // A failed dirent edit cannot be published. Leave the journal
+            // update unfinished and let the non-journaled path reclaim normally.
+            child.inner.write().set_link_count(0);
+            drop(parent_inner);
+            drop(update);
+            return Err(err);
+        }
+
+        // Link the child dir's `..` to parent dir.
+        if type_ == InodeType::Dir {
+            parent_inner.inc_link_count(1);
+        }
+        parent_inner.set_mtime_ctime(utils::now());
+        child.inner.write().stage(&mut update, child_ino)?;
+        parent_inner.stage(&mut update, self.ino)?;
+        fs.insert_inode(child.clone());
+        drop(parent_inner);
+        update.finish()?;
+        Ok(child)
+    }
+
+    fn visit_dir_entries(&self, offset: usize, visitor: &mut dyn DirentVisitor) -> Result<usize> {
+        if self.type_ != InodeType::Dir {
+            return Err(errno!(ENOTDIR));
+        }
+        let size = self.file_size();
+        let min_rec_len = DirEntryHeader::min_rec_len(1) as usize;
+        if size < min_rec_len || offset > size - min_rec_len {
+            return Ok(0);
+        }
+
+        let start_block = offset / BLOCK_SIZE;
+        let mut current_offset = offset;
+        let mut buf = vec![0u8; BLOCK_SIZE];
+
+        let total_blocks = size.div_ceil(BLOCK_SIZE);
+        for block_idx in start_block..total_blocks {
+            let block_offset = block_idx * BLOCK_SIZE;
+            // A visitor may copy to a shared mapping. Release both the inode
+            // and directory page locks before calling it.
+            let mut entry_iter = {
+                let inner = self.inner.read();
+                if block_offset >= inner.file_size() {
+                    break;
+                }
+                LockedDirBlock::lock(&inner, block_idx)?.snapshot(&mut buf)?
+            };
+            while let Some((entry_offset_in_block, entry)) = entry_iter.next_entry()? {
+                let entry_offset = block_offset + entry_offset_in_block;
+                let rec_len = entry.header.rec_len as usize;
+                let next_offset = entry_offset + rec_len;
+
+                if next_offset <= current_offset {
+                    continue;
+                }
+                if entry_offset < current_offset {
+                    current_offset = next_offset;
+                    continue;
+                }
+
+                let ino = entry.header.ino;
+                if ino != 0 {
+                    let name = core::str::from_utf8(entry.name)
+                        .map_err(|_| errno!(EIO, "invalid dir entry name"))?;
+                    let dir_entry_file_type = DirEntryFileType::try_from(entry.header.file_type)
+                        .unwrap_or(DirEntryFileType::Unknown);
+                    let inode_type = InodeType::from(dir_entry_file_type);
+                    if visitor
+                        .visit(name, ino as u64, inode_type, next_offset)
+                        .is_err()
+                    {
+                        return Ok(current_offset - offset);
+                    }
+                }
+
+                current_offset = next_offset;
+            }
+        }
+
+        Ok(current_offset - offset)
     }
 
     fn validate_rename_invariants(
@@ -280,9 +384,8 @@ impl Inode {
         old_inode: &Inode,
         replaced_inode: Option<&Inode>,
     ) -> Result<()> {
-        // Step 3.1: sanity-check that the moved directory's `..` still
-        // points to the source parent. A mismatch indicates on-disk
-        // corruption; bail out before we silently write a wrong `..` update.
+        // A mismatched `..` indicates corruption. Check it before changing
+        // either parent directory.
         if old_inode.type_ == InodeType::Dir {
             let old_inner = guards.inner(old_inode.ino());
             let parent_ino = old_inner.find_entry_info("..")?.ino;
@@ -291,7 +394,7 @@ impl Inode {
             }
         }
 
-        // Step 3.2: validate overwrite constraints.
+        // Validate overwrite constraints.
         if let Some(replaced) = replaced_inode {
             let replaced_is_dir = replaced.type_ == InodeType::Dir;
             let old_is_dir = old_inode.type_ == InodeType::Dir;
@@ -312,59 +415,41 @@ impl Inode {
         Ok(())
     }
 
-    fn apply_dir_mutations(
+    /// Removes the source entry and updates the affected inodes after
+    /// installing the destination entry.
+    fn finish_rename(
         &self,
         guards: &mut MultiInodeInnerGuards,
+        update: &mut MetadataUpdate<'_>,
         new_dir_inode: &Inode,
         old_name: &str,
         old_inode: &Inode,
         replaced_inode: Option<&Inode>,
-        new_name: &str,
     ) -> Result<()> {
         let old_is_dir = old_inode.type_ == InodeType::Dir;
         let has_replaced = replaced_inode.is_some();
-        let old_ino = old_inode.ino();
         let is_same_dir = self.ino == new_dir_inode.ino;
-        let moved_file_type = DirEntryFileType::from(old_inode.type_);
-        let fs = self.fs()?;
+        let fs = update.fs;
 
-        // Step 4.1: apply directory entry mutations.
-        if is_same_dir {
-            let dir_inner = guards.inner_mut(self.ino);
-            if has_replaced {
-                dir_inner.overwrite_entry(new_name, old_ino, moved_file_type)?;
-            } else {
-                dir_inner.add_new_entry(&fs, new_name, old_ino, moved_file_type)?;
-            }
-            // Re-read the source entry because `add_target_entry` may have
-            // split it (shrinking its `rec_len`), making any prior info stale.
-            let old_info = &dir_inner.find_entry_info(old_name)?;
-            dir_inner.delete_entry(old_info)?;
-            if old_is_dir && has_replaced {
-                dir_inner.dec_link_count(1);
-            }
-            dir_inner.set_mtime_ctime(utils::now());
-        } else {
+        if !is_same_dir {
             let new_dir_inner = guards.inner_mut(new_dir_inode.ino);
-            if has_replaced {
-                new_dir_inner.overwrite_entry(new_name, old_ino, moved_file_type)?;
-            } else {
-                new_dir_inner.add_new_entry(&fs, new_name, old_ino, moved_file_type)?;
-            }
             if old_is_dir && !has_replaced {
                 new_dir_inner.inc_link_count(1);
             }
             new_dir_inner.set_mtime_ctime(utils::now());
-            let source_inner = guards.inner_mut(self.ino);
-            let old_info = &source_inner.find_entry_info(old_name)?;
-            source_inner.delete_entry(old_info)?;
-            if old_is_dir {
-                source_inner.dec_link_count(1);
-            }
-            source_inner.set_mtime_ctime(utils::now());
         }
 
-        // Step 4.2: update replaced inode link count.
+        // Inserting the destination in the same directory may have split
+        // the source entry, so look it up again before deleting it.
+        let source_inner = guards.inner_mut(self.ino);
+        let old_info = source_inner.find_entry_info(old_name)?;
+        source_inner.delete_entry(update, &old_info)?;
+        if old_is_dir && (!is_same_dir || has_replaced) {
+            source_inner.dec_link_count(1);
+        }
+        source_inner.set_mtime_ctime(utils::now());
+
+        // Update the replaced inode's link count.
         if let Some(replaced) = replaced_inode {
             let replaced_inner = guards.inner_mut(replaced.ino());
             replaced_inner.set_ctime(utils::now());
@@ -374,16 +459,17 @@ impl Inode {
             replaced_inner.dec_link_count(1);
 
             if replaced_inner.link_count() == 0 {
-                replaced_inner.write_back_inode_desc(&fs, replaced.ino())?;
+                replaced_inner.write_back_inode_desc(fs, replaced.ino())?;
                 let _ = fs.remove_inode(replaced.ino());
             }
         }
 
-        // Step 4.3: update moved inode metadata.
+        // Update the moved inode's metadata.
         let old_inner = guards.inner_mut(old_inode.ino());
         if old_is_dir && !is_same_dir {
             let dotdot_entry_info = old_inner.find_entry_info("..")?;
             old_inner.set_entry_target(
+                update,
                 &dotdot_entry_info,
                 new_dir_inode.ino,
                 DirEntryFileType::Dir,
@@ -398,39 +484,70 @@ impl Inode {
     }
 }
 
+/// Information about a candidate directory entry slot.
+#[derive(Clone, Copy, Debug)]
+struct DirSlotInfo {
+    /// Byte offset within the directory (block_idx * BLOCK_SIZE + offset_in_block).
+    dir_offset: usize,
+    /// Current `rec_len` of the candidate slot.
+    slot_rec_len: usize,
+    /// Minimal occupied length of the existing entry head (0 if slot is free).
+    used_rec_len: usize,
+    /// Whether to initialize a fresh page for this block.
+    /// A deleted entry, even one spanning the whole block, reuses the existing page.
+    needs_block_init: bool,
+}
+
+/// Located directory entry returned by `find_entry_info`.
+#[derive(Clone, Copy, Debug)]
+struct DirEntryInfo {
+    /// Inode number of the located entry.
+    ino: Ext4Ino,
+    /// Byte offset of the entry within the directory.
+    dir_offset: usize,
+    /// `rec_len` of the entry.
+    entry_rec_len: usize,
+}
+
 impl InodeInner {
     /// Initializes an empty directory with `.` and `..` entries.
-    fn make_empty(&mut self, fs: &Ext4, ino: Ext4Ino, parent_ino: Ext4Ino) -> Result<()> {
+    fn make_empty(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        ino: Ext4Ino,
+        parent_ino: Ext4Ino,
+    ) -> Result<()> {
         // Allocate one block for the directory.
-        self.prepare_write(fs, 0, BLOCK_SIZE)?;
-        let this = DropGuard::new(self, |this| this.rollback_write(0, BLOCK_SIZE));
+        self.prepare_write(update, 0, BLOCK_SIZE)?;
+        let result = (|| {
+            let block = LockedDirBlock::lock_new(self, 0)?;
 
-        let page_cache = this.page_cache();
-        page_cache.fill_zeros(0..BLOCK_SIZE)?;
+            block.edit(update, |block| {
+                // Write the `.` entry.
+                let dot_header = DirEntryHeader {
+                    ino: ino.to_le(),
+                    rec_len: DirEntryHeader::min_rec_len(DOT_BYTE.len()).to_le(),
+                    name_len: DOT_BYTE.len() as u8,
+                    file_type: DirEntryFileType::Dir as u8,
+                };
+                block.write_entry(0, dot_header, DOT_BYTE)?;
 
-        let block = DirBlockView::from_index(page_cache, 0, BLOCK_SIZE);
-
-        // Write the `.` entry.
-        let dot_header = DirEntryHeader {
-            ino: ino.to_le(),
-            rec_len: DirEntryHeader::min_rec_len(DOT_BYTE.len()).to_le(),
-            name_len: DOT_BYTE.len() as u8,
-            file_type: DirEntryFileType::Dir as u8,
-        };
-        block.write_entry(0, dot_header, DOT_BYTE)?;
-
-        // Write the `..` entry.
-        let dot_len = DirEntryHeader::min_rec_len(DOT_BYTE.len()) as usize;
-        let dot_dot_header = DirEntryHeader {
-            ino: parent_ino.to_le(),
-            rec_len: ((BLOCK_SIZE - dot_len) as u16).to_le(),
-            name_len: DOT_DOT_BYTE.len() as u8,
-            file_type: DirEntryFileType::Dir as u8,
-        };
-        block.write_entry(dot_len, dot_dot_header, DOT_DOT_BYTE)?;
-
-        let this = DropGuard::dismiss(this);
-        this.set_file_size(BLOCK_SIZE);
+                // Write the `..` entry.
+                let dot_len = DirEntryHeader::min_rec_len(DOT_BYTE.len()) as usize;
+                let dot_dot_header = DirEntryHeader {
+                    ino: parent_ino.to_le(),
+                    rec_len: ((BLOCK_SIZE - dot_len) as u16).to_le(),
+                    name_len: DOT_DOT_BYTE.len() as u8,
+                    file_type: DirEntryFileType::Dir as u8,
+                };
+                block.write_entry(dot_len, dot_dot_header, DOT_DOT_BYTE)
+            })
+        })();
+        if let Err(err) = result {
+            self.rollback_write(update, 0, BLOCK_SIZE);
+            return Err(err);
+        }
+        self.set_file_size(BLOCK_SIZE);
 
         Ok(())
     }
@@ -438,27 +555,25 @@ impl InodeInner {
     /// Overwrites an existing directory entry's inode and file type in place.
     fn overwrite_entry(
         &mut self,
+        update: &mut MetadataUpdate<'_>,
         name: &str,
         new_ino: Ext4Ino,
         new_file_type: DirEntryFileType,
     ) -> Result<()> {
         let entry_info = self.find_entry_info(name)?;
-        self.set_entry_target(&entry_info, new_ino, new_file_type)
+        self.set_entry_target(update, &entry_info, new_ino, new_file_type)
     }
 
-    /// Inserts a new directory entry, growing the directory by one block if needed.
-    fn add_new_entry(
+    /// Finds space for an entry before any directory records are modified.
+    fn prepare_dir_slot(
         &mut self,
-        fs: &Ext4,
-        name: &str,
-        ino: Ext4Ino,
-        file_type: DirEntryFileType,
-    ) -> Result<()> {
-        let slot = match self.find_dir_slot(name.len())? {
-            Some(slot) => slot,
-            None => self.grow_dir_block(fs)?,
-        };
-        self.add_entry(&slot, name, ino, file_type)
+        update: &mut MetadataUpdate<'_>,
+        name_len: usize,
+    ) -> Result<DirSlotInfo> {
+        match self.find_dir_slot(name_len)? {
+            Some(slot) => Ok(slot),
+            None => self.grow_dir_block(update),
+        }
     }
 
     /// Checks whether this directory contains only `.` and `..` as live entries.
@@ -469,10 +584,11 @@ impl InodeInner {
 
         let file_size = self.file_size();
         let data_blocks = file_size.div_ceil(BLOCK_SIZE);
-        let page_cache = self.page_cache();
 
         for block_idx in 0..data_blocks {
-            let block = DirBlockView::from_index(page_cache, block_idx, file_size);
+            let Ok(block) = LockedDirBlock::lock(self, block_idx) else {
+                return false;
+            };
             let mut entry_iter = block.iter_entries();
 
             loop {
@@ -503,70 +619,6 @@ impl InodeInner {
         true
     }
 
-    /// Reads directory entries starting at byte offset and feeds visitor.
-    fn readdir_at(&self, offset: usize, visitor: &mut dyn DirentVisitor) -> Result<usize> {
-        if self.inode_type() != InodeType::Dir {
-            return Err(errno!(ENOTDIR));
-        }
-
-        let size = self.file_size();
-        let min_rec_len = DirEntryHeader::min_rec_len(1) as usize;
-        if size < min_rec_len || offset > size - min_rec_len {
-            return Ok(0);
-        }
-
-        let start_block = offset / BLOCK_SIZE;
-        let mut current_offset = offset;
-        let mut advanced = 0usize;
-
-        let total_blocks = size.div_ceil(BLOCK_SIZE);
-        let page_cache = self.page_cache();
-        for block_idx in start_block..total_blocks {
-            let block_offset = block_idx * BLOCK_SIZE;
-            if block_offset >= size {
-                break;
-            }
-
-            let block = DirBlockView::from_index(page_cache, block_idx, size);
-            let mut entry_iter = block.iter_entries();
-            while let Some((entry_offset_in_block, entry)) = entry_iter.next_entry()? {
-                let entry_offset = block_offset + entry_offset_in_block;
-                let rec_len = entry.header.rec_len as usize;
-                let next_offset = entry_offset + rec_len;
-
-                if next_offset <= current_offset {
-                    continue;
-                }
-                if entry_offset < current_offset {
-                    current_offset = next_offset;
-                    continue;
-                }
-
-                let ino = entry.header.ino;
-                if ino != 0 {
-                    let name = core::str::from_utf8(entry.name)
-                        .map_err(|_| errno!(EIO, "invalid dir entry name"))?;
-                    let dir_entry_file_type = DirEntryFileType::try_from(entry.header.file_type)
-                        .unwrap_or(DirEntryFileType::Unknown);
-                    let inode_type = InodeType::from(dir_entry_file_type);
-                    if visitor
-                        .visit(name, ino as u64, inode_type, next_offset)
-                        .is_err()
-                    {
-                        advanced = current_offset - offset;
-                        return Ok(advanced);
-                    }
-                }
-
-                current_offset = next_offset;
-            }
-
-            advanced = current_offset - offset;
-        }
-
-        Ok(advanced)
-    }
-
     /// Finds a reusable slot for a directory entry name of `name_len` bytes.
     ///
     /// Returns `None` if existing directory blocks have no reusable space. The
@@ -581,11 +633,10 @@ impl InodeInner {
 
         let file_size = self.file_size();
         let data_blocks = file_size.div_ceil(BLOCK_SIZE);
-        let page_cache = self.page_cache();
 
         for block_idx in 0..data_blocks {
             let block_offset = block_idx * BLOCK_SIZE;
-            let block = DirBlockView::from_index(page_cache, block_idx, file_size);
+            let block = LockedDirBlock::lock(self, block_idx)?;
             let mut entry_iter = block.iter_entries();
 
             while let Some((entry_offset, header)) = entry_iter.next_entry_header()? {
@@ -606,6 +657,7 @@ impl InodeInner {
                         dir_offset: block_offset + entry_offset,
                         slot_rec_len: rec_len,
                         used_rec_len,
+                        needs_block_init: false,
                     }));
                 }
             }
@@ -615,22 +667,36 @@ impl InodeInner {
     }
 
     /// Grows the directory by one data block.
-    fn grow_dir_block(&mut self, fs: &Ext4) -> Result<DirSlotInfo> {
+    fn grow_dir_block(&mut self, update: &mut MetadataUpdate<'_>) -> Result<DirSlotInfo> {
         let old_size = self.file_size();
+        if !old_size.is_multiple_of(BLOCK_SIZE) {
+            return Err(errno!(EUCLEAN, "unaligned directory size"));
+        }
         let new_size = old_size + BLOCK_SIZE;
-        self.prepare_write(fs, old_size, new_size)?;
+        let change = match self.prepare_write(update, old_size, new_size) {
+            Ok(change) => change,
+            Err(err) => {
+                // A single-block allocation cannot publish a partial range.
+                // Only the earlier page cache growth needs to be undone.
+                self.resize_page_cache(old_size, new_size)
+                    .inspect_err(|_| update.abort_journal())?;
+                return Err(err);
+            }
+        };
         self.set_file_size(new_size);
 
         Ok(DirSlotInfo {
             dir_offset: old_size,
             slot_rec_len: BLOCK_SIZE,
             used_rec_len: 0,
+            needs_block_init: change == MappingChange::Changed,
         })
     }
 
     /// Writes a new entry into the selected slot through `PageCache`.
     fn add_entry(
         &self,
+        update: &mut MetadataUpdate<'_>,
         slot: &DirSlotInfo,
         name: &str,
         ino: Ext4Ino,
@@ -642,29 +708,31 @@ impl InodeInner {
         let entry_rec_len = DirEntryHeader::min_rec_len(name_bytes.len()) as usize;
         debug_assert!(entry_rec_len <= slot.slot_rec_len);
 
-        let page_cache = self.page_cache();
-        let mut entry_offset = slot.dir_offset;
-        let mut entry_rec_len = slot.slot_rec_len;
-        if slot.used_rec_len != 0 {
-            debug_assert!(slot.used_rec_len < slot.slot_rec_len);
-            // When splitting, update the predecessor's rec_len first.
-            page_cache.write_bytes(
-                slot.dir_offset + 4,
-                &(slot.used_rec_len as u16).to_le_bytes(),
-            )?;
-            entry_offset = slot.dir_offset + slot.used_rec_len;
-            entry_rec_len = slot.slot_rec_len - slot.used_rec_len;
-        }
-
-        let view = DirBlockView::create_view(page_cache, entry_offset, entry_rec_len);
-        let header = DirEntryHeader {
-            ino: ino.to_le(),
-            rec_len: (entry_rec_len as u16).to_le(),
-            name_len: name_bytes.len() as u8,
-            file_type: file_type as u8,
+        let idx = slot.dir_offset / BLOCK_SIZE;
+        let block = if slot.needs_block_init {
+            LockedDirBlock::lock_new(self, idx)?
+        } else {
+            LockedDirBlock::lock(self, idx)?
         };
-        view.write_entry(0, header, name_bytes)?;
-        Ok(())
+        block.edit(update, |block| {
+            let offset = slot.dir_offset % BLOCK_SIZE;
+            if slot.used_rec_len != 0 {
+                debug_assert!(slot.used_rec_len < slot.slot_rec_len);
+                // When splitting, update the predecessor's rec_len first.
+                block.set_rec_len(offset, slot.used_rec_len as u16)?;
+            } else if !slot.needs_block_init && slot.slot_rec_len == BLOCK_SIZE {
+                // A deleted entry can span an existing, still journaled block.
+                block.clear();
+            }
+            let entry_rec_len = slot.slot_rec_len - slot.used_rec_len;
+            let header = DirEntryHeader {
+                ino: ino.to_le(),
+                rec_len: (entry_rec_len as u16).to_le(),
+                name_len: name_bytes.len() as u8,
+                file_type: file_type as u8,
+            };
+            block.write_entry(offset + slot.used_rec_len, header, name_bytes)
+        })
     }
 
     /// Locate a target entry by name for `delete`/`set_entry_target` operations.
@@ -675,11 +743,10 @@ impl InodeInner {
 
         let file_size = self.file_size();
         let name_bytes = name.as_bytes();
-        let page_cache = self.page_cache();
 
         for block_idx in 0..file_size.div_ceil(BLOCK_SIZE) {
             let block_offset = block_idx * BLOCK_SIZE;
-            let block = DirBlockView::from_index(page_cache, block_idx, file_size);
+            let block = LockedDirBlock::lock(self, block_idx)?;
             let mut entry_iter = block.iter_entries();
             while let Some((entry_offset, entry)) = entry_iter.next_entry()? {
                 let ino = entry.header.ino;
@@ -698,19 +765,21 @@ impl InodeInner {
     }
 
     /// Deletes a located entry by zeroing inode and merging `rec_len`.
-    fn delete_entry(&self, target: &DirEntryInfo) -> Result<()> {
+    fn delete_entry(&self, update: &mut MetadataUpdate<'_>, target: &DirEntryInfo) -> Result<()> {
         let block_base = (target.dir_offset / BLOCK_SIZE) * BLOCK_SIZE;
         let block_idx = block_base / BLOCK_SIZE;
         let entry_offset = target.dir_offset - block_base;
 
-        let block = DirBlockView::from_index(self.page_cache(), block_idx, self.file_size());
-        block.delete_entry(entry_offset, target.entry_rec_len)?;
-        Ok(())
+        let block = LockedDirBlock::lock(self, block_idx)?;
+        block.edit(update, |block| {
+            block.delete_entry(entry_offset, target.entry_rec_len)
+        })
     }
 
     /// Updates a located directory entry's inode and file type.
     fn set_entry_target(
         &self,
+        update: &mut MetadataUpdate<'_>,
         entry: &DirEntryInfo,
         new_ino: Ext4Ino,
         new_file_type: DirEntryFileType,
@@ -719,10 +788,11 @@ impl InodeInner {
         let block_idx = block_base / BLOCK_SIZE;
         let entry_offset = entry.dir_offset - block_base;
 
-        let block = DirBlockView::from_index(self.page_cache(), block_idx, self.file_size());
-        block.set_inode(entry_offset, new_ino)?;
-        block.set_file_type(entry_offset, new_file_type)?;
-        Ok(())
+        let block = LockedDirBlock::lock(self, block_idx)?;
+        block.edit(update, |block| {
+            block.set_inode(entry_offset, new_ino)?;
+            block.set_file_type(entry_offset, new_file_type)
+        })
     }
 }
 
@@ -757,6 +827,14 @@ impl<'a> MultiInodeInnerGuards<'a> {
             len += 1;
         }
         Self { entries, len }
+    }
+
+    fn finish(mut self, mut update: MetadataUpdate<'_>) -> Result<()> {
+        for (ino, inner) in self.entries[..self.len].iter_mut().flatten() {
+            inner.stage(&mut update, *ino)?;
+        }
+        drop(self);
+        update.finish()
     }
 
     fn inner(&self, ino: Ext4Ino) -> &InodeInner {
@@ -803,12 +881,7 @@ mod test {
         let free_blocks_before = f.fs.super_block().read_state().free_blocks_count();
         root.unlink("old", old.as_ref()).unwrap();
         assert_errno!(f.fs.read_inode(old_ino), Errno::ESTALE);
-        assert!(
-            f.fs.block_group(0)
-                .metadata()
-                .inode_bitmap
-                .is_allocated((old_ino - 1) as u16)
-        );
+        assert!(f.fs.block_group(0).is_inode_allocated(old_ino).unwrap());
 
         f.fs.sync_all().unwrap();
         let raw_before_drop = read_raw_inode_from_disk(&f, old_ino);
@@ -819,13 +892,7 @@ mod test {
         drop(old);
         f.fs.sync_all().unwrap();
         assert_errno!(f.fs.read_inode(old_ino), Errno::ENOENT);
-        assert!(
-            !f.fs
-                .block_group(0)
-                .metadata()
-                .inode_bitmap
-                .is_allocated((old_ino - 1) as u16)
-        );
+        assert!(!f.fs.block_group(0).is_inode_allocated(old_ino).unwrap());
         let raw_after_drop = read_raw_inode_from_disk(&f, old_ino);
         assert_eq!(raw_after_drop.link_count, 0);
         assert_eq!(raw_after_drop.sector_count, 0);

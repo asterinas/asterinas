@@ -28,7 +28,7 @@ use crate::{
     },
     prelude::*,
     process::{Gid, Uid},
-    vm::page_cache::{Readahead, VmoHandle},
+    vm::page_cache::{CachePage, Readahead, VmoHandle},
 };
 
 impl FileOps for Ext4Inode {
@@ -150,6 +150,18 @@ impl Inode for Ext4Inode {
         self.page_cache()
     }
 
+    fn needs_shared_write_preparation(&self) -> bool {
+        // Without a journal, writeback can allocate a missing block.
+        self.fs()
+            .expect("the mapping keeps the filesystem alive")
+            .super_block()
+            .has_journal()
+    }
+
+    fn prepare_shared_write(&self, page: &CachePage) -> Result<()> {
+        self.prepare_shared_write(page)
+    }
+
     fn open(
         &self,
         _self_dentry: &Dentry,
@@ -208,19 +220,7 @@ impl Inode for Ext4Inode {
         mode: InodeMode,
         type_: MknodType,
     ) -> Result<Arc<dyn Inode>> {
-        let (inode_type, device_id) = match type_ {
-            MknodType::CharDevice(dev_id) => (InodeType::CharDevice, Some(dev_id)),
-            MknodType::BlockDevice(dev_id) => (InodeType::BlockDevice, Some(dev_id)),
-            MknodType::NamedPipe => (InodeType::NamedPipe, None),
-        };
-
-        let new_inode = self.create(name, inode_type, mode.into())?;
-        if let Some(device_id) = device_id {
-            // Store the ext2 special-file device encoding in `i_block`.
-            new_inode.set_device_id(device_id)?;
-        }
-
-        Ok(new_inode)
+        Ok(self.mknod(name, type_, mode.into())?)
     }
 
     fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
@@ -283,9 +283,13 @@ impl Inode for Ext4Inode {
             SyncMode::Full => self.sync_all()?,
         }
         let fs = self.fs()?;
-        let block_group = fs.block_group(self.block_group_idx());
-        block_group.sync_inode_slot(self.ino())?;
-        fs.sync_allocation_metadata()?;
+        if let Some(journal) = fs.journal.get() {
+            self.wait_for_commit(journal)?;
+        } else {
+            fs.block_group(self.block_group_idx())
+                .sync_inode_slot(self.ino())?;
+            fs.sync_allocation_metadata()?;
+        }
         if fs.block_device().sync()? != BioStatus::Complete {
             return Err(errno!(EIO, "failed to flush block device"));
         }

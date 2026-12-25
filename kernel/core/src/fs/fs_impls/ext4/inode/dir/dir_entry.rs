@@ -11,12 +11,21 @@
 //! `rec_len` includes padding, is a multiple of four, and cannot cross a block
 //! boundary. The last record fills the remaining block space. An inode number
 //! of zero marks a free slot that can be skipped or reused.
-//! [`DirBlockView`] bounds access to a single block and validates records when
+//! [`LockedDirBlock`] bounds access to a single block and validates records when
 //! iterating; entry names borrow the iterator's reusable buffer.
 
-use ostd::const_assert;
+use ostd::{
+    const_assert,
+    mm::io::{Infallible, util::HasVmReaderWriter},
+};
 
-use crate::fs::{ext4::prelude::*, utils::NAME_MAX};
+use crate::{
+    fs::{
+        ext4::{Ext4, journal::MetadataUpdate, prelude::*},
+        utils::NAME_MAX,
+    },
+    vm::page_cache::LockedCachePage,
+};
 
 pub(super) const DOT_BYTE: &[u8] = b".";
 pub(super) const DOT_DOT_BYTE: &[u8] = b"..";
@@ -96,61 +105,244 @@ impl DirEntryHeader {
     }
 }
 
-/// A bounded view into one Ext4 directory block in the page cache.
+/// A directory block held under its page lock.
 ///
-/// Ext4 directory entries cannot cross block boundaries.
-/// `from_index` creates a block-aligned view for iteration and deletion;
-/// `create_view` creates a temporary sub-view for writing inside one block.
-pub(super) struct DirBlockView<'a> {
-    page_cache: &'a PageCache,
-    /// Absolute byte offset of this view in the page cache.
-    offset: usize,
-    /// Valid data length within this view.
+/// JBD2 needs a metadata page indexed by its physical block number.
+/// Without a journal, the inode's page cache reports writeback errors
+/// to each open directory handle.
+pub(super) struct LockedDirBlock {
+    page: LockedCachePage,
+    /// Number of valid bytes in the block.
     limit: usize,
 }
 
-impl<'a> DirBlockView<'a> {
+impl LockedDirBlock {
     const HEADER_LEN: usize = size_of::<DirEntryHeader>();
 
-    /// Creates a block-aligned `DirBlockView` from a block index.
-    pub(super) fn from_index(
-        page_cache: &'a PageCache,
-        block_idx: usize,
-        file_size: usize,
-    ) -> Self {
-        let offset = block_idx * BLOCK_SIZE;
-        let limit = (file_size - offset).min(BLOCK_SIZE);
-        Self {
-            page_cache,
-            offset,
-            limit,
-        }
+    /// Locks an existing directory block.
+    pub(super) fn lock(inner: &super::InodeInner, idx: usize) -> Result<Self> {
+        let (fs, bid) = Self::resolve_block(inner, idx)?;
+        let page = if fs.super_block().has_journal() {
+            fs.lock_metadata_page(bid)?
+        } else {
+            inner.page_cache().lock_page(idx)?
+        };
+        Ok(Self {
+            page,
+            limit: (inner.file_size() - idx * BLOCK_SIZE).min(BLOCK_SIZE),
+        })
     }
 
-    /// Creates a non-aligned temporary view for writing a single entry.
-    pub(super) fn create_view(page_cache: &'a PageCache, offset: usize, limit: usize) -> Self {
-        let block_remaining = BLOCK_SIZE - offset % BLOCK_SIZE;
-        debug_assert!(limit <= block_remaining);
-
-        Self {
-            page_cache,
-            offset,
-            limit: limit.min(block_remaining),
-        }
+    /// Locks a zero-filled page for a new directory block, possibly before EOF is updated.
+    pub(super) fn lock_new(inner: &super::InodeInner, idx: usize) -> Result<Self> {
+        let (fs, bid) = Self::resolve_block(inner, idx)?;
+        let page = if fs.super_block().has_journal() {
+            fs.lock_new_metadata_page(bid)?
+        } else {
+            inner.page_cache().lock_new_page(idx)?
+        };
+        Ok(Self {
+            page,
+            limit: BLOCK_SIZE,
+        })
     }
 
-    /// Reads and validates a directory entry header at an absolute offset.
+    /// Edits directory records as part of `update`. The caller must keep
+    /// the directory's inode locked so the block mapping stays stable.
+    pub(super) fn edit(
+        self,
+        update: &mut MetadataUpdate<'_>,
+        edit_fn: impl FnOnce(&Self) -> Result<()>,
+    ) -> Result<()> {
+        update.edit(&self.page, |_| edit_fn(&self))?
+    }
+
+    /// Clears a whole block when reusing a deleted entry that spans the block.
+    pub(super) fn clear(&self) {
+        debug_assert_eq!(self.limit, BLOCK_SIZE);
+        self.page.writer().fill_zeros(BLOCK_SIZE);
+    }
+
+    /// Iterates over the directory entries while holding the page lock.
+    pub(super) fn iter_entries(&self) -> DirEntryIter<'_> {
+        let mut reader = self.page.reader();
+        reader.limit(self.limit);
+        DirEntryIter::new(reader)
+    }
+
+    /// Copies one block for a visitor that can fault or reenter the filesystem.
+    pub(super) fn snapshot<'a>(&self, buf: &'a mut [u8]) -> Result<DirEntryIter<'a>> {
+        self.page.read_bytes(0, &mut buf[..self.limit])?;
+        Ok(DirEntryIter::new(VmReader::from(&buf[..self.limit])))
+    }
+
+    /// Writes a complete directory entry (header + name) at `entry_offset`.
+    pub(super) fn write_entry(
+        &self,
+        entry_offset: usize,
+        header: DirEntryHeader,
+        name: &[u8],
+    ) -> Result<()> {
+        debug_assert_eq!(header.name_len as usize, name.len());
+        debug_assert!(entry_offset + header.rec_len as usize <= self.limit);
+
+        self.page.write_val(entry_offset, &header)?;
+        if !name.is_empty() {
+            self.page
+                .write_bytes(entry_offset + Self::HEADER_LEN, name)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes an entry and merges its `rec_len` into the predecessor if one exists.
+    pub(super) fn delete_entry(&self, entry_offset: usize, entry_rec_len: usize) -> Result<()> {
+        let entry_end_offset = entry_offset + entry_rec_len;
+        if entry_rec_len == 0 || entry_end_offset > self.limit {
+            return Err(errno!(EIO, "invalid dir entry rec_len for delete"));
+        }
+
+        // Walk from block-aligned start to find the predecessor entry.
+        let mut current_entry_offset = 0;
+        let mut prev_offset = None;
+
+        while current_entry_offset < entry_offset {
+            let header: DirEntryHeader = self
+                .page
+                .read_val(current_entry_offset)
+                .map_err(|_| errno!(EIO, "dir entry header out of bounds"))?;
+            let rec_len = header.rec_len as usize;
+            if rec_len == 0 {
+                return Err(errno!(EIO, "zero rec_len in dir entry chain"));
+            }
+            let next_entry_offset = current_entry_offset + rec_len;
+            if next_entry_offset > self.limit {
+                return Err(errno!(EIO, "dir entry chain exceeds block limit"));
+            }
+            prev_offset = Some(current_entry_offset);
+            current_entry_offset = next_entry_offset;
+        }
+
+        if current_entry_offset != entry_offset {
+            return Err(errno!(EIO, "dir entry chain offset mismatch"));
+        }
+
+        if let Some(prev_entry_offset) = prev_offset {
+            let merged_rec_len = (entry_end_offset - prev_entry_offset) as u16;
+            self.set_rec_len(prev_entry_offset, merged_rec_len)?;
+        }
+
+        self.set_inode(entry_offset, 0)?;
+        Ok(())
+    }
+
+    /// Overwrites the inode number field at an entry offset.
+    pub(super) fn set_inode(&self, entry_offset: usize, ino: Ext4Ino) -> Result<()> {
+        self.page.write_val(entry_offset, &ino.to_le())?;
+        Ok(())
+    }
+
+    /// Overwrites the `rec_len` field at an entry offset.
+    pub(super) fn set_rec_len(&self, entry_offset: usize, rec_len: u16) -> Result<()> {
+        let rec_len_offset = entry_offset + DirEntryHeader::REC_LEN_OFFSET;
+        self.page.write_val(rec_len_offset, &rec_len.to_le())?;
+        Ok(())
+    }
+
+    /// Overwrites the file type byte at an entry offset.
+    pub(super) fn set_file_type(
+        &self,
+        entry_offset: usize,
+        file_type: DirEntryFileType,
+    ) -> Result<()> {
+        let file_type_offset = entry_offset + DirEntryHeader::FILE_TYPE_OFFSET;
+        self.page.write_val(file_type_offset, &(file_type as u8))?;
+        Ok(())
+    }
+
+    /// Validates the mapping even when using the inode's page cache, which
+    /// would otherwise read a hole or an unwritten extent as zeros.
+    fn resolve_block(inner: &super::InodeInner, idx: usize) -> Result<(Arc<Ext4>, Ext4Bid)> {
+        let mapping = inner.block_manager()?;
+        let bid = mapping
+            .lookup_readable_block(idx as Iblock)?
+            .ok_or_else(|| errno!(EUCLEAN, "hole in directory"))?;
+        Ok((mapping.fs()?, bid))
+    }
+}
+
+/// An iterator over records in a locked directory block or its snapshot.
+pub(super) struct DirEntryIter<'a> {
+    block: VmReader<'a, Infallible>,
+    /// Offset of the next entry in this block.
+    cursor: usize,
+    /// Reusable buffer for the current entry's name bytes.
+    name_buf: [u8; NAME_MAX],
+}
+
+impl<'a> DirEntryIter<'a> {
+    /// Reads the next entry and advances the iterator.
     ///
-    /// `offset` is an absolute byte offset in the page cache, matching the
-    /// iterator cursor. The header is checked before being returned, so callers
-    /// can use its `rec_len` and `name_len` to advance within this view.
+    /// Returns `(offset_within_block, DirEntry)` when an entry is found.
+    /// The offset is relative to the start of the directory block.
+    /// Deleted entries are returned with an empty `name`.
+    ///
+    /// The returned `name` borrows from the iterator's reusable buffer.
+    pub(super) fn next_entry(&mut self) -> Result<Option<(usize, DirEntry<'_>)>> {
+        let Some((entry_offset, header)) = self.next_entry_header()? else {
+            return Ok(None);
+        };
+
+        let name = if header.ino != 0 {
+            let name_len = header.name_len as usize;
+            let name_offset = entry_offset + Self::HEADER_LEN;
+            self.block
+                .clone()
+                .skip(name_offset)
+                .read(&mut VmWriter::from(&mut self.name_buf[..name_len]));
+            &self.name_buf[..name_len]
+        } else {
+            &[]
+        };
+
+        Ok(Some((entry_offset, DirEntry { header, name })))
+    }
+
+    /// Reads the next entry header and advances the iterator.
+    ///
+    /// Returns `(offset_within_block, DirEntryHeader)` when an entry is found.
+    /// The offset is relative to the start of the directory block.
+    pub(super) fn next_entry_header(&mut self) -> Result<Option<(usize, DirEntryHeader)>> {
+        let end = self.block.remain();
+        if self.cursor >= end {
+            return Ok(None);
+        }
+
+        let header = self.read_header(self.cursor)?;
+        let rec_len = header.rec_len as usize;
+        let entry_offset = self.cursor;
+        self.cursor += rec_len;
+
+        Ok(Some((entry_offset, header)))
+    }
+
+    fn new(block: VmReader<'a, Infallible>) -> Self {
+        Self {
+            block,
+            cursor: 0,
+            name_buf: [0u8; NAME_MAX],
+        }
+    }
+
+    /// Reads and validates a directory entry at a block-relative offset.
     fn read_header(&self, offset: usize) -> Result<DirEntryHeader> {
         let header: DirEntryHeader = self
-            .page_cache
-            .read_val(offset)
+            .block
+            .clone()
+            .skip(offset)
+            .read_val()
             .map_err(|_| errno!(EIO, "failed to read dir entry header"))?;
 
-        let end = self.offset + self.limit;
+        let end = self.block.remain();
         let rec_len = header.rec_len as usize;
         if (rec_len & DirEntryHeader::ALIGN_MASK) != 0 {
             return Err(errno!(
@@ -180,160 +372,6 @@ impl<'a> DirBlockView<'a> {
         Ok(header)
     }
 
-    /// Returns an iterator over entries in this view.
-    pub(super) fn iter_entries(&self) -> DirBlockViewIter<'_> {
-        DirBlockViewIter {
-            block: self,
-            cursor: self.offset,
-            name_buf: [0u8; NAME_MAX],
-        }
-    }
-
-    /// Writes a complete directory entry (header + name) at `entry_offset`.
-    pub(super) fn write_entry(
-        &self,
-        entry_offset: usize,
-        header: DirEntryHeader,
-        name: &[u8],
-    ) -> Result<()> {
-        debug_assert_eq!(header.name_len as usize, name.len());
-        debug_assert!(entry_offset + header.rec_len as usize <= self.limit);
-
-        let entry_abs_offset = self.offset + entry_offset;
-        self.page_cache.write_val(entry_abs_offset, &header)?;
-        if !name.is_empty() {
-            self.page_cache
-                .write_bytes(entry_abs_offset + Self::HEADER_LEN, name)?;
-        }
-        Ok(())
-    }
-
-    /// Deletes an entry and merges its `rec_len` into the predecessor if one exists.
-    pub(super) fn delete_entry(&self, entry_offset: usize, entry_rec_len: usize) -> Result<()> {
-        let entry_end_offset = entry_offset + entry_rec_len;
-        if entry_rec_len == 0 || entry_end_offset > self.limit {
-            return Err(errno!(EIO, "invalid dir entry rec_len for delete"));
-        }
-
-        // Walk from block-aligned start to find the predecessor entry.
-        let chunk_mask = !(BLOCK_SIZE - 1);
-        let chunk_start_offset = entry_offset & chunk_mask;
-        let mut current_entry_offset = chunk_start_offset;
-        let mut prev_offset = None;
-
-        while current_entry_offset < entry_offset {
-            let header: DirEntryHeader = self
-                .page_cache
-                .read_val(self.offset + current_entry_offset)
-                .map_err(|_| errno!(EIO, "dir entry header out of bounds"))?;
-            let rec_len = header.rec_len as usize;
-            if rec_len == 0 {
-                return Err(errno!(EIO, "zero rec_len in dir entry chain"));
-            }
-            let next_entry_offset = current_entry_offset + rec_len;
-            if next_entry_offset > self.limit {
-                return Err(errno!(EIO, "dir entry chain exceeds block limit"));
-            }
-            prev_offset = Some(current_entry_offset);
-            current_entry_offset = next_entry_offset;
-        }
-
-        if current_entry_offset != entry_offset {
-            return Err(errno!(EIO, "dir entry chain offset mismatch"));
-        }
-
-        if let Some(prev_entry_offset) = prev_offset {
-            let merged_rec_len = (entry_end_offset - prev_entry_offset) as u16;
-            self.set_rec_len(prev_entry_offset, merged_rec_len)?;
-        }
-
-        self.set_inode(entry_offset, 0)?;
-        Ok(())
-    }
-
-    /// Overwrites the inode number field at an entry offset.
-    pub(super) fn set_inode(&self, entry_offset: usize, ino: Ext4Ino) -> Result<()> {
-        let entry_abs_offset = self.offset + entry_offset;
-        self.page_cache.write_val(entry_abs_offset, &ino.to_le())?;
-        Ok(())
-    }
-
-    /// Overwrites the `rec_len` field at an entry offset.
-    pub(super) fn set_rec_len(&self, entry_offset: usize, rec_len: u16) -> Result<()> {
-        let rec_len_abs_offset = self.offset + entry_offset + DirEntryHeader::REC_LEN_OFFSET;
-        self.page_cache
-            .write_val(rec_len_abs_offset, &rec_len.to_le())?;
-        Ok(())
-    }
-
-    /// Overwrites the file type byte at an entry offset.
-    pub(super) fn set_file_type(
-        &self,
-        entry_offset: usize,
-        file_type: DirEntryFileType,
-    ) -> Result<()> {
-        let file_type_abs_offset = self.offset + entry_offset + DirEntryHeader::FILE_TYPE_OFFSET;
-        self.page_cache
-            .write_val(file_type_abs_offset, &(file_type as u8))?;
-        Ok(())
-    }
-}
-
-/// Iterator over directory entries in a [`DirBlockView`].
-pub(super) struct DirBlockViewIter<'a> {
-    block: &'a DirBlockView<'a>,
-    /// Absolute offset of the next entry in the page cache.
-    cursor: usize,
-    /// Reusable buffer for the current entry's name bytes.
-    name_buf: [u8; NAME_MAX],
-}
-
-impl DirBlockViewIter<'_> {
-    /// Reads the next entry header and advances the iterator.
-    ///
-    /// Returns `(offset_within_block, DirEntryHeader)` when an entry is found.
-    /// The `offset_within_block` is relative to the start of the
-    /// `DirBlockView`.
-    pub(super) fn next_entry_header(&mut self) -> Result<Option<(usize, DirEntryHeader)>> {
-        let end = self.block.offset + self.block.limit;
-        if self.cursor >= end {
-            return Ok(None);
-        }
-
-        let header = self.block.read_header(self.cursor)?;
-        let rec_len = header.rec_len as usize;
-        let entry_offset = self.cursor - self.block.offset;
-        self.cursor += rec_len;
-
-        Ok(Some((entry_offset, header)))
-    }
-
-    /// Reads the next entry and advances the iterator.
-    ///
-    /// Returns `(offset_within_block, DirEntry)` when an entry is found. The
-    /// `offset_within_block` is relative to the start of the `DirBlockView`.
-    /// Deleted entries are returned with an empty `name`.
-    ///
-    /// The returned `name` borrows from the iterator's reusable buffer.
-    pub(super) fn next_entry(&mut self) -> Result<Option<(usize, DirEntry<'_>)>> {
-        let Some((entry_offset, header)) = self.next_entry_header()? else {
-            return Ok(None);
-        };
-
-        let name = if header.ino != 0 {
-            let name_len = header.name_len as usize;
-            let name_abs_offset = self.block.offset + entry_offset + Self::HEADER_LEN;
-            self.block
-                .page_cache
-                .read_bytes(name_abs_offset, &mut self.name_buf[..name_len])?;
-            &self.name_buf[..name_len]
-        } else {
-            &[]
-        };
-
-        Ok(Some((entry_offset, DirEntry { header, name })))
-    }
-
     const HEADER_LEN: usize = size_of::<DirEntryHeader>();
 }
 
@@ -343,6 +381,13 @@ mod test {
 
     use super::*;
     use crate::fs::ext4::test_utils::assert_errno;
+
+    fn lock_block(page_cache: &PageCache) -> LockedDirBlock {
+        LockedDirBlock {
+            page: page_cache.lock_page(0).unwrap(),
+            limit: BLOCK_SIZE,
+        }
+    }
 
     #[ktest]
     fn directory_entry_record_length_boundaries() {
@@ -365,8 +410,10 @@ mod test {
     #[ktest]
     fn directory_iterator_rejects_zero_and_undersized_records() {
         let page_cache = PageCache::new_anon(BLOCK_SIZE).unwrap();
-        let view = DirBlockView::from_index(&page_cache, 0, BLOCK_SIZE);
-        assert_errno!(view.iter_entries().next_entry(), Errno::EIO);
+        let locked_block = lock_block(&page_cache);
+        assert_errno!(locked_block.iter_entries().next_entry(), Errno::EIO);
+
+        drop(locked_block);
 
         // Write a first entry with ino=2, rec_len=8, name_len=1, type=Dir, name='.'.
         // rec_len=8 is exactly the header size, which is too small for name_len=1
@@ -379,8 +426,8 @@ mod test {
         block[8] = b'.'; // name
         page_cache.write_bytes(0, &block).unwrap();
 
-        let view = DirBlockView::from_index(&page_cache, 0, BLOCK_SIZE);
-        let mut iter = view.iter_entries();
+        let locked_block = lock_block(&page_cache);
+        let mut iter = locked_block.iter_entries();
         assert_errno!(iter.next_entry(), Errno::EIO);
     }
 
@@ -407,8 +454,8 @@ mod test {
 
         page_cache.write_bytes(0, &block).unwrap();
 
-        let view = DirBlockView::from_index(&page_cache, 0, BLOCK_SIZE);
-        let mut iter = view.iter_entries();
+        let locked_block = lock_block(&page_cache);
+        let mut iter = locked_block.iter_entries();
 
         let (offset, entry) = iter.next_entry().unwrap().unwrap();
         assert_eq!(offset, 0);
@@ -437,8 +484,8 @@ mod test {
 
         page_cache.write_bytes(0, &block).unwrap();
 
-        let view = DirBlockView::from_index(&page_cache, 0, BLOCK_SIZE);
-        let mut iter = view.iter_entries();
+        let locked_block = lock_block(&page_cache);
+        let mut iter = locked_block.iter_entries();
 
         let (offset, entry) = iter.next_entry().unwrap().unwrap();
         assert_eq!(offset, 0);

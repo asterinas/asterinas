@@ -2,9 +2,9 @@
 
 //! External extended attributes shared by EXT2 and EXT4.
 //!
-//! An inode's `i_file_acl` points to one attribute block, or is zero when no
-//! block is allocated. Names store a namespace index and a suffix; values
-//! occupy the opposite end of the block from the sorted entry headers.
+//! Each inode stores the number of its external attribute block, or zero
+//! if there is none. Each name consists of a namespace index and a suffix.
+//! Values occupy the opposite end of the block from the sorted entry headers.
 //!
 //! ```text
 //! +-------------------------+
@@ -16,8 +16,8 @@
 //! +-------------------------+
 //! ```
 //!
-//! Entries are sorted by `(name_index, name_len, name)` and both names and
-//! values are padded to four-byte boundaries. A zero word terminates entries.
+//! Names and values are padded to four-byte boundaries. A zero word marks
+//! the end of the sorted entries.
 //! Inline attributes and shared attribute blocks are not supported.
 //!
 //! Callers must not hold `Inode::inner` during xattr operations. After a
@@ -26,7 +26,7 @@
 
 use core::cmp::Ordering;
 
-use super::{fs::Ext4, inode::Inode, prelude::*};
+use super::{fs::Ext4, journal::MetadataUpdate, metadata::MetadataReader, prelude::*};
 use crate::fs::vfs::xattr::{XattrName, XattrNamespace, XattrSetFlags};
 
 const XATTR_NBLOCKS: usize = 1;
@@ -38,38 +38,31 @@ const XATTR_ENTRY_HEADER_SIZE: usize = size_of::<XattrEntry>();
 const XATTR_TERMINATOR_SIZE: usize = size_of::<u32>();
 const XATTR_ENTRY_VALUE_GAP: usize = XATTR_ALIGN;
 
-fn xattr_entry_len(name_len: usize) -> usize {
-    (name_len + XATTR_ENTRY_HEADER_SIZE + XATTR_ROUND) & !XATTR_ROUND
-}
-
-fn xattr_value_size(size: usize) -> usize {
-    (size + XATTR_ROUND) & !XATTR_ROUND
-}
-
 /// External extended-attribute block state for one inode.
 #[derive(Debug)]
 pub(super) struct Xattr {
-    cache: RwMutex<XattrCache>,
+    block: RwMutex<XattrBlockState>,
+    // Serialize mutations until the inode records the new block number.
+    // Release the block guard before taking the inode lock.
+    pub(super) mutation_lock: Mutex<()>,
 }
 
 impl Xattr {
     /// Creates a new xattr handle for the block referenced by `InodeDesc.file_acl`.
-    pub(super) fn new(bid: Ext4Bid, inode: Weak<Inode>, fs: Weak<Ext4>) -> Self {
+    pub(super) fn new(bid: Ext4Bid, allocation_goal: Ext4Bid) -> Self {
         Self {
-            cache: RwMutex::new(XattrCache {
-                block_buf: None,
-                entries: Vec::new(),
+            block: RwMutex::new(XattrBlockState {
                 bid,
                 dirty: false,
-                inode,
-                fs,
+                allocation_goal,
             }),
+            mutation_lock: Mutex::new(()),
         }
     }
 
     /// Returns the current xattr block number for `InodeDesc.file_acl`.
     pub(super) fn bid(&self) -> Ext4Bid {
-        self.cache.read().bid()
+        self.block.read().bid
     }
 
     /// Creates or replaces one extended attribute.
@@ -77,65 +70,73 @@ impl Xattr {
     /// Allocates an xattr block if the inode does not have one yet.
     pub(super) fn set_xattr(
         &self,
-        name: XattrName,
-        value_reader: &mut VmReader,
+        update: &mut MetadataUpdate<'_>,
+        entry: XattrEntryData,
         flags: XattrSetFlags,
     ) -> Result<()> {
-        let (target_index, target_name) = Self::parse_target_name(name)?;
-        let value_len = value_reader.remain();
-        if value_len > BLOCK_SIZE {
-            return Err(errno!(ERANGE, "xattr value is too large"));
-        }
-
-        let mut value = vec![0u8; value_len];
-        if value_len > 0 {
-            value_reader.read_fallible(&mut VmWriter::from(value.as_mut_slice()))?;
-        }
-
-        self.cache
-            .write()
-            .set_entry(target_index, target_name, value, flags)
+        self.block.write().set_entry(update, entry, flags)
     }
 
     /// Reads one extended attribute value.
     ///
     /// When `vm_writer.avail() == 0`, returns the value length without copying
     /// bytes to userspace.
-    pub(super) fn get_xattr(&self, name: XattrName, vm_writer: &mut VmWriter) -> Result<usize> {
+    pub(super) fn get_xattr(
+        &self,
+        fs: &Ext4,
+        name: XattrName,
+        vm_writer: &mut VmWriter,
+    ) -> Result<usize> {
         let (target_index, target_name) = Self::parse_target_name(name)?;
-        self.cache
-            .write()
-            .get_entry(target_index, &target_name, vm_writer)
+        let entries = self.block.read().load(fs)?;
+        XattrBlockState::get_entry(&entries, target_index, &target_name, vm_writer)
     }
 
-    /// Lists extended-attribute names in one namespace.
+    /// Lists extended-attribute names selected by `namespace`.
     ///
     /// When `list_writer.avail() == 0`, returns the required list size without
     /// copying bytes to userspace.
     pub(super) fn list_xattr(
         &self,
+        fs: &Ext4,
         namespace: XattrNamespace,
         list_writer: &mut VmWriter,
     ) -> Result<usize> {
-        self.cache.write().list_entries(namespace, list_writer)
+        let entries = self.block.read().load(fs)?;
+        XattrBlockState::list_entries(&entries, namespace, list_writer)
     }
 
     /// Removes one extended attribute.
     ///
     /// Frees the xattr block if this was the last entry in it.
-    pub(super) fn remove_xattr(&self, name: XattrName) -> Result<()> {
+    pub(super) fn remove_xattr(
+        &self,
+        update: &mut MetadataUpdate<'_>,
+        name: XattrName,
+    ) -> Result<()> {
         let (target_index, target_name) = Self::parse_target_name(name)?;
-        self.cache.write().remove_entry(target_index, &target_name)
+        self.block
+            .write()
+            .remove_entry(update, target_index, &target_name)
     }
 
-    /// Frees the xattr block entirely (called during inode eviction).
-    pub(super) fn delete_xattr_block(&self) -> Result<()> {
-        self.cache.write().free_and_invalidate()
+    /// Frees the external attribute block during final reclaim of an unlinked inode.
+    pub(super) fn delete_xattr_block(&self, update: &mut MetadataUpdate<'_>) -> Result<()> {
+        let mut block = self.block.write();
+        if update.is_journaled() {
+            block.load(update.fs)?;
+        }
+        block.free_block(update)
     }
 
     /// Writes the dirty xattr block back to disk.
-    pub(super) fn flush(&self) -> Result<()> {
-        self.cache.write().flush()
+    pub(super) fn sync(&self, fs: &Ext4) -> Result<()> {
+        let mut block = self.block.write();
+        if block.dirty {
+            fs.write_metadata_pages(core::iter::once(block.bid))?;
+            block.dirty = false;
+        }
+        Ok(())
     }
 
     /// Parses a VFS [`XattrName`] into the EXT `(name_index, name_suffix)` pair.
@@ -149,39 +150,28 @@ impl Xattr {
     }
 }
 
-/// An inode's lazily loaded attribute block and pending updates.
+/// An inode's reference to its external attribute block in the metadata cache.
 #[derive(Debug)]
-struct XattrCache {
-    block_buf: Option<USegment>,
-    entries: Vec<XattrEntryData>,
+struct XattrBlockState {
+    /// Physical block number recorded in the inode, or zero if absent.
     bid: Ext4Bid,
+    /// Whether the inode must write the block back. Journaled edits leave this clear.
     dirty: bool,
-    inode: Weak<Inode>,
-    fs: Weak<Ext4>,
+    /// The first block of the owning inode's group.
+    allocation_goal: Ext4Bid,
 }
 
-impl XattrCache {
-    fn bid(&self) -> Ext4Bid {
-        self.bid
-    }
-
-    fn fs(&self) -> Result<Arc<Ext4>> {
-        self.fs
-            .upgrade()
-            .ok_or_else(|| errno!(EIO, "ext2 instance is unavailable"))
-    }
-
+impl XattrBlockState {
     fn set_entry(
         &mut self,
-        target_index: XattrNameIndex,
-        target_name: Vec<u8>,
-        value: Vec<u8>,
+        update: &mut MetadataUpdate<'_>,
+        entry: XattrEntryData,
         flags: XattrSetFlags,
     ) -> Result<()> {
-        self.load()?;
+        let mut entries = self.load(update.fs)?;
 
         let (found_idx, insert_at) =
-            Self::find_entry_position(&self.entries, target_index, &target_name);
+            Self::find_entry_position(&entries, entry.name_index, &entry.name);
 
         if found_idx.is_some() {
             if flags.contains(XattrSetFlags::CREATE_ONLY) {
@@ -191,37 +181,34 @@ impl XattrCache {
             return Err(errno!(ENODATA, "the target xattr does not exist"));
         }
 
+        // Check the final layout before allocating or overwriting a page.
+        let used = entries
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| Some(*idx) != found_idx)
+            .map(|(_, entry)| entry.storage_size())
+            .sum::<usize>();
+        if XATTR_HEADER_SIZE + used + entry.storage_size() + XATTR_ENTRY_VALUE_GAP > BLOCK_SIZE {
+            return Err(errno!(ENOSPC, "insufficient xattr block space"));
+        }
         if let Some(idx) = found_idx {
-            self.entries[idx].value = value;
+            entries[idx] = entry;
         } else {
-            self.entries.insert(
-                insert_at,
-                XattrEntryData {
-                    name_index: target_index,
-                    name: target_name,
-                    value,
-                },
-            );
+            entries.insert(insert_at, entry);
         }
 
-        if self.bid == 0 {
-            self.alloc_block()?;
-        }
-        self.dirty = true;
-        Ok(())
+        self.store(update, &entries)
     }
 
     fn get_entry(
-        &mut self,
+        entries: &[XattrEntryData],
         target_index: XattrNameIndex,
         target_name: &[u8],
         vm_writer: &mut VmWriter,
     ) -> Result<usize> {
-        self.load()?;
-
-        let (found_idx, _) = Self::find_entry_position(&self.entries, target_index, target_name);
+        let (found_idx, _) = Self::find_entry_position(entries, target_index, target_name);
         let idx = found_idx.ok_or_else(|| errno!(ENODATA, "the target xattr does not exist"))?;
-        let value = self.entries[idx].value.as_slice();
+        let value = entries[idx].value.as_slice();
 
         if vm_writer.avail() == 0 {
             return Ok(value.len());
@@ -234,22 +221,23 @@ impl XattrCache {
         Ok(value.len())
     }
 
-    fn remove_entry(&mut self, target_index: XattrNameIndex, target_name: &[u8]) -> Result<()> {
-        self.load()?;
+    fn remove_entry(
+        &mut self,
+        update: &mut MetadataUpdate<'_>,
+        target_index: XattrNameIndex,
+        target_name: &[u8],
+    ) -> Result<()> {
+        let mut entries = self.load(update.fs)?;
 
-        let (found_idx, _) = Self::find_entry_position(&self.entries, target_index, target_name);
+        let (found_idx, _) = Self::find_entry_position(&entries, target_index, target_name);
         let Some(found_idx) = found_idx else {
             return Err(errno!(ENODATA, "the target xattr does not exist"));
         };
-        self.entries.remove(found_idx);
-
-        if self.entries.is_empty() {
-            self.free_and_invalidate()?;
-            return Ok(());
+        if entries.len() == 1 {
+            return self.free_block(update);
         }
-
-        self.dirty = true;
-        Ok(())
+        entries.remove(found_idx);
+        self.store(update, &entries)
     }
 
     // TODO: The VFS `Inode::list_xattr` trait passes a single namespace,
@@ -261,17 +249,15 @@ impl XattrCache {
     // fix is to enumerate all visible namespaces in the syscall layer
     // (see `kernel/core/src/syscall/listxattr.rs`).
     fn list_entries(
-        &mut self,
+        entries: &[XattrEntryData],
         namespace: XattrNamespace,
         list_writer: &mut VmWriter,
     ) -> Result<usize> {
-        self.load()?;
-
         let buffer_size = list_writer.avail();
         let mut total_list_size = 0usize;
         let mut remaining_size = buffer_size;
 
-        for entry in &self.entries {
+        for entry in entries {
             if namespace == XattrNamespace::User
                 && entry.name_index.namespace() != XattrNamespace::User
             {
@@ -327,80 +313,60 @@ impl XattrCache {
         (found_idx, insert_at)
     }
 
-    /// Loads the EA block from disk if it is not already loaded.
-    ///
-    /// For inodes with `bid == 0` (no block allocated), leaves the entry list
-    /// empty.
-    fn load(&mut self) -> Result<()> {
-        if self.block_buf.is_some() {
-            return Ok(());
-        }
+    fn load(&self, fs: &Ext4) -> Result<Vec<XattrEntryData>> {
         if self.bid == 0 {
-            return Ok(());
+            return Ok(Vec::new());
         }
-
-        let fs = self.fs()?;
-        let block_buf = Self::alloc_block_buffer()?;
-
-        let bio_segment = BioSegment::new_from_segment(block_buf.clone(), BioDirection::FromDevice);
-        fs.read_blocks(self.bid, bio_segment)?;
-
-        Self::validate_block(&block_buf)?;
-        let entries = Self::parse_entries_from_block(&block_buf)?;
-        self.entries = entries;
-        self.block_buf = Some(block_buf);
-        Ok(())
+        fs.validate_data_range(self.bid, 1)?;
+        let page = fs.lock_metadata_page(self.bid)?;
+        Self::validate_block(&*page)?;
+        if fs.super_block().has_journal() && page.read_val::<XattrHeader>(0)?.ref_count != 1 {
+            return Err(errno!(EOPNOTSUPP, "shared xattr block"));
+        }
+        Self::parse_entries_from_block(&*page)
     }
 
-    fn alloc_block(&mut self) -> Result<()> {
-        debug_assert!(self.bid == 0);
-
-        let fs = self.fs()?;
-        // Allocation is called through the live inode that owns this cache.
-        let inode = self.inode.upgrade().unwrap();
-        let goal = {
-            let sb = fs.super_block();
-            sb.group_first_block_no(inode.block_group_idx())
+    fn store(&mut self, update: &mut MetadataUpdate<'_>, entries: &[XattrEntryData]) -> Result<()> {
+        let (bid, page) = if self.bid == 0 {
+            let bid = update.alloc_blocks(1, self.allocation_goal)?.start;
+            (bid, update.fs.lock_new_metadata_page(bid))
+        } else {
+            (self.bid, update.fs.lock_metadata_page(self.bid))
         };
-        let range = fs.alloc_blocks(1, goal)?;
-        self.bid = range.start;
-        if self.block_buf.is_none() {
-            self.block_buf = Some(Self::alloc_block_buffer()?);
+        let journaled = update.is_journaled();
+        let result = page.and_then(|page| {
+            update.edit(&page, |page| {
+                // The previous transaction may still need the old layout.
+                if self.bid != 0 {
+                    page.fill_zeros(0, BLOCK_SIZE)?;
+                }
+                if !journaled {
+                    page.set_managed_dirty();
+                }
+                Self::write_entries(entries, &**page)
+            })?
+        });
+        if let Err(error) = result {
+            if let Some(mount) = update.fs.journal.get() {
+                mount.abort();
+            } else if self.bid == 0 {
+                update.retire_metadata_block(bid)?;
+                update.free_blocks(bid, 1)?;
+            }
+            return Err(error);
         }
+        self.bid = bid;
+        self.dirty = !journaled;
         Ok(())
     }
 
-    /// Frees the EA block (if allocated) and invalidates the cache.
-    fn free_and_invalidate(&mut self) -> Result<()> {
+    fn free_block(&mut self, update: &mut MetadataUpdate<'_>) -> Result<()> {
         if self.bid != 0 {
-            let fs = self.fs()?;
-            fs.free_blocks(self.bid, 1)?;
-        }
-        self.bid = 0;
-        self.block_buf = None;
-        self.entries = Vec::new();
-        self.dirty = false;
-        Ok(())
-    }
-
-    /// Writes the dirty xattr block back to disk.
-    fn flush(&mut self) -> Result<()> {
-        if !self.dirty {
-            return Ok(());
-        }
-
-        if self.bid == 0 {
+            update.retire_metadata_block(self.bid)?;
+            update.free_blocks(self.bid, 1)?;
+            self.bid = 0;
             self.dirty = false;
-            return Ok(());
         }
-
-        let fs = self.fs()?;
-        let block_buf = self.block_buf.as_ref().unwrap();
-        self.write_entries_to_segment(block_buf)?;
-
-        let bio_segment = BioSegment::new_from_segment(block_buf.clone(), BioDirection::ToDevice);
-        fs.write_blocks(self.bid, bio_segment)?;
-        self.dirty = false;
         Ok(())
     }
 
@@ -409,23 +375,9 @@ impl XattrCache {
     /// The block contains an `XattrHeader`, raw `XattrEntry` records with
     /// inline names, value bytes packed from the end of the block, and a
     /// terminator entry.
-    fn write_entries_to_segment(&self, block: &USegment) -> Result<()> {
-        let entries = &self.entries;
-
-        block
-            .fill_zeros(0, BLOCK_SIZE)
-            .map_err(|(error, _)| error)?;
-
-        // Blocks are inode-private, so sharing reference counts and hashes are unused.
-        let header = XattrHeader {
-            magic: XATTR_MAGIC,
-            ref_count: 1,
-            nblocks: XATTR_NBLOCKS as u32,
-            hash: 0,
-            reserved: [0u32; 4],
-        };
-        block.write_val(0, &header)?;
-
+    fn write_entries(entries: &[XattrEntryData], block: &impl VmIo) -> Result<()> {
+        const BLOCK_HASH_SHIFT: u32 = 16;
+        let mut block_hash = Some(0u32);
         let mut entry_cursor = XATTR_HEADER_SIZE;
         let mut value_cursor = BLOCK_SIZE;
 
@@ -455,8 +407,15 @@ impl XattrCache {
                 },
                 value_block: 0,
                 value_len: entry.value.len() as u32,
-                hash: 0,
+                hash: entry.hash(),
             };
+            // A zero entry hash disables sharing for the entire block, even
+            // if subsequent entries have nonzero hashes.
+            if raw_entry.hash == 0 {
+                block_hash = None;
+            } else if let Some(hash) = &mut block_hash {
+                *hash = hash.rotate_left(BLOCK_HASH_SHIFT) ^ raw_entry.hash;
+            }
             block.write_val(entry_cursor, &raw_entry)?;
 
             let name_offset = entry_cursor + XATTR_ENTRY_HEADER_SIZE;
@@ -465,25 +424,20 @@ impl XattrCache {
             entry_cursor += entry_padded_size;
         }
 
-        let terminator = XattrEntry {
-            name_len: 0,
-            name_index: 0,
-            value_offset: 0,
-            value_block: 0,
-            value_len: 0,
-            hash: 0,
-        };
-        block.write_val(entry_cursor, &terminator)?;
+        block.write_val(entry_cursor, &0u32)?;
 
+        let header = XattrHeader {
+            magic: XATTR_MAGIC,
+            ref_count: 1,
+            nblocks: XATTR_NBLOCKS as u32,
+            hash: block_hash.unwrap_or(0),
+            reserved: [0u32; 4],
+        };
+        block.write_val(0, &header)?;
         Ok(())
     }
 
-    fn alloc_block_buffer() -> Result<USegment> {
-        let segment = FrameAllocOptions::new().zeroed(true).alloc_segment(1)?;
-        Ok(segment.into())
-    }
-
-    fn validate_header(block_buf: &USegment) -> Result<()> {
+    fn validate_header(block_buf: &impl VmIo) -> Result<()> {
         let header = block_buf.read_val::<XattrHeader>(0)?;
         if header.magic != XATTR_MAGIC || header.nblocks != XATTR_NBLOCKS as u32 {
             return Err(errno!(EIO, "invalid xattr header"));
@@ -513,7 +467,7 @@ impl XattrCache {
         Ok(())
     }
 
-    fn validate_block(block_buf: &USegment) -> Result<()> {
+    fn validate_block(block_buf: &impl VmIo) -> Result<()> {
         Self::validate_header(block_buf)?;
 
         let mut offset = XATTR_HEADER_SIZE;
@@ -535,7 +489,7 @@ impl XattrCache {
         }
     }
 
-    fn parse_entries_from_block(block_buf: &USegment) -> Result<Vec<XattrEntryData>> {
+    fn parse_entries_from_block(block_buf: &impl VmIo) -> Result<Vec<XattrEntryData>> {
         let mut entries: Vec<XattrEntryData> = Vec::new();
         let mut offset = XATTR_HEADER_SIZE;
         loop {
@@ -649,10 +603,53 @@ impl XattrNameIndex {
 
 /// An owned attribute name and value used for lookup and mutation.
 #[derive(Clone, Debug)]
-struct XattrEntryData {
+pub(super) struct XattrEntryData {
     name_index: XattrNameIndex,
     name: Vec<u8>,
     value: Vec<u8>,
+}
+
+impl XattrEntryData {
+    /// Copies an attribute into kernel memory before journal admission.
+    pub(super) fn from_reader(name: XattrName, reader: &mut VmReader) -> Result<Self> {
+        let (name_index, name) = Xattr::parse_target_name(name)?;
+        if reader.remain() > BLOCK_SIZE {
+            return Err(errno!(ERANGE, "xattr value is too large"));
+        }
+
+        let mut value = vec![0u8; reader.remain()];
+        reader.read_fallible(&mut VmWriter::from(value.as_mut_slice()))?;
+        Ok(Self {
+            name_index,
+            name,
+            value,
+        })
+    }
+
+    fn storage_size(&self) -> usize {
+        xattr_entry_len(self.name.len()) + xattr_value_size(self.value.len())
+    }
+
+    /// Computes the on-disk hash of an external attribute entry.
+    ///
+    /// Filesystem checkers validate this hash even for unshared blocks.
+    ///
+    /// Reference: <https://docs.kernel.org/filesystems/ext4/attributes.html>
+    fn hash(&self) -> u32 {
+        const NAME_HASH_SHIFT: u32 = 5;
+        const VALUE_HASH_SHIFT: u32 = 16;
+
+        let mut hash = 0u32;
+        for &byte in &self.name {
+            hash = hash.rotate_left(NAME_HASH_SHIFT) ^ u32::from(byte);
+        }
+        for chunk in self.value.chunks(size_of::<u32>()) {
+            let mut word = [0; size_of::<u32>()];
+            word[..chunk.len()].copy_from_slice(chunk);
+            hash = hash.rotate_left(VALUE_HASH_SHIFT) ^ u32::from_le_bytes(word);
+        }
+        hash
+    }
 }
 
 /// On-disk header of an EXT extended-attribute block (32 bytes).
@@ -679,9 +676,20 @@ struct XattrEntry {
     hash: u32,
 }
 
-/// Compare two xattr keys for sort order.
+fn xattr_entry_len(name_len: usize) -> usize {
+    (name_len + XATTR_ENTRY_HEADER_SIZE + XATTR_ROUND) & !XATTR_ROUND
+}
+
+fn xattr_value_size(size: usize) -> usize {
+    (size + XATTR_ROUND) & !XATTR_ROUND
+}
+
+/// Compares attribute keys in the order required by external blocks.
 ///
-/// Ordering is `(name_index as u8, name_len, name bytes)`, matching Linux.
+/// Keys sort first by namespace index, then by suffix length in bytes,
+/// then lexicographically by the suffix bytes.
+///
+/// Reference: <https://docs.kernel.org/filesystems/ext4/attributes.html>
 fn cmp_entry_key(
     lhs_index: XattrNameIndex,
     lhs_name: &[u8],

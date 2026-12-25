@@ -7,12 +7,18 @@
 //! `block_group` manages local allocation and inode tables, while `super_block`
 //! validates filesystem geometry and features.
 //!
-//! Supports EXT2 and non-journaled EXT4 with 4 KiB blocks and writable extents.
-//! Journaling, inline data, metadata checksums, 64-bit block addresses, and
+//! Both filesystems use 4 KiB blocks.
+//! EXT4 supports writable extents. For EXT4 volumes with an internal
+//! [`JBD2`](crate::fs::jbd2) journal, the [`journal`] module implements
+//! ordered metadata journaling. Newly exposed file data must reach its
+//! home blocks before the journal commits the corresponding metadata.
+//!
+//! Inline data, metadata checksums, 64-bit block addresses, and
 //! indexed directories are unsupported.
 //!
 //! # References
 //!
+//! - <https://docs.kernel.org/filesystems/ext4/journal.html>
 //! - <https://www.kernel.org/doc/html/latest/filesystems/ext2.html>
 //! - <https://www.nongnu.org/ext2-doc/ext2.html>
 

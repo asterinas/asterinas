@@ -412,6 +412,14 @@ impl BlockGroup {
         Ok(u32::from(nr_blocks_to_free))
     }
 
+    /// Makes a committed free available for allocation.
+    ///
+    /// Panics unless `bits` matches a pending range in this group's block bitmap.
+    pub(super) fn release_pending_frees(&self, bits: Range<u16>) {
+        let mut meta = self.metadata.write();
+        assert_eq!(meta.pending_frees.remove(&bits.start), Some(bits.end));
+    }
+
     /// Reserves the portions of `ranges` that fall in this group.
     ///
     /// The zones become immutable before ordinary inodes can cache mappings.

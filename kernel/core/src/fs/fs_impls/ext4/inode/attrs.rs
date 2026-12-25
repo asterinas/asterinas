@@ -13,7 +13,13 @@ use device_id::DeviceId;
 
 use crate::{
     fs::{
-        ext4::{inode::Inode, prelude::*, utils},
+        ext4::{
+            inode::{Inode, InodeInner},
+            journal::{MetadataUpdate, UpdateKind},
+            prelude::*,
+            utils,
+            xattr::{Xattr, XattrEntryData},
+        },
         file::InodeMode,
         vfs::{
             inode::Metadata,
@@ -33,17 +39,6 @@ impl Inode {
             super::InodePayload::Device { device_id } => *device_id,
             _ => 0,
         }
-    }
-
-    /// Sets the encoded device ID for a device inode and marks its metadata dirty.
-    pub(in ext4) fn set_device_id(&self, device_id: u64) -> Result<()> {
-        if self.type_ != InodeType::CharDevice && self.type_ != InodeType::BlockDevice {
-            return Err(errno!(EINVAL));
-        }
-        let mut inner = self.inner.write();
-        inner.payload = super::InodePayload::Device { device_id };
-        inner.set_ctime(utils::now());
-        Ok(())
     }
 
     /// Returns the inode metadata snapshot for stat-like queries.
@@ -93,10 +88,10 @@ impl Inode {
 
     /// Sets the file permission mode.
     pub(in ext4) fn set_mode(&self, mode: InodeMode) -> Result<()> {
-        let mut inner = self.inner.write();
-        inner.set_mode(mode);
-        inner.set_ctime(utils::now());
-        Ok(())
+        self.update_attributes(|inner| {
+            inner.set_mode(mode);
+            inner.set_ctime(utils::now());
+        })
     }
 
     /// Returns the owner user ID.
@@ -106,10 +101,10 @@ impl Inode {
 
     /// Sets the owner user ID.
     pub(in ext4) fn set_uid(&self, uid: u32) -> Result<()> {
-        let mut inner = self.inner.write();
-        inner.set_uid(uid);
-        inner.set_ctime(utils::now());
-        Ok(())
+        self.update_attributes(|inner| {
+            inner.set_uid(uid);
+            inner.set_ctime(utils::now());
+        })
     }
 
     /// Returns the owner group ID.
@@ -119,10 +114,10 @@ impl Inode {
 
     /// Sets the owner group ID.
     pub(in ext4) fn set_gid(&self, gid: u32) -> Result<()> {
-        let mut inner = self.inner.write();
-        inner.set_gid(gid);
-        inner.set_ctime(utils::now());
-        Ok(())
+        self.update_attributes(|inner| {
+            inner.set_gid(gid);
+            inner.set_ctime(utils::now());
+        })
     }
 
     /// Returns the last access time.
@@ -132,7 +127,13 @@ impl Inode {
 
     /// Sets the last access time.
     pub(in ext4) fn set_atime(&self, time: Duration) {
-        self.inner.write().set_atime(time);
+        {
+            let inner = self.inner.read();
+            if inner.atime() == inner.truncate_time(time) {
+                return;
+            }
+        }
+        let _ = self.update_attributes(|inner| inner.set_atime(time));
     }
 
     /// Returns the last data modification time.
@@ -142,7 +143,7 @@ impl Inode {
 
     /// Sets the last data modification time.
     pub(in ext4) fn set_mtime(&self, time: Duration) {
-        self.inner.write().set_mtime(time);
+        let _ = self.update_attributes(|inner| inner.set_mtime(time));
     }
 
     /// Returns the last metadata change time.
@@ -152,7 +153,7 @@ impl Inode {
 
     /// Sets the last metadata change time.
     pub(in ext4) fn set_ctime(&self, time: Duration) {
-        self.inner.write().set_ctime(time);
+        let _ = self.update_attributes(|inner| inner.set_ctime(time));
     }
 
     /// Reads one extended-attribute value and writes it to `value_writer`.
@@ -165,10 +166,11 @@ impl Inode {
             .xattr
             .as_ref()
             .ok_or_else(|| errno!(ENODATA, "xattr not supported on this inode type"))?;
-        xattr.get_xattr(name, value_writer)
+        let fs = self.fs()?;
+        xattr.get_xattr(&fs, name, value_writer)
     }
 
-    /// Lists extended attribute names in one namespace and writes them to `list_writer`.
+    /// Writes the extended attribute names selected by `namespace` to `list_writer`.
     pub(in ext4) fn list_xattr(
         &self,
         namespace: XattrNamespace,
@@ -177,7 +179,8 @@ impl Inode {
         let Some(xattr) = self.xattr.as_ref() else {
             return Ok(0);
         };
-        xattr.list_xattr(namespace, list_writer)
+        let fs = self.fs()?;
+        xattr.list_xattr(&fs, namespace, list_writer)
     }
 
     /// Creates or replaces one extended attribute.
@@ -187,31 +190,52 @@ impl Inode {
         value_reader: &mut VmReader,
         flags: XattrSetFlags,
     ) -> Result<()> {
-        let xattr = self
-            .xattr
-            .as_ref()
-            .ok_or_else(|| errno!(EPERM, "xattr not supported on this inode type"))?;
-        xattr.set_xattr(name, value_reader, flags)?;
-        let new_bid = xattr.bid();
-
-        let mut inner = self.inner.write();
-        inner.set_file_acl(new_bid);
-        inner.set_ctime(utils::now());
-        Ok(())
+        let xattr = self.xattr_for_update()?;
+        // A page fault can wait for `munmap`, which may reclaim an inode and
+        // wait for our transaction to commit. Copy before joining it.
+        let entry = XattrEntryData::from_reader(name, value_reader)?;
+        self.update_xattr(xattr, |update| xattr.set_xattr(update, entry, flags))
     }
 
     /// Removes one extended attribute.
     pub(in ext4) fn remove_xattr(&self, name: XattrName) -> Result<()> {
-        let xattr = self
-            .xattr
+        let xattr = self.xattr_for_update()?;
+        self.update_xattr(xattr, |update| xattr.remove_xattr(update, name))
+    }
+
+    fn xattr_for_update(&self) -> Result<&Xattr> {
+        self.xattr
             .as_ref()
-            .ok_or_else(|| errno!(EPERM, "xattr not supported on this inode type"))?;
-        xattr.remove_xattr(name)?;
+            .ok_or_else(|| errno!(EPERM, "xattr not supported on this inode type"))
+    }
+
+    fn update_xattr(
+        &self,
+        xattr: &Xattr,
+        modify_fn: impl FnOnce(&mut MetadataUpdate<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Xattr)?;
+        let mutation_guard = xattr.mutation_lock.lock();
+        modify_fn(&mut update)?;
         let new_bid = xattr.bid();
 
         let mut inner = self.inner.write();
         inner.set_file_acl(new_bid);
         inner.set_ctime(utils::now());
-        Ok(())
+        inner.stage(&mut update, self.ino)?;
+        drop(inner);
+        drop(mutation_guard);
+        update.finish()
+    }
+
+    fn update_attributes(&self, modify: impl FnOnce(&mut InodeInner)) -> Result<()> {
+        let fs = self.fs()?;
+        let mut update = fs.begin_update(UpdateKind::Attribute)?;
+        let mut inner = self.inner.write();
+        modify(&mut inner);
+        inner.stage(&mut update, self.ino)?;
+        drop(inner);
+        update.finish()
     }
 }
