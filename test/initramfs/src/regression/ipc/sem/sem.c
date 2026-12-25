@@ -172,7 +172,7 @@ static void remove_set_as_stranger(void *arg)
 	int semid = *(int *)arg;
 
 	become_user(RMID_STRANGER_UID);
-	ASSERT_RES(remove_sem_set(semid), _ret == -1 && errno == EPERM);
+	ASSERT_ERRNO(remove_sem_set(semid), EPERM);
 }
 
 static void remove_set_without_cap_sys_admin(void *arg)
@@ -180,7 +180,7 @@ static void remove_set_without_cap_sys_admin(void *arg)
 	int semid = *(int *)arg;
 
 	drop_capability(CAP_SYS_ADMIN);
-	ASSERT_RES(remove_sem_set(semid), _ret == -1 && errno == EPERM);
+	ASSERT_ERRNO(remove_sem_set(semid), EPERM);
 }
 
 static void remove_set_as_owner(void *arg)
@@ -329,12 +329,12 @@ FN_TEST(semctl_set_zeros_wake_pending_alterations)
 	ASSERT_SUCC(set_sem_val(semid, 1, 1));
 
 	wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&thread, &wait));
+	ASSERT(start_timed_semop_thread(&thread, &wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_zcnt(semid, 0), _ret == 1);
 
 	ASSERT_SUCC(set_sem_val(semid, 0, 0));
-	ASSERT_RES(join_timed_semop_thread(thread, &wait), _ret == 0);
+	ASSERT(join_timed_semop_thread(thread, &wait) == 0);
 	ASSERT_RES(get_sem_val(semid, 0), _ret == 0);
 	ASSERT_RES(get_sem_val(semid, 1), _ret == 0);
 
@@ -410,21 +410,20 @@ FN_TEST(semop_timeout_keeps_same_process_waiters)
 	int semid = ASSERT_SUCC(create_sem_set(1));
 
 	short_wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&short_thread, &short_wait));
+	ASSERT(start_timed_semop_thread(&short_thread, &short_wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 1);
 
 	long_wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&long_thread, &long_wait));
+	ASSERT(start_timed_semop_thread(&long_thread, &long_wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 2);
 
-	ASSERT_RES(join_timed_semop_thread(short_thread, &short_wait),
-		   _ret == EAGAIN);
+	ASSERT(join_timed_semop_thread(short_thread, &short_wait) == EAGAIN);
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 1);
 
 	ASSERT_SUCC(semop(semid, &post, 1));
-	ASSERT_RES(join_timed_semop_thread(long_thread, &long_wait), _ret == 0);
+	ASSERT(join_timed_semop_thread(long_thread, &long_wait) == 0);
 	ASSERT_RES(get_sem_val(semid, 0), _ret == 0);
 
 	ASSERT_SUCC(remove_sem_set(semid));
@@ -438,8 +437,7 @@ FN_TEST(semop_is_interrupted_by_signal)
 	int status;
 
 	if (child == 0) {
-		ASSERT_RES(semop(semid, &wait, 1),
-			   _ret == -1 && errno == EINTR);
+		ASSERT_ERRNO(semop(semid, &wait, 1), EINTR);
 		_exit(0);
 	}
 
@@ -524,20 +522,18 @@ FN_TEST(semop_retries_pending_alterations)
 	int semid = ASSERT_SUCC(create_sem_set(2));
 
 	first_wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&first_thread, &first_wait));
+	ASSERT(start_timed_semop_thread(&first_thread, &first_wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 1);
 
 	second_wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&second_thread, &second_wait));
+	ASSERT(start_timed_semop_thread(&second_thread, &second_wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_ncnt(semid, 1), _ret == 1);
 
 	ASSERT_SUCC(semop(semid, &release_second, 1));
-	ASSERT_RES(join_timed_semop_thread(second_thread, &second_wait),
-		   _ret == 0);
-	ASSERT_RES(join_timed_semop_thread(first_thread, &first_wait),
-		   _ret == 0);
+	ASSERT(join_timed_semop_thread(second_thread, &second_wait) == 0);
+	ASSERT(join_timed_semop_thread(first_thread, &first_wait) == 0);
 	ASSERT_RES(get_sem_val(semid, 0), _ret == 0);
 	ASSERT_RES(get_sem_val(semid, 1), _ret == 0);
 
@@ -577,7 +573,7 @@ FN_TEST(semctl_waiter_counts_report_blocking_semnum)
 	wait.semid = semid;
 	ASSERT_SUCC(set_sem_val(semid, 0, 1));
 
-	ASSERT_SUCC(start_timed_semop_thread(&thread, &wait));
+	ASSERT(start_timed_semop_thread(&thread, &wait) == 0);
 	sleep_ms(SETTLE_MS);
 
 	// We're waiting at the first semaphore for zeros.
@@ -596,7 +592,7 @@ FN_TEST(semctl_waiter_counts_report_blocking_semnum)
 	ASSERT_RES(get_sem_zcnt(semid, 1), _ret == 0);
 
 	ASSERT_SUCC(set_sem_val(semid, 1, 1));
-	ASSERT_RES(join_timed_semop_thread(thread, &wait), _ret == 0);
+	ASSERT(join_timed_semop_thread(thread, &wait) == 0);
 
 	// There are no waiters.
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 0);
@@ -624,12 +620,12 @@ FN_TEST(semtimedop_reports_error_after_blocking)
 	ASSERT_SUCC(set_sem_val(semid, 1, SEMVMX));
 
 	wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&thread, &wait));
+	ASSERT(start_timed_semop_thread(&thread, &wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 1);
 
 	ASSERT_SUCC(set_sem_val(semid, 0, 1));
-	ASSERT_RES(join_timed_semop_thread(thread, &wait), _ret == ERANGE);
+	ASSERT(join_timed_semop_thread(thread, &wait) == ERANGE);
 	ASSERT_RES(get_sem_val(semid, 0), _ret == 1);
 	ASSERT_RES(get_sem_val(semid, 1), _ret == SEMVMX);
 
@@ -649,7 +645,7 @@ FN_TEST(semop_updates_otime_after_blocking)
 	int semid = ASSERT_SUCC(create_sem_set(1));
 
 	wait.semid = semid;
-	ASSERT_SUCC(start_timed_semop_thread(&thread, &wait));
+	ASSERT(start_timed_semop_thread(&thread, &wait) == 0);
 	sleep_ms(SETTLE_MS);
 	ASSERT_RES(get_sem_ncnt(semid, 0), _ret == 1);
 
@@ -657,7 +653,7 @@ FN_TEST(semop_updates_otime_after_blocking)
 	ASSERT_RES(semctl(semid, 0, IPC_STAT, arg), semid_ds.sem_otime == 0);
 
 	ASSERT_SUCC(set_sem_val(semid, 0, 1));
-	ASSERT_RES(join_timed_semop_thread(thread, &wait), _ret == 0);
+	ASSERT(join_timed_semop_thread(thread, &wait) == 0);
 	ASSERT_RES(get_sem_val(semid, 0), _ret == 0);
 
 	arg.buf = &semid_ds;

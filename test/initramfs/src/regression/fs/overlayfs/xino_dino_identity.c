@@ -129,11 +129,11 @@ FN_TEST(xino_publishes_uniform_dev_and_encoded_ino)
 	ASSERT_SUCC(stat(MERGED_DIR "/ldir", &st_ldir));
 	ASSERT_SUCC(stat(LOWER_DIR "/lfile", &st_lower_lfile));
 
-	ASSERT_RES(st_lfile.st_dev, _ret == st_ufile.st_dev);
-	ASSERT_RES(st_ufile.st_dev, _ret == st_ldir.st_dev);
-	ASSERT_RES(st_lfile.st_dev, _ret != st_lower_lfile.st_dev);
+	ASSERT(st_lfile.st_dev == st_ufile.st_dev);
+	ASSERT(st_ufile.st_dev == st_ldir.st_dev);
+	ASSERT(st_lfile.st_dev != st_lower_lfile.st_dev);
 
-	ASSERT_RES(st_lfile.st_ino, _ret != st_lower_lfile.st_ino);
+	ASSERT(st_lfile.st_ino != st_lower_lfile.st_ino);
 }
 
 FN_TEST(dino_matches_stat_and_is_stable)
@@ -149,24 +149,24 @@ FN_TEST(dino_matches_stat_and_is_stable)
 	ASSERT_SUCC(scan_merged_dinos(&first_pass));
 	ASSERT_SUCC(scan_merged_dinos(&second_pass));
 
-	ASSERT_RES(first_pass.lfile_count, _ret == 1);
-	ASSERT_RES(first_pass.ufile_count, _ret == 1);
-	ASSERT_RES(first_pass.ldir_count, _ret == 1);
-	ASSERT_RES(first_pass.parent_count, _ret == 1);
-	ASSERT_RES(second_pass.lfile_count, _ret == 1);
-	ASSERT_RES(second_pass.ufile_count, _ret == 1);
-	ASSERT_RES(second_pass.ldir_count, _ret == 1);
-	ASSERT_RES(second_pass.parent_count, _ret == 1);
+	ASSERT(first_pass.lfile_count == 1);
+	ASSERT(first_pass.ufile_count == 1);
+	ASSERT(first_pass.ldir_count == 1);
+	ASSERT(first_pass.parent_count == 1);
+	ASSERT(second_pass.lfile_count == 1);
+	ASSERT(second_pass.ufile_count == 1);
+	ASSERT(second_pass.ldir_count == 1);
+	ASSERT(second_pass.parent_count == 1);
 
-	ASSERT_RES(first_pass.lfile, _ret == st_lfile.st_ino);
-	ASSERT_RES(first_pass.ufile, _ret == st_ufile.st_ino);
-	ASSERT_RES(first_pass.ldir, _ret == st_ldir.st_ino);
-	ASSERT_RES(first_pass.parent, _ret == st_root.st_ino);
+	ASSERT(first_pass.lfile == st_lfile.st_ino);
+	ASSERT(first_pass.ufile == st_ufile.st_ino);
+	ASSERT(first_pass.ldir == st_ldir.st_ino);
+	ASSERT(first_pass.parent == st_root.st_ino);
 
-	ASSERT_RES(second_pass.lfile, _ret == first_pass.lfile);
-	ASSERT_RES(second_pass.ufile, _ret == first_pass.ufile);
-	ASSERT_RES(second_pass.ldir, _ret == first_pass.ldir);
-	ASSERT_RES(second_pass.parent, _ret == first_pass.parent);
+	ASSERT(second_pass.lfile == first_pass.lfile);
+	ASSERT(second_pass.ufile == first_pass.ufile);
+	ASSERT(second_pass.ldir == first_pass.ldir);
+	ASSERT(second_pass.parent == first_pass.parent);
 }
 
 FN_TEST(ino_stable_across_copyup)
@@ -182,13 +182,13 @@ FN_TEST(ino_stable_across_copyup)
 	ASSERT_SUCC(close(fd));
 
 	ASSERT_SUCC(stat(MERGED_DIR "/lfile", &st_after));
-	ASSERT_RES(st_after.st_ino, _ret == st_before.st_ino);
-	ASSERT_RES(st_after.st_dev, _ret == st_before.st_dev);
+	ASSERT(st_after.st_ino == st_before.st_ino);
+	ASSERT(st_after.st_dev == st_before.st_dev);
 
 	fd = ASSERT_SUCC(open(MERGED_DIR "/lfile", O_RDONLY));
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == strlen(LOWER_CONTENT));
 	ASSERT_SUCC(close(fd));
-	ASSERT_RES(memcmp(buf, "Hower-data", strlen("Hower-data")), _ret == 0);
+	ASSERT(memcmp(buf, "Hower-data", strlen("Hower-data")) == 0);
 }
 
 FN_AFTER_ALL(cleanup)

@@ -56,15 +56,15 @@ FN_BEFORE_ALL(mount_fixtures)
 	ASSERT_SUCC(unshare(CLONE_NEWNS));
 	ASSERT_SUCC(mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL));
 
-	ASSERT_RES(mkdir(NX_DIR, 0755), _ret == 0 || errno == EEXIST);
-	ASSERT_RES(mkdir(ND_DIR, 0755), _ret == 0 || errno == EEXIST);
-	ASSERT_RES(mkdir(NSF_DIR, 0755), _ret == 0 || errno == EEXIST);
+	ASSERT(mkdir(NX_DIR, 0755) == 0 || errno == EEXIST);
+	ASSERT(mkdir(ND_DIR, 0755) == 0 || errno == EEXIST);
+	ASSERT(mkdir(NSF_DIR, 0755) == 0 || errno == EEXIST);
 
 	ASSERT_SUCC(mount("tmpfs", NX_DIR, "tmpfs", MS_NOEXEC, NULL));
 	ASSERT_SUCC(mount("tmpfs", ND_DIR, "tmpfs", MS_NODEV, NULL));
 	ASSERT_SUCC(mount("tmpfs", NSF_DIR, "tmpfs", MS_NOSYMFOLLOW, NULL));
 
-	ASSERT_RES(unlink("/tmp/mf_link_plain"), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink("/tmp/mf_link_plain") == 0 || errno == ENOENT);
 }
 
 FN_TEST(noexec_blocks_exec)
@@ -102,14 +102,15 @@ FN_TEST(noexec_blocks_exec_mapping)
 {
 	int fd = ASSERT_SUCC(open(NX_DIR "/sh", O_RDONLY));
 
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_EXEC, MAP_PRIVATE,
-			  fd, 0),
-		     EPERM);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd,
+		    0) == MAP_FAILED &&
+	       errno == EPERM);
 
 	// The same file maps without execute permission, but the mapping
 	// cannot be made executable afterwards.
-	void *addr = ASSERT_SUCC(
-		mmap(NULL, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0));
+	void *addr = mmap(NULL, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+	ASSERT(addr != MAP_FAILED);
 	ASSERT_ERRNO(mprotect(addr, PAGE_SIZE, PROT_READ | PROT_EXEC), EACCES);
 	ASSERT_SUCC(munmap(addr, PAGE_SIZE));
 
@@ -155,9 +156,10 @@ FN_TEST(noexec_mapping_checks_access_first)
 
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		int fd = ASSERT_SUCC(open(NX_DIR "/sh", cases[i].open_flags));
-		ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, cases[i].prot,
-				  cases[i].map_flags, fd, 0),
-			     cases[i].expected_errno);
+		errno = 0;
+		ASSERT(mmap(NULL, PAGE_SIZE, cases[i].prot, cases[i].map_flags,
+			    fd, 0) == MAP_FAILED &&
+		       errno == cases[i].expected_errno);
 		ASSERT_SUCC(close(fd));
 	}
 }
@@ -173,13 +175,13 @@ FN_TEST(noexec_blocks_exec_access)
 
 FN_AFTER_ALL(remove_fixtures)
 {
-	ASSERT_RES(unlink("/tmp/mf_link_plain"), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink("/tmp/mf_link_plain") == 0 || errno == ENOENT);
 
-	ASSERT_RES(umount2(NX_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
-	ASSERT_RES(umount2(ND_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
-	ASSERT_RES(umount2(NSF_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
+	ASSERT(umount2(NX_DIR, MNT_DETACH) == 0 || errno == EINVAL);
+	ASSERT(umount2(ND_DIR, MNT_DETACH) == 0 || errno == EINVAL);
+	ASSERT(umount2(NSF_DIR, MNT_DETACH) == 0 || errno == EINVAL);
 
-	ASSERT_RES(rmdir(NX_DIR), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(ND_DIR), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(NSF_DIR), _ret == 0 || errno == ENOENT);
+	ASSERT(rmdir(NX_DIR) == 0 || errno == ENOENT);
+	ASSERT(rmdir(ND_DIR) == 0 || errno == ENOENT);
+	ASSERT(rmdir(NSF_DIR) == 0 || errno == ENOENT);
 }

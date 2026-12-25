@@ -168,12 +168,8 @@ FN_TEST(master_control_requires_owner_or_sys_admin)
 	if (child == 0) {
 		drop_capability(CAP_SYS_ADMIN);
 
-		errno = 0;
-		ASSERT_RES(ioctl(master_fd, DRM_IOCTL_SET_MASTER),
-			   _ret == -1 && errno == EACCES);
-		errno = 0;
-		ASSERT_RES(ioctl(master_fd, DRM_IOCTL_DROP_MASTER),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(ioctl(master_fd, DRM_IOCTL_SET_MASTER), EACCES);
+		ASSERT_ERRNO(ioctl(master_fd, DRM_IOCTL_DROP_MASTER), EACCES);
 		_exit(EXIT_SUCCESS);
 	}
 

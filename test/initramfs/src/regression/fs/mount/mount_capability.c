@@ -23,31 +23,26 @@ FN_BEFORE_ALL(init)
 
 static void check_mount_denied(void)
 {
-	ASSERT_RES(mount("tmpfs", MOUNT_TARGET, "tmpfs", 0, NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(mount(NULL, MOUNT_SOURCE, NULL, MS_REMOUNT | MS_RDONLY,
-			 NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(mount(NULL, MOUNT_SOURCE, NULL,
-			 MS_REMOUNT | MS_BIND | MS_RDONLY, NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_BIND, NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_MOVE, NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(mount(NULL, MOUNT_SOURCE, NULL, MS_SHARED, NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(umount(MOUNT_SOURCE), _ret == -1 && errno == EPERM);
-	ASSERT_RES(umount2(MOUNT_SOURCE, MNT_DETACH),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(syscall(SYS_pivot_root, MOUNT_SOURCE, MOUNT_SOURCE),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(syscall(SYS_pivot_root, NULL, NULL),
-		   _ret == -1 && errno == EPERM);
-	ASSERT_RES(mount("tmpfs", "/tmp/cap_mount_missing", "tmpfs", 0, NULL),
-		   _ret == -1 && errno == ENOENT);
-	ASSERT_RES(umount("/tmp/cap_mount_missing"),
-		   _ret == -1 && errno == ENOENT);
+	ASSERT_ERRNO(mount("tmpfs", MOUNT_TARGET, "tmpfs", 0, NULL), EPERM);
+	ASSERT_ERRNO(mount(NULL, MOUNT_SOURCE, NULL, MS_REMOUNT | MS_RDONLY,
+			   NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(NULL, MOUNT_SOURCE, NULL,
+			   MS_REMOUNT | MS_BIND | MS_RDONLY, NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_BIND, NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(MOUNT_SOURCE, MOUNT_TARGET, NULL, MS_MOVE, NULL),
+		     EPERM);
+	ASSERT_ERRNO(mount(NULL, MOUNT_SOURCE, NULL, MS_SHARED, NULL), EPERM);
+	ASSERT_ERRNO(umount(MOUNT_SOURCE), EPERM);
+	ASSERT_ERRNO(umount2(MOUNT_SOURCE, MNT_DETACH), EPERM);
+	ASSERT_ERRNO(syscall(SYS_pivot_root, MOUNT_SOURCE, MOUNT_SOURCE),
+		     EPERM);
+	ASSERT_ERRNO(syscall(SYS_pivot_root, NULL, NULL), EPERM);
+	ASSERT_ERRNO(mount("tmpfs", "/tmp/cap_mount_missing", "tmpfs", 0, NULL),
+		     ENOENT);
+	ASSERT_ERRNO(umount("/tmp/cap_mount_missing"), ENOENT);
 }
 
 FN_TEST(mount_requires_cap_sys_admin_even_for_root)

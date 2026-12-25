@@ -10,8 +10,9 @@
 
 FN_BEFORE_ALL(select_filesystem)
 {
-	ASSERT_RES(getenv("SYNC_TEST_ROOT"), _ret != NULL);
-	ASSERT_SUCC(chdir(getenv("SYNC_TEST_ROOT")));
+	const char *root = getenv("SYNC_TEST_ROOT");
+	ASSERT(root != NULL);
+	ASSERT_SUCC(chdir(root));
 }
 
 #define TEST_SYNC_FILE(path, sync_fn)                                        \

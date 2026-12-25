@@ -77,17 +77,15 @@ static int read_all(int fd, char c)
                                                        \
 		return PTR_VOID_TRUE;                  \
 	}
-#define RUN_BLOCKING_TEST(name)                                                \
-	{                                                                      \
-		pthread_t __thd;                                               \
-		void *__res;                                                   \
-		ASSERT_SUCC(pthread_create(&__thd, NULL, blocking_##name,      \
-					   PTR_VOID_TRUE));                    \
-		ASSERT_SUCC(blocking_##name(PTR_VOID_FALSE) == PTR_VOID_TRUE ? \
-				    0 :                                        \
-				    -1);                                       \
-		ASSERT_RES(pthread_join(__thd, &__res),                        \
-			   __res == PTR_VOID_TRUE);                            \
+#define RUN_BLOCKING_TEST(name)                                           \
+	{                                                                 \
+		pthread_t __thd;                                          \
+		void *__res;                                              \
+		ASSERT(pthread_create(&__thd, NULL, blocking_##name,      \
+				      PTR_VOID_TRUE) == 0);               \
+		ASSERT(blocking_##name(PTR_VOID_FALSE) == PTR_VOID_TRUE); \
+		ASSERT(pthread_join(__thd, &__res) == 0 &&                \
+		       __res == PTR_VOID_TRUE);                           \
 	}
 
 DECLARE_BLOCKING_TEST(write_slave, write_repeat(slave, 'a', 1),

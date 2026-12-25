@@ -179,13 +179,13 @@ FN_TEST(regs_preserved_across_syscalls)
 	fill_regs_before(0x0123456789abcdefUL);
 	syscall_with_regs(SYS_getppid);
 	ASSERT_RES(nr_changed_regs(SYSCALL_CLOBBERED_REGS), _ret == 0);
-	ASSERT_RES(regs_after[RAX_IDX], _ret == (unsigned long)ppid);
+	ASSERT(regs_after[RAX_IDX] == (unsigned long)ppid);
 
 	// This system call may switch to another task before it returns.
 	fill_regs_before(0x13579bdf02468aceUL);
 	syscall_with_regs(SYS_sched_yield);
 	ASSERT_RES(nr_changed_regs(SYSCALL_CLOBBERED_REGS), _ret == 0);
-	ASSERT_RES(regs_after[RAX_IDX], _ret == 0);
+	ASSERT(regs_after[RAX_IDX] == 0);
 }
 
 static void count_signal(int signum)
@@ -211,6 +211,6 @@ FN_TEST(regs_preserved_across_interrupts_and_signals)
 	spin_with_regs();
 
 	ASSERT_SUCC(setitimer(ITIMER_REAL, &no_timer, NULL));
-	ASSERT_RES(nr_signals, _ret >= MIN_SIGNALS);
+	ASSERT(nr_signals >= MIN_SIGNALS);
 	ASSERT_RES(nr_changed_regs(0), _ret == 0);
 }

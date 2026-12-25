@@ -384,7 +384,7 @@ FN_TEST(blocking_connect)
 				    PATH_OFFSET + 1));
 	}
 
-#define MAKE_TEST(child, parent, errno)                                      \
+#define MAKE_TEST(child, parent, expected_errno)                             \
 	sks[i] = ASSERT_SUCC(socket(PF_UNIX, SOCK_TYPE | SOCK_NONBLOCK, 0)); \
 	ASSERT_ERRNO(connect(sks[i], (struct sockaddr *)&UNIX_ADDR("\0"),    \
 			     PATH_OFFSET + 1),                               \
@@ -400,9 +400,15 @@ FN_TEST(blocking_connect)
 	ASSERT_SUCC(parent);                                                 \
                                                                              \
 	sks[i] = ASSERT_SUCC(socket(PF_UNIX, SOCK_TYPE, 0));                 \
-	ASSERT_ERRNO(connect(sks[i], (struct sockaddr *)&UNIX_ADDR("\0"),    \
-			     PATH_OFFSET + 1),                               \
-		     errno);                                                 \
+	if (expected_errno == 0)                                             \
+		ASSERT_SUCC(connect(sks[i],                                  \
+				    (struct sockaddr *)&UNIX_ADDR("\0"),     \
+				    PATH_OFFSET + 1));                       \
+	else                                                                 \
+		ASSERT_ERRNO(connect(sks[i],                                 \
+				     (struct sockaddr *)&UNIX_ADDR("\0"),    \
+				     PATH_OFFSET + 1),                       \
+			     expected_errno);                                \
                                                                              \
 	ASSERT_SUCC(close(sks[i]));                                          \
 	ASSERT_SUCC(wait(NULL));

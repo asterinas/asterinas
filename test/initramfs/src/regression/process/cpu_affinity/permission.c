@@ -34,8 +34,8 @@ FN_TEST(sched_setaffinity_permissions)
 		ASSERT_SUCC(sched_setaffinity(0, sizeof(mask), &mask));
 		ASSERT_SUCC(sched_setaffinity(getpid(), sizeof(mask), &mask));
 
-		ASSERT_RES(sched_setaffinity(getppid(), sizeof(mask), &mask),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(sched_setaffinity(getppid(), sizeof(mask), &mask),
+			     EPERM);
 
 		ASSERT_RES(write(ready[1], &byte, 1), _ret == 1);
 		ASSERT_RES(read(proceed[0], &byte, 1), _ret == 1);

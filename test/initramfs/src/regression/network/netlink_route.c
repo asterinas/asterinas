@@ -17,8 +17,6 @@
 #define LOOPBACK_NAME "lo"
 #define BUFFER_SIZE 8192
 
-#define SUCC(expr) ((expr), 0)
-
 char buffer[BUFFER_SIZE];
 
 int find_lo_and_eth0_by_libc(struct if_nameindex *if_ni)
@@ -43,7 +41,8 @@ FN_TEST(if_nameindex)
 {
 	struct if_nameindex *if_ni;
 
-	ASSERT_RES(SUCC(if_ni = if_nameindex()), if_ni != NULL);
+	if_ni = if_nameindex();
+	ASSERT(if_ni != NULL);
 
 	ASSERT_RES(find_lo_and_eth0_by_libc(if_ni), _ret == 2);
 
@@ -252,8 +251,8 @@ FN_TEST(getlink_ignored_body_fields)
 	struct iovec iov = { &request, request.hdr.nlmsg_len };
 	struct msghdr msg = { &sa, sizeof(sa), &iov, 1, NULL, 0, 0 };
 
-	unsigned int loopback_index =
-		ASSERT_RES(if_nametoindex(LOOPBACK_NAME), _ret != 0);
+	unsigned int loopback_index = if_nametoindex(LOOPBACK_NAME);
+	ASSERT(loopback_index != 0);
 
 	// Exercise the default mode, strict checking, and switching back.
 	const int strict_modes[] = { 0, 1, 0 };
@@ -359,9 +358,8 @@ FN_TEST(get_link_by_libnl)
 
 	// 3. Iterate over all links to find lo and eth0
 	int found_links = 0;
-	ASSERT_RES(SUCC(nl_cache_foreach(link_cache, find_lo_and_eth0_by_libnl,
-					 &found_links)),
-		   found_links == 2);
+	nl_cache_foreach(link_cache, find_lo_and_eth0_by_libnl, &found_links);
+	ASSERT(found_links == 2);
 
 	// 4. Cleanup
 	nl_cache_free(link_cache);
@@ -416,9 +414,8 @@ FN_TEST(get_loopback_addresses)
 
 	// 3. Iterate over all addresses to find IPv4 and IPv6 loopback addresses
 	struct loopback_addresses found = { 0 };
-	ASSERT_RES(SUCC(nl_cache_foreach(addr_cache, find_loopback_addresses,
-					 &found)),
-		   found.found_ipv4 && found.found_ipv6);
+	nl_cache_foreach(addr_cache, find_loopback_addresses, &found);
+	ASSERT(found.found_ipv4 && found.found_ipv6);
 
 	// 4. Cleanup
 	nl_cache_free(addr_cache);

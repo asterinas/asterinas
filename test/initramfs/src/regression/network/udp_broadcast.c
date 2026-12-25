@@ -29,14 +29,14 @@ socklen_t broadcast_opt_len = sizeof(broadcast_opt);
 FN_BEFORE_ALL(create_and_bind)
 {
 	// Initialize the broadcast address
-	ASSERT_SUCC(inet_aton(BROADCAST_ADDR, &broadcast_addr.sin_addr));
+	ASSERT(inet_aton(BROADCAST_ADDR, &broadcast_addr.sin_addr) != 0);
 	broadcast_addr.sin_port = htons(RECEIVE_PORT);
 	broadcast_addr.sin_family = AF_INET;
 
 	// Bind sender to SENDER_BIND_ADDR:SENDER_PORT
 	struct sockaddr_in sk_addr;
 	sk_addr.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton(SENDER_BIND_ADDR, &sk_addr.sin_addr));
+	ASSERT(inet_aton(SENDER_BIND_ADDR, &sk_addr.sin_addr) != 0);
 	sk_addr.sin_port = htons(SENDER_PORT);
 	sender = ASSERT_SUCC(socket(AF_INET, SOCK_DGRAM, 0));
 	ASSERT_SUCC(bind(sender, (struct sockaddr *)&sk_addr, addr_len));

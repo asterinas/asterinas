@@ -100,14 +100,12 @@ FN_TEST(hwrng_concurrent_readers_get_distinct_data)
 		ASSERT_RES(waitpid(pids[i], &status, 0),
 			   _ret == pids[i] && WIFEXITED(status) &&
 				   WEXITSTATUS(status) == EXIT_SUCCESS);
-		ASSERT_RES(is_all_zero(bufs[i], sizeof(bufs[i])), _ret == 0);
-		ASSERT_RES(is_all_ff(bufs[i], sizeof(bufs[i])), _ret == 0);
-		ASSERT_RES(is_repeating_u32_pattern(bufs[i], sizeof(bufs[i])),
-			   _ret == 0);
+		ASSERT(!is_all_zero(bufs[i], sizeof(bufs[i])));
+		ASSERT(!is_all_ff(bufs[i], sizeof(bufs[i])));
+		ASSERT(!is_repeating_u32_pattern(bufs[i], sizeof(bufs[i])));
 	}
 
-	ASSERT_RES(has_duplicate_buffer(bufs, HWRNG_CONCURRENT_READERS),
-		   _ret == 0);
+	ASSERT(!has_duplicate_buffer(bufs, HWRNG_CONCURRENT_READERS));
 }
 
 FN_TEST(hwrng_short_read)
@@ -137,7 +135,7 @@ FN_TEST(hwrng_large_read)
 	int fd = ASSERT_SUCC(open(HWRNG_DEVICE, O_RDONLY));
 
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == sizeof(buf));
-	ASSERT_RES(is_all_zero(buf, sizeof(buf)), _ret == 0);
+	ASSERT(!is_all_zero(buf, sizeof(buf)));
 
 	ASSERT_SUCC(close(fd));
 }
@@ -198,7 +196,7 @@ FN_TEST(hwrng_poll_reports_in_and_out)
 	};
 
 	ASSERT_RES(poll(&pfd, 1, HWRNG_POLL_TIMEOUT_MS), _ret == 1);
-	ASSERT_RES(pfd.revents, _ret == (POLLIN | POLLOUT));
+	ASSERT(pfd.revents == (POLLIN | POLLOUT));
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == sizeof(buf));
 
 	ASSERT_SUCC(close(fd));
@@ -254,13 +252,13 @@ FN_TEST(hwrng_nonblock_eagain_or_immediate_data)
 			break;
 		}
 
-		ASSERT_RES(nonblock_ret, _ret > 0);
+		ASSERT(nonblock_ret > 0);
 		saw_immediate_data = true;
 
 		ASSERT_SUCC(close(fd));
 	}
 
-	ASSERT_RES(saw_eagain || saw_immediate_data, _ret);
+	ASSERT(saw_eagain || saw_immediate_data);
 }
 
 FN_TEST(hwrng_nonblock_succeeds_after_cache_prime)
@@ -294,7 +292,7 @@ FN_TEST(hwrng_small_read_boundaries)
 			total_read += sizes[i];
 		}
 	}
-	ASSERT_RES(total_read, _ret >= HWRNG_LARGE_READ_SIZE);
+	ASSERT(total_read >= HWRNG_LARGE_READ_SIZE);
 
 	ASSERT_SUCC(close(fd));
 }
@@ -310,13 +308,13 @@ FN_TEST(hwrng_smoke_basic_content_checks)
 	int fd = ASSERT_SUCC(open(HWRNG_DEVICE, O_RDONLY));
 
 	ASSERT_RES(read(fd, buf, sizeof(buf)), _ret == sizeof(buf));
-	ASSERT_RES(is_all_zero(buf, sizeof(buf)), _ret == 0);
-	ASSERT_RES(is_all_ff(buf, sizeof(buf)), _ret == 0);
-	ASSERT_RES(is_repeating_u32_pattern(buf, sizeof(buf)), _ret == 0);
+	ASSERT(!is_all_zero(buf, sizeof(buf)));
+	ASSERT(!is_all_ff(buf, sizeof(buf)));
+	ASSERT(!is_repeating_u32_pattern(buf, sizeof(buf)));
 
 	set_bits = count_set_bits(buf, sizeof(buf));
-	ASSERT_RES(set_bits, _ret >= sizeof(buf) * CHAR_BIT * 40 / 100 &&
-				     _ret <= sizeof(buf) * CHAR_BIT * 60 / 100);
+	ASSERT(set_bits >= sizeof(buf) * CHAR_BIT * 40 / 100 &&
+	       set_bits <= sizeof(buf) * CHAR_BIT * 60 / 100);
 
 	ASSERT_SUCC(close(fd));
 }

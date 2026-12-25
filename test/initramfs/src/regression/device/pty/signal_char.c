@@ -177,7 +177,7 @@ FN_TEST(isig_off_passes_through)
 		   _ret == 1 && buf[0] == '\x03');
 
 	usleep(100 * 1000);
-	ASSERT_RES((int)nr_sigint, _ret == 0);
+	ASSERT(nr_sigint == 0);
 }
 
 // In canonical mode, a signal character also discards the unfinished line.
@@ -214,7 +214,7 @@ FN_TEST(disabled_intr_char)
 	ASSERT_RES(read(slave, buf, sizeof(buf)), _ret == 1 && buf[0] == '\0');
 
 	usleep(100 * 1000);
-	ASSERT_RES((int)nr_sigint, _ret == 0);
+	ASSERT(nr_sigint == 0);
 }
 
 FN_AFTER_ALL(cleanup)

@@ -14,9 +14,8 @@ FN_TEST(mountstats_contains_proc_mount)
 	char buf[4096] = { 0 };
 	ssize_t bytes_read = ASSERT_SUCC(read(fd, buf, sizeof(buf) - 1));
 
-	ASSERT_RES(strstr(buf, "mounted on /proc with fstype proc") != NULL,
-		   _ret == 1);
-	ASSERT_RES(bytes_read > 0, _ret == 1);
+	ASSERT(strstr(buf, "mounted on /proc with fstype proc") != NULL);
+	ASSERT(bytes_read > 0);
 
 	ASSERT_SUCC(close(fd));
 }

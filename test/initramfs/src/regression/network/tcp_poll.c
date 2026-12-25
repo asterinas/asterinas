@@ -32,7 +32,7 @@ FN_TEST(poll_unconnected)
 
 	sk_addr.sin_family = AF_INET;
 	sk_addr.sin_port = S_PORT;
-	ASSERT_SUCC(inet_aton("127.0.0.1", &sk_addr.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &sk_addr.sin_addr) != 0);
 	ASSERT_SUCC(
 		bind(sk_listen, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
 

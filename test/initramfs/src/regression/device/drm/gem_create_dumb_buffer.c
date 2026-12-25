@@ -115,10 +115,9 @@ FN_TEST(create_map_destroy)
 		   _ret == 0);
 
 	size_t map_size = (size_t)create.size;
-	uint8_t *buffer =
-		ASSERT_RES(mmap(NULL, map_size, PROT_READ | PROT_WRITE,
-				MAP_SHARED, card_fd, (off_t)map.offset),
-			   _ret != MAP_FAILED);
+	uint8_t *buffer = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+			       MAP_SHARED, card_fd, (off_t)map.offset);
+	ASSERT(buffer != MAP_FAILED);
 	ASSERT_RES(verify_zeroed_buffer(buffer, map_size), _ret == 0);
 	ASSERT_RES(write_and_verify_pattern(buffer, map_size), _ret == 0);
 	ASSERT_RES(munmap(buffer, map_size), _ret == 0);
@@ -140,26 +139,28 @@ FN_TEST(validate_mapping_and_handle_errors)
 
 	size_t map_size = (size_t)create.size;
 	size_t inner_size = map_size - (size_t)page_size;
-	uint8_t *inner = ASSERT_RES(
-		mmap(NULL, inner_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-		     card_fd, (off_t)(map.offset + (uint64_t)page_size)),
-		_ret != MAP_FAILED);
+	uint8_t *inner = mmap(NULL, inner_size, PROT_READ | PROT_WRITE,
+			      MAP_SHARED, card_fd,
+			      (off_t)(map.offset + (uint64_t)page_size));
+	ASSERT(inner != MAP_FAILED);
 	ASSERT_RES(verify_zeroed_buffer(inner, inner_size), _ret == 0);
 	ASSERT_RES(munmap(inner, inner_size), _ret == 0);
 
-	ASSERT_ERRNO(mmap(NULL, map_size + (size_t)page_size,
-			  PROT_READ | PROT_WRITE, MAP_SHARED, card_fd,
-			  (off_t)map.offset),
-		     EINVAL);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size + (size_t)page_size, PROT_READ | PROT_WRITE,
+		    MAP_SHARED, card_fd, (off_t)map.offset) == MAP_FAILED &&
+	       errno == EINVAL);
 
-	ASSERT_ERRNO(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE,
-			  card_fd, (off_t)map.offset),
-		     EINVAL);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+		    card_fd, (off_t)map.offset) == MAP_FAILED &&
+	       errno == EINVAL);
 
 	int other_fd = ASSERT_RES(open(DRM_CARD_DEVICE, O_RDWR), _ret >= 0);
-	ASSERT_ERRNO(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  other_fd, (off_t)map.offset),
-		     EACCES);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+		    other_fd, (off_t)map.offset) == MAP_FAILED &&
+	       errno == EACCES);
 	ASSERT_RES(close(other_fd), _ret == 0);
 
 	struct drm_gem_close invalid_close = {
@@ -180,9 +181,10 @@ FN_TEST(validate_mapping_and_handle_errors)
 		     EINVAL);
 
 	ASSERT_RES(drmModeDestroyDumbBuffer(card_fd, create.handle), _ret == 0);
-	ASSERT_ERRNO(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  card_fd, (off_t)map.offset),
-		     EINVAL);
+	errno = 0;
+	ASSERT(mmap(NULL, map_size, PROT_READ | PROT_WRITE, MAP_SHARED, card_fd,
+		    (off_t)map.offset) == MAP_FAILED &&
+	       errno == EINVAL);
 }
 
 FN_TEST(reject_pitch_overflow)

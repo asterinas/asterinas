@@ -42,7 +42,7 @@
 // Helper to create a directory if it doesn't exist.
 static void ensure_dir(const char *path)
 {
-	ASSERT_RES(mkdir(path, 0755), errno == 0 || errno == EEXIST);
+	ASSERT(mkdir(path, 0755) == 0 || errno == EEXIST);
 }
 
 // Helper to create a marker file on a tmpfs mount.

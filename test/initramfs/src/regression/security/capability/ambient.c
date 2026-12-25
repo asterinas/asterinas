@@ -338,9 +338,9 @@ FN_TEST(ambient_raise_requires_permitted)
 
 		// PR_CAP_AMBIENT_RAISE should fail because the capability
 		// is not in the permitted set.
-		ASSERT_RES(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE,
-				 CAP_NET_RAW, 0, 0),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE,
+				   CAP_NET_RAW, 0, 0),
+			     EPERM);
 		_exit(EXIT_SUCCESS);
 	}
 
@@ -355,7 +355,8 @@ static uint64_t read_proc_capamb(void)
 	unsigned long long value;
 	uint64_t capamb = 0;
 
-	fp = ASSERT_RES(fopen("/proc/self/status", "r"), _ret != NULL);
+	fp = fopen("/proc/self/status", "r");
+	ASSERT(fp != NULL);
 	while (fgets(line, sizeof(line), fp) != NULL) {
 		if (sscanf(line, "CapAmb:\t%llx", &value) == 1) {
 			capamb = (uint64_t)value;
@@ -375,12 +376,11 @@ FN_TEST(ambient_procfs_reflects_state)
 	// Raise a capability and verify /proc/self/status reflects it.
 	ASSERT_SUCC(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE,
 			  CAP_NET_BIND_SERVICE, 0, 0));
-	ASSERT_RES(read_proc_capamb(),
-		   (_ret & (1ULL << CAP_NET_BIND_SERVICE)) != 0);
+	ASSERT((read_proc_capamb() & (1ULL << CAP_NET_BIND_SERVICE)) != 0);
 
 	// Clear and verify it is gone from procfs.
 	ASSERT_SUCC(prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0));
-	ASSERT_RES(read_proc_capamb(), _ret == 0);
+	ASSERT(read_proc_capamb() == 0);
 
 	ASSERT_SUCC(remove_inheritable(CAP_NET_BIND_SERVICE));
 }

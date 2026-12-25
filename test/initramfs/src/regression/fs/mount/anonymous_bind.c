@@ -30,7 +30,7 @@ FN_BEFORE_ALL(init)
 
 	// Use a fresh tmpfs because the underlying filesystem may not
 	// support O_TMPFILE.
-	ASSERT_RES(mkdtemp(dir), _ret != NULL);
+	ASSERT(mkdtemp(dir) != NULL);
 	ASSERT_SUCC(mount("tmpfs", dir, "tmpfs", 0, NULL));
 
 	snprintf(named, sizeof(named), "%s/file", dir);

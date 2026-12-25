@@ -22,10 +22,8 @@ static const char *phase;
 FN_BEFORE_ALL(read_phase)
 {
 	phase = getenv("EXT_REMOUNT_PHASE");
-	ASSERT_RES(phase, _ret != NULL);
-	ASSERT_RES(strcmp(phase, "prepare") == 0 ||
-			   strcmp(phase, "verify") == 0,
-		   _ret);
+	ASSERT(phase != NULL);
+	ASSERT(strcmp(phase, "prepare") == 0 || strcmp(phase, "verify") == 0);
 }
 
 /* The shell runs these phases on opposite sides of a real device remount. */

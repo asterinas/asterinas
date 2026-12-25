@@ -20,19 +20,19 @@ static socklen_t recv_addrlen;
 FN_BEFORE_ALL(init)
 {
 	broadcast_port1.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton("127.255.255.255", &broadcast_port1.sin_addr));
+	ASSERT(inet_aton("127.255.255.255", &broadcast_port1.sin_addr) != 0);
 	broadcast_port1.sin_port = htons(12345);
 
 	broadcast_port2.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton("127.255.255.255", &broadcast_port2.sin_addr));
+	ASSERT(inet_aton("127.255.255.255", &broadcast_port2.sin_addr) != 0);
 	broadcast_port2.sin_port = htons(12346);
 
 	localhost_port1.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton("127.0.0.1", &localhost_port1.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &localhost_port1.sin_addr) != 0);
 	localhost_port1.sin_port = htons(12345);
 
 	localhost_port2.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton("127.0.0.1", &localhost_port2.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &localhost_port2.sin_addr) != 0);
 	localhost_port2.sin_port = htons(12346);
 }
 

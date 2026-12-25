@@ -40,7 +40,9 @@ FN_TEST(path)
 	ASSERT_ERRNO(lseek(fd, 0, SEEK_SET), EBADF);
 	ASSERT_ERRNO(fallocate(fd, 0, 0, 100), EBADF);
 	ASSERT_ERRNO(ioctl(fd, TCGETS), EBADF);
-	ASSERT_ERRNO(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0), EBADF);
+	errno = 0;
+	ASSERT(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0) == MAP_FAILED &&
+	       errno == EBADF);
 
 	ASSERT_SUCC(close(fd));
 }
@@ -58,7 +60,7 @@ FN_TEST(readonly)
 	ASSERT_SUCC(lseek(fd, 0, SEEK_SET));
 	ASSERT_ERRNO(fallocate(fd, 0, 0, 100), EBADF);
 	ASSERT_ERRNO(ioctl(fd, TCGETS), ENOTTY);
-	ASSERT_SUCC(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0));
+	ASSERT(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0) != MAP_FAILED);
 
 	ASSERT_SUCC(close(fd));
 }
@@ -76,7 +78,9 @@ FN_TEST(writeonly)
 	ASSERT_SUCC(lseek(fd, 0, SEEK_SET));
 	ASSERT_SUCC(fallocate(fd, 0, 0, 100));
 	ASSERT_ERRNO(ioctl(fd, TCGETS), ENOTTY);
-	ASSERT_ERRNO(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0), EACCES);
+	errno = 0;
+	ASSERT(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0) == MAP_FAILED &&
+	       errno == EACCES);
 
 	ASSERT_SUCC(close(fd));
 }

@@ -19,7 +19,8 @@ static void read_proc_capbnd(uint64_t *capbnd)
 	char line[256];
 	int found_capbnd = 0;
 
-	status_file = ASSERT_RES(fopen("/proc/self/status", "r"), _ret != NULL);
+	status_file = fopen("/proc/self/status", "r");
+	ASSERT(status_file != NULL);
 
 	while (fgets(line, sizeof(line), status_file) != NULL) {
 		unsigned long long value;
@@ -34,7 +35,7 @@ static void read_proc_capbnd(uint64_t *capbnd)
 	}
 
 	ASSERT_SUCC(fclose(status_file));
-	ASSERT_RES(found_capbnd, _ret == 1);
+	ASSERT(found_capbnd == 1);
 }
 
 FN_TEST(read_initial_bounding_set)
@@ -66,8 +67,7 @@ FN_TEST(drop_bounding_cap)
 		ASSERT_SUCC(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN));
 		ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 0);
 		read_proc_capbnd(&capbnd);
-		ASSERT_RES(capbnd,
-			   _ret == (initial_capbnd & ~CAP_MASK(CAP_SYS_ADMIN)));
+		ASSERT(capbnd == (initial_capbnd & ~CAP_MASK(CAP_SYS_ADMIN)));
 
 		// Test 2: New inheritable capabilities must be bounding capabilities.
 
@@ -76,8 +76,7 @@ FN_TEST(drop_bounding_cap)
 		write_cap_data(cap_data);
 
 		cap_data[0].inheritable |= (1U << CAP_SYS_ADMIN);
-		ASSERT_RES(__write_cap_data(cap_data),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(__write_cap_data(cap_data), EPERM);
 
 		_exit(EXIT_SUCCESS);
 	}
@@ -101,8 +100,7 @@ FN_TEST(drop_bounding_cap_without_cap_setpcap)
 		cap_data[0].effective &= ~(1U << CAP_SETPCAP);
 		write_cap_data(cap_data);
 
-		ASSERT_RES(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(prctl(PR_CAPBSET_DROP, CAP_SYS_ADMIN), EPERM);
 		ASSERT_RES(prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN), _ret == 1);
 
 		_exit(EXIT_SUCCESS);

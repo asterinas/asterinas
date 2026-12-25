@@ -25,8 +25,8 @@ FN_BEFORE_ALL(install_signalfd)
 
 FN_TEST(receive_ignored_signal)
 {
-	ASSERT_SUCC(signal(SIGUSR1, SIG_IGN));
-	ASSERT_SUCC(signal(SIGUSR2, SIG_IGN));
+	ASSERT(signal(SIGUSR1, SIG_IGN) != SIG_ERR);
+	ASSERT(signal(SIGUSR2, SIG_IGN) != SIG_ERR);
 
 	ASSERT_SUCC(raise(SIGUSR1));
 	ASSERT_SUCC(raise(SIGUSR2));
@@ -49,7 +49,7 @@ FN_TEST(ignored_signal_does_not_interrupt)
 
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		ASSERT_SUCC(signal(SIGUSR1, SIG_IGN));
+		ASSERT(signal(SIGUSR1, SIG_IGN) != SIG_ERR);
 		struct sigaction sa;
 		sa.sa_sigaction = signal_handler;
 		sa.sa_flags = SA_SIGINFO;
@@ -58,7 +58,7 @@ FN_TEST(ignored_signal_does_not_interrupt)
 
 		ASSERT_SUCC(close(pipefds[1]));
 		char buf[1];
-		ASSERT_RES(read(pipefds[0], buf, sizeof(buf)), errno == EINTR);
+		ASSERT_ERRNO(read(pipefds[0], buf, sizeof(buf)), EINTR);
 		ASSERT_RES(read(pipefds[0], buf, sizeof(buf)), buf[0] == 'a');
 		exit(101);
 	};
@@ -186,12 +186,12 @@ void *thread_func(void *arg)
 FN_TEST(tgkill_other_thread)
 {
 	pthread_t tid;
-	ASSERT_SUCC(pthread_create(&tid, NULL, thread_func, NULL));
+	ASSERT(pthread_create(&tid, NULL, thread_func, NULL) == 0);
 	sleep(1);
 	struct signalfd_siginfo fdsi;
 	ASSERT_RES(read(sfd, &fdsi, sizeof(fdsi)),
 		   _ret == sizeof(fdsi) && fdsi.ssi_signo == SIGUSR1);
-	ASSERT_SUCC(pthread_join(tid, NULL));
+	ASSERT(pthread_join(tid, NULL) == 0);
 }
 
 void *thread_func2(void *arg)
@@ -223,9 +223,9 @@ FN_TEST(blocking_syscall_dequeue_ignored_signals)
 	ASSERT_SUCC(sigprocmask(SIG_SETMASK, &mask2, NULL));
 
 	pthread_t tid;
-	ASSERT_SUCC(pthread_create(&tid, NULL, thread_func2, (void *)pipefds));
+	ASSERT(pthread_create(&tid, NULL, thread_func2, (void *)pipefds) == 0);
 
-	ASSERT_SUCC(signal(SIGUSR2, SIG_IGN));
+	ASSERT(signal(SIGUSR2, SIG_IGN) != SIG_ERR);
 
 	sigaddset(&mask2, SIGUSR2);
 	ASSERT_SUCC(sigprocmask(SIG_SETMASK, &mask2, NULL));
@@ -243,7 +243,7 @@ FN_TEST(blocking_syscall_dequeue_ignored_signals)
 
 	char buf[1] = { 'a' };
 	ASSERT_RES(write(pipefds[1], buf, sizeof(buf)), _ret == 1);
-	ASSERT_SUCC(pthread_join(tid, NULL));
+	ASSERT(pthread_join(tid, NULL) == 0);
 
 	ASSERT_SUCC(close(pipefds[0]));
 	ASSERT_SUCC(close(pipefds[1]));

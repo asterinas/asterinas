@@ -22,8 +22,7 @@ static void setup_overlay_tree(void)
 
 static void cleanup_overlay_tree(void)
 {
-	ASSERT_RES(unlink(UPPER_DIR "/" ALLOWED_NAME),
-		   _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(UPPER_DIR "/" ALLOWED_NAME) == 0 || errno == ENOENT);
 	ASSERT_SUCC(unlink(LOWER_DIR "/" LOWER_NAME));
 
 	remove_overlay_dirs();
@@ -43,7 +42,7 @@ FN_TEST(mknod_whiteout_rejected)
 
 	/* The lower name is visible before anything is attempted on it. */
 	ASSERT_SUCC(lstat(MERGED_DIR "/" LOWER_NAME, &st));
-	ASSERT_RES(st.st_size, _ret == (off_t)strlen(LOWER_DATA));
+	ASSERT(st.st_size == (off_t)strlen(LOWER_DATA));
 
 	/* A name the merged view already shows is not writable at all. */
 	ASSERT_ERRNO(mknod(MERGED_DIR "/" LOWER_NAME, S_IFCHR | 0600,
@@ -60,8 +59,8 @@ FN_TEST(mknod_whiteout_rejected)
 	ASSERT_SUCC(mknod(MERGED_DIR "/" ALLOWED_NAME, S_IFCHR | 0600,
 			  makedev(1, 3)));
 	ASSERT_SUCC(lstat(MERGED_DIR "/" ALLOWED_NAME, &st));
-	ASSERT_RES(st.st_mode & S_IFMT, _ret == S_IFCHR);
-	ASSERT_RES(st.st_rdev, _ret == makedev(1, 3));
+	ASSERT((st.st_mode & S_IFMT) == S_IFCHR);
+	ASSERT(st.st_rdev == makedev(1, 3));
 
 	/* The lower name survived the two refused attempts. */
 	ASSERT_SUCC(lstat(MERGED_DIR "/" LOWER_NAME, &st));

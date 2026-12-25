@@ -72,11 +72,13 @@ FN_TEST(readable)
 	ASSERT_ERRNO(ftruncate(fd, 1), EINVAL);
 	ASSERT_ERRNO(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 1), EBADF);
 
-	addr = ASSERT_SUCC(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0));
+	addr = mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0);
+	ASSERT(addr != MAP_FAILED);
 	ASSERT_SUCC(munmap(addr, PAGE_SIZE));
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  fd, 0),
-		     EACCES);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		    0) == MAP_FAILED &&
+	       errno == EACCES);
 
 	ASSERT_SUCC(flock(fd, LOCK_SH));
 	ASSERT_SUCC(flock(fd, LOCK_UN));
@@ -111,11 +113,14 @@ FN_TEST(readable)
 	ASSERT_ERRNO(ftruncate(fd, 1), EINVAL);
 	ASSERT_ERRNO(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 1), EBADF);
 
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0),
-		     ENODEV);
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  fd, 0),
-		     EACCES);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0) ==
+		       MAP_FAILED &&
+	       errno == ENODEV);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		    0) == MAP_FAILED &&
+	       errno == EACCES);
 
 	ASSERT_SUCC(flock(fd, LOCK_SH));
 	ASSERT_SUCC(flock(fd, LOCK_UN));
@@ -153,11 +158,14 @@ FN_TEST(writeable)
 	ASSERT_SUCC(ftruncate(fd, 1));
 	ASSERT_SUCC(fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 1));
 
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0),
-		     EACCES);
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  fd, 0),
-		     EACCES);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0) ==
+		       MAP_FAILED &&
+	       errno == EACCES);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		    0) == MAP_FAILED &&
+	       errno == EACCES);
 
 	ASSERT_SUCC(flock(fd, LOCK_SH));
 	ASSERT_SUCC(flock(fd, LOCK_UN));
@@ -230,11 +238,14 @@ FN_TEST(path)
 	ASSERT_ERRNO(syscall(SYS_pwritev, fd, &single_byte_iov, 1, 0, 0),
 		     EBADF);
 
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0),
-		     EBADF);
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  fd, 0),
-		     EBADF);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0) ==
+		       MAP_FAILED &&
+	       errno == EBADF);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		    0) == MAP_FAILED &&
+	       errno == EBADF);
 
 	ASSERT_ERRNO(flock(fd, LOCK_SH), EBADF);
 	ASSERT_ERRNO(flock(fd, LOCK_UN), EBADF);
@@ -283,11 +294,14 @@ FN_TEST(path)
 	ASSERT_ERRNO(syscall(SYS_pwritev, fd, &single_byte_iov, 1, 0, 0),
 		     EBADF);
 
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0),
-		     EBADF);
-	ASSERT_ERRNO(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED,
-			  fd, 0),
-		     EBADF);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ, MAP_SHARED, fd, 0) ==
+		       MAP_FAILED &&
+	       errno == EBADF);
+	errno = 0;
+	ASSERT(mmap(NULL, PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+		    0) == MAP_FAILED &&
+	       errno == EBADF);
 
 	ASSERT_ERRNO(flock(fd, LOCK_SH), EBADF);
 	ASSERT_ERRNO(flock(fd, LOCK_UN), EBADF);
@@ -349,11 +363,9 @@ FN_TEST(truncation_requires_write_permission)
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		drop_capability(CAP_DAC_OVERRIDE);
-		ASSERT_RES(open(FILENAME, O_RDONLY | O_TRUNC),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(open(FILENAME, O_RDONLY | O_TRUNC), EACCES);
 
-		ASSERT_RES(truncate(FILENAME, 0),
-			   _ret == -1 && errno == EACCES);
+		ASSERT_ERRNO(truncate(FILENAME, 0), EACCES);
 		_exit(EXIT_SUCCESS);
 	}
 

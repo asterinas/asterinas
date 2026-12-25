@@ -59,7 +59,7 @@ static void thread_master(void *arg)
 {
 	pthread_t tid;
 
-	ASSERT_RES(pthread_create(&tid, NULL, &thread_slave, arg), _ret == 0);
+	ASSERT(pthread_create(&tid, NULL, &thread_slave, arg) == 0);
 
 	if (arg == EXIT_PARENT_FIRST) {
 		ASSERT_RES(
@@ -132,8 +132,8 @@ FN_TEST(task_status_reports_threads_for_non_leader)
 	char status_buf[2048];
 	int task_dir_fd, tid_dir_fd, status_fd;
 
-	ASSERT_SUCC(
-		pthread_create(&pthread, NULL, status_thread_slave, &state));
+	ASSERT(pthread_create(&pthread, NULL, status_thread_slave, &state) ==
+	       0);
 	while (state.tid == 0) {
 		usleep(10 * 1000);
 	}
@@ -167,7 +167,7 @@ FN_TEST(task_status_reports_threads_for_non_leader)
 	ASSERT_SUCC(close(task_dir_fd));
 
 	state.should_exit = 1;
-	ASSERT_SUCC(pthread_join(pthread, NULL));
+	ASSERT(pthread_join(pthread, NULL) == 0);
 }
 
 FN_TEST(reaped_procfs_returns_esrch_for_stale_fds)

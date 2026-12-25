@@ -93,9 +93,9 @@ FN_BEFORE_ALL(open_evdev)
 // It is a placeholder for future tests (e.g., for ioctl commands).
 FN_TEST(open_close)
 {
-	ASSERT_RES(evdev_count > 0, _ret == 1);
+	ASSERT(evdev_count > 0);
 	for (size_t i = 0; i < evdev_count; ++i) {
-		ASSERT_RES(evdev_fds[i] >= 0, _ret == 1);
+		ASSERT(evdev_fds[i] >= 0);
 	}
 }
 

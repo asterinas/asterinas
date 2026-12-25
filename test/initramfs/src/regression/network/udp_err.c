@@ -26,7 +26,7 @@ FN_BEFORE_ALL(setup)
 
 	sk_addr.sin_family = AF_INET;
 	sk_addr.sin_port = htons(8080);
-	ASSERT_SUCC(inet_aton("127.0.0.1", &sk_addr.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &sk_addr.sin_addr) != 0);
 
 	sk_unbound =
 		ASSERT_SUCC(socket(PF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0));
@@ -420,8 +420,8 @@ FN_TEST(sendmsg_and_recvmsg_disk_buffer)
 
 	fd = ASSERT_SUCC(open("/ext2/payload",
 			      O_DIRECT | O_RDWR | O_TRUNC | O_CREAT, 0644));
-	mapped = ASSERT_SUCC(
-		mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+	mapped = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	ASSERT(mapped != MAP_FAILED);
 
 	buf[0] = 'x';
 	buf[1] = 'y';

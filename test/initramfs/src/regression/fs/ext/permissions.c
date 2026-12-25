@@ -96,7 +96,7 @@ static void open_should_succeed(const char *path, int flags)
 
 static void open_should_be_denied(const char *path, int flags)
 {
-	ASSERT_RES(open(path, flags), _ret == -1 && errno == EACCES);
+	ASSERT_ERRNO(open(path, flags), EACCES);
 }
 
 static void probe_group_class(void)

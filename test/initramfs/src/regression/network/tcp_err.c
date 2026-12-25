@@ -28,7 +28,7 @@ FN_BEFORE_ALL(setup)
 
 	sk_addr.sin_family = AF_INET;
 	sk_addr.sin_port = htons(8080);
-	ASSERT_SUCC(inet_aton("127.0.0.1", &sk_addr.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &sk_addr.sin_addr) != 0);
 
 	sk_unbound =
 		ASSERT_SUCC(socket(PF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
@@ -48,9 +48,9 @@ FN_BEFORE_ALL(setup)
 	sk_connected =
 		ASSERT_SUCC(socket(PF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
 	sk_addr.sin_port = S_PORT;
-	ASSERT_RES(connect(sk_connected, (struct sockaddr *)&sk_addr,
-			   sizeof(sk_addr)),
-		   _ret < 0 && errno == EINPROGRESS);
+	ASSERT_ERRNO(connect(sk_connected, (struct sockaddr *)&sk_addr,
+			     sizeof(sk_addr)),
+		     EINPROGRESS);
 
 	struct sockaddr addr;
 	socklen_t addrlen = sizeof(addr);
@@ -308,7 +308,7 @@ FN_TEST(connect)
 
 	ASSERT_ERRNO(connect(sk_listen, psaddr, addrlen), EISCONN);
 
-	ASSERT_ERRNO(connect(sk_connected, psaddr, addrlen), 0);
+	ASSERT_SUCC(connect(sk_connected, psaddr, addrlen));
 
 	ASSERT_ERRNO(connect(sk_connected, psaddr, addrlen), EISCONN);
 

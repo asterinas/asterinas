@@ -34,9 +34,9 @@ static int pidfd_getfd(int pidfd, int targetfd, unsigned int flags)
 FN_TEST(pidfd_getfd_valid)
 {
 	size_t size = sizeof(int);
-	volatile int *shared_fd =
-		ASSERT_SUCC(mmap(NULL, size, PROT_READ | PROT_WRITE,
-				 MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+	volatile int *shared_fd = mmap(NULL, size, PROT_READ | PROT_WRITE,
+				       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	ASSERT(shared_fd != MAP_FAILED);
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {

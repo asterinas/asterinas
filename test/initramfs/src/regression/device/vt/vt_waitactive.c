@@ -48,8 +48,8 @@ FN_TEST(waitactive_is_interrupted_with_sa_restart)
 		.it_value.tv_usec = SIGNAL_INTERVAL_US,
 	};
 	ASSERT_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
-	TEST(ioctl(vt_fd, VT_WAITACTIVE, target_vt), EINTR,
-	     _ret == -1 && signal_count > 0);
+	ASSERT_ERRNO(ioctl(vt_fd, VT_WAITACTIVE, target_vt), EINTR);
+	ASSERT(signal_count > 0);
 
 	struct itimerval stopped_timer = {};
 	ASSERT_SUCC(setitimer(ITIMER_REAL, &stopped_timer, NULL));

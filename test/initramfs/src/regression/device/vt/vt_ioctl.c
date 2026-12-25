@@ -171,19 +171,19 @@ FN_TEST(vt_setmode_edge_cases)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &new_mode));
 
 	// Test forced-release signal is exposed as `0`
-	ASSERT_RES(new_mode.frsig, _ret == 0);
+	ASSERT(new_mode.frsig == 0);
 
 	// FIXME: Asterinas converts `struct vt_mode` fields when applying VT_SETMODE:
 	// - `waitv` is treated as a boolean; any non-zero value is exposed as `1`.
 	// - Out-of-range `relsig`/`acqsig` are treated as no signal.
 #ifdef __asterinas__
-	ASSERT_RES(new_mode.waitv, _ret == 1);
-	ASSERT_RES(new_mode.relsig, _ret == 0);
-	ASSERT_RES(new_mode.acqsig, _ret == 0);
+	ASSERT(new_mode.waitv == 1);
+	ASSERT(new_mode.relsig == 0);
+	ASSERT(new_mode.acqsig == 0);
 #else
-	ASSERT_RES(new_mode.waitv, _ret == 2);
-	ASSERT_RES(new_mode.relsig, _ret == 256);
-	ASSERT_RES(new_mode.acqsig, _ret == 256);
+	ASSERT(new_mode.waitv == 2);
+	ASSERT(new_mode.relsig == 256);
+	ASSERT(new_mode.acqsig == 256);
 #endif
 
 	// Test switching to VT_PROCESS mode with valid signals
@@ -195,9 +195,9 @@ FN_TEST(vt_setmode_edge_cases)
 
 	// Verify VT_PROCESS mode signals are properly set
 	ASSERT_SUCC(ioctl(vt1_fd, VT_GETMODE, &new_mode));
-	ASSERT_RES(new_mode.mode, _ret == VT_PROCESS);
-	ASSERT_RES(new_mode.relsig, _ret == SIGUSR1);
-	ASSERT_RES(new_mode.acqsig, _ret == SIGUSR2);
+	ASSERT(new_mode.mode == VT_PROCESS);
+	ASSERT(new_mode.relsig == SIGUSR1);
+	ASSERT(new_mode.acqsig == SIGUSR2);
 
 	ASSERT_SUCC(ioctl(vt1_fd, VT_SETMODE, &old_mode));
 }
@@ -210,18 +210,18 @@ FN_TEST(vt_openqry_reflects_opened_vt)
 	// Get the next available VT
 	ASSERT_SUCC(ioctl(vt1_fd, VT_OPENQRY, &next_vt));
 	SKIP_TEST_IF(next_vt == -1);
-	ASSERT_RES(next_vt, _ret >= 1 && _ret <= 63);
+	ASSERT(next_vt >= 1 && next_vt <= 63);
 
 	// Open the VT and verify the next available VT changes
 	snprintf(next_vt_path, sizeof(next_vt_path), "/dev/tty%d", next_vt);
 	next_vt_fd = ASSERT_SUCC(open(next_vt_path, O_RDWR));
 	ASSERT_SUCC(ioctl(vt1_fd, VT_OPENQRY, &next_vt_after_open));
-	ASSERT_RES(next_vt_after_open, _ret == -1 || _ret != next_vt);
+	ASSERT(next_vt_after_open == -1 || next_vt_after_open != next_vt);
 
 	// Close the VT and verify it becomes available again
 	ASSERT_SUCC(close(next_vt_fd));
 	ASSERT_SUCC(ioctl(vt1_fd, VT_OPENQRY, &next_vt_after_close));
-	ASSERT_RES(next_vt_after_close, _ret == next_vt);
+	ASSERT(next_vt_after_close == next_vt);
 }
 
 FN_TEST(vt_reldisp_without_pending_switch)
@@ -265,7 +265,7 @@ FN_TEST(vt_reldisp_ackacq_completes_switch)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT2_NUM));
 	// Sleep to allow signal handler to run
 	usleep(SLEEP_TIME_US);
-	ASSERT_RES(sigusr1_received, _ret == 1);
+	ASSERT(sigusr1_received == 1);
 
 	// Test VT_ACKACQ completes the switch immediately
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
@@ -330,7 +330,7 @@ FN_TEST(vt_reldisp_nonstandard_value_treated_as_allow_release)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT2_NUM));
 	// Sleep to allow signal handler to run
 	usleep(SLEEP_TIME_US);
-	ASSERT_RES(sigusr1_received, _ret == 1);
+	ASSERT(sigusr1_received == 1);
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
 
 	// Test a non-standard VT_RELDISP value is treated as VT_ALLOWREL
@@ -368,7 +368,7 @@ FN_TEST(vt_switch_in_process_mode)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT2_NUM));
 	// Sleep to allow signal handler to run
 	usleep(SLEEP_TIME_US);
-	ASSERT_RES(sigusr1_received, _ret == 1);
+	ASSERT(sigusr1_received == 1);
 
 	// Test denying the switch
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
@@ -381,7 +381,7 @@ FN_TEST(vt_switch_in_process_mode)
 	ASSERT_SUCC(ioctl(vt1_fd, VT_ACTIVATE, VT2_NUM));
 	// Sleep to allow signal handler to run
 	usleep(SLEEP_TIME_US);
-	ASSERT_RES(sigusr1_received, _ret == 1);
+	ASSERT(sigusr1_received == 1);
 	ASSERT_RES(get_active_vt(vt1_fd), _ret == VT1_NUM);
 
 	// Test allowing the switch
@@ -482,18 +482,18 @@ FN_TEST(vt_disallocate_resets_vt_state)
 	mode.waitv = 1;
 	ASSERT_SUCC(ioctl(vt2_fd, VT_SETMODE, &mode));
 	ASSERT_SUCC(ioctl(vt2_fd, VT_GETMODE, &mode));
-	ASSERT_RES(mode.mode, _ret == VT_PROCESS);
-	ASSERT_RES(mode.waitv, _ret == 1);
-	ASSERT_RES(mode.relsig, _ret == SIGUSR1);
-	ASSERT_RES(mode.acqsig, _ret == SIGUSR2);
+	ASSERT(mode.mode == VT_PROCESS);
+	ASSERT(mode.waitv == 1);
+	ASSERT(mode.relsig == SIGUSR1);
+	ASSERT(mode.acqsig == SIGUSR2);
 
 	// Move VT2 away from its default graphics and keyboard modes
 	ASSERT_SUCC(ioctl(vt2_fd, KDSETMODE, KD_GRAPHICS));
 	ASSERT_SUCC(ioctl(vt2_fd, KDGETMODE, &gfx_mode));
-	ASSERT_RES(gfx_mode, _ret == KD_GRAPHICS);
+	ASSERT(gfx_mode == KD_GRAPHICS);
 	ASSERT_SUCC(ioctl(vt2_fd, KDSKBMODE, K_XLATE));
 	ASSERT_SUCC(ioctl(vt2_fd, KDGKBMODE, &kb_mode));
-	ASSERT_RES(kb_mode, _ret == K_XLATE);
+	ASSERT(kb_mode == K_XLATE);
 
 	// Deallocate VT2
 	ASSERT_SUCC(close(vt2_fd));
@@ -504,15 +504,15 @@ FN_TEST(vt_disallocate_resets_vt_state)
 	// Reopen and verify mode behavior matches deallocation result
 	vt2_fd = ASSERT_SUCC(open(VT2_PATH, O_RDWR));
 	ASSERT_SUCC(ioctl(vt2_fd, VT_GETMODE, &mode));
-	ASSERT_RES(mode.mode, _ret == VT_AUTO);
-	ASSERT_RES(mode.waitv, _ret == 0);
-	ASSERT_RES(mode.relsig, _ret == 0);
-	ASSERT_RES(mode.acqsig, _ret == 0);
-	ASSERT_RES(mode.frsig, _ret == 0);
+	ASSERT(mode.mode == VT_AUTO);
+	ASSERT(mode.waitv == 0);
+	ASSERT(mode.relsig == 0);
+	ASSERT(mode.acqsig == 0);
+	ASSERT(mode.frsig == 0);
 	ASSERT_SUCC(ioctl(vt2_fd, KDGETMODE, &gfx_mode));
-	ASSERT_RES(gfx_mode, _ret == KD_TEXT);
+	ASSERT(gfx_mode == KD_TEXT);
 	ASSERT_SUCC(ioctl(vt2_fd, KDGKBMODE, &kb_mode));
-	ASSERT_RES(kb_mode, _ret == K_UNICODE);
+	ASSERT(kb_mode == K_UNICODE);
 
 	ASSERT_SUCC(close(vt2_fd));
 }

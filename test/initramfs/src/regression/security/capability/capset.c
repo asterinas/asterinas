@@ -21,15 +21,12 @@ FN_TEST(capget)
 {
 	ASSERT_SUCC(syscall(SYS_capget, &caphdr, capdat));
 
-	ASSERT_RES(capdat[0].effective |
-			   (((uint64_t)capdat[1].effective) << 32),
-		   _ret == CAPS_ALL);
-	ASSERT_RES(capdat[0].permitted |
-			   (((uint64_t)capdat[1].permitted) << 32),
-		   _ret == CAPS_ALL);
-	ASSERT_RES(capdat[0].inheritable |
-			   (((uint64_t)capdat[1].inheritable) << 32),
-		   _ret == CAPS_NONE);
+	ASSERT((capdat[0].effective |
+		(((uint64_t)capdat[1].effective) << 32)) == CAPS_ALL);
+	ASSERT((capdat[0].permitted |
+		(((uint64_t)capdat[1].permitted) << 32)) == CAPS_ALL);
+	ASSERT((capdat[0].inheritable |
+		(((uint64_t)capdat[1].inheritable) << 32)) == CAPS_NONE);
 
 	ASSERT_SUCC(syscall(SYS_capset, &caphdr, &capdat));
 }
@@ -50,11 +47,10 @@ FN_TEST(capset_inheritable_across_uid_transition)
 		ASSERT_SUCC(setuid(65534));
 		ASSERT_SUCC(syscall(SYS_capget, &caphdr, child_capdat));
 
-		ASSERT_RES(child_capdat[0].permitted, _ret == 0);
-		ASSERT_RES(child_capdat[0].effective, _ret == 0);
-		ASSERT_RES(child_capdat[0].inheritable &
-				   (1 << CAP_NET_BIND_SERVICE),
-			   _ret != 0);
+		ASSERT(child_capdat[0].permitted == 0);
+		ASSERT(child_capdat[0].effective == 0);
+		ASSERT((child_capdat[0].inheritable &
+			(1 << CAP_NET_BIND_SERVICE)) != 0);
 		_exit(EXIT_SUCCESS);
 	}
 

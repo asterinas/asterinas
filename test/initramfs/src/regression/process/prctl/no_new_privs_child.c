@@ -18,13 +18,15 @@ FN_TEST(check_exec_state)
 	no_new_privs = ASSERT_SUCC(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
 
 	if (no_new_privs) {
-		uid = ASSERT_SUCC(getuid());
-		ASSERT_RES(geteuid(), _ret == uid);
-		ASSERT_RES(getauxval(AT_SECURE), _ret == 0);
+		uid = getuid();
+		ASSERT(geteuid() == uid);
+		errno = 0;
+		ASSERT(getauxval(AT_SECURE) == 0 && errno == 0);
 		return;
 	}
 
-	ASSERT_RES(getuid(), _ret == NOBODY_UID);
-	ASSERT_RES(geteuid(), _ret == 0);
-	ASSERT_RES(getauxval(AT_SECURE), _ret == 1);
+	ASSERT(getuid() == NOBODY_UID);
+	ASSERT(geteuid() == 0);
+	errno = 0;
+	ASSERT(getauxval(AT_SECURE) == 1 && errno == 0);
 }

@@ -23,16 +23,16 @@ FN_TEST(slab_field)
 
 	// Look for the `Slab` line.
 	char *line = strstr(buf, "Slab:");
-	ASSERT_RES(line != NULL, _ret == 1);
+	ASSERT(line != NULL);
 
 	// Verify the value is a non-zero number (slab caches should have
 	// some allocations).
 	char value_str[64];
 	int matched = sscanf(line, "Slab:\t%63s kB", value_str);
-	ASSERT_RES(matched == 1, _ret == 1);
+	ASSERT(matched == 1);
 
 	char *end;
 	unsigned long value = strtoul(value_str, &end, 10);
-	ASSERT_RES(end != value_str && *end == '\0', _ret == 1);
-	ASSERT_RES(value > 0, _ret == 1);
+	ASSERT(end != value_str && *end == '\0');
+	ASSERT(value > 0);
 }

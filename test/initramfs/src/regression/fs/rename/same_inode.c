@@ -17,7 +17,7 @@ static void make_path(char *buffer, size_t size, const char *base,
 		      const char *name)
 {
 	int length = snprintf(buffer, size, "%s/%s", base, name);
-	ASSERT_RES(length, _ret > 0 && (size_t)_ret < size);
+	ASSERT(length > 0 && (size_t)length < size);
 }
 
 static void cleanup_test_files(const char *base)
@@ -25,10 +25,10 @@ static void cleanup_test_files(const char *base)
 	char path[256];
 
 	make_path(path, sizeof(path), base, "a");
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
 	make_path(path, sizeof(path), base, "b");
-	ASSERT_RES(unlink(path), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(base), _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path) == 0 || errno == ENOENT);
+	ASSERT(rmdir(base) == 0 || errno == ENOENT);
 }
 
 static int verify_two_hardlinks(const char *path_a, const char *path_b)
@@ -76,12 +76,11 @@ static void cleanup_cross_dir_test_files(void)
 	make_path(path_a, sizeof(path_a), RAMFS_SOURCE_DIR, "a");
 	make_path(path_b, sizeof(path_b), RAMFS_TARGET_DIR, "b");
 
-	ASSERT_RES(unlink(path_a), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(unlink(path_b), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(RAMFS_SOURCE_DIR), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(RAMFS_TARGET_DIR), _ret == 0 || errno == ENOENT);
-	ASSERT_RES(rmdir(RAMFS_CROSS_DIR_BASE_DIR),
-		   _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(path_a) == 0 || errno == ENOENT);
+	ASSERT(unlink(path_b) == 0 || errno == ENOENT);
+	ASSERT(rmdir(RAMFS_SOURCE_DIR) == 0 || errno == ENOENT);
+	ASSERT(rmdir(RAMFS_TARGET_DIR) == 0 || errno == ENOENT);
+	ASSERT(rmdir(RAMFS_CROSS_DIR_BASE_DIR) == 0 || errno == ENOENT);
 }
 
 static int verify_cross_dir_rename(void)

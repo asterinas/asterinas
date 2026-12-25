@@ -25,21 +25,22 @@ FN_TEST(symlink_short_roundtrip)
 	const char *data = "hello symlink";
 
 	int fd = ASSERT_SUCC(open(file, O_CREAT | O_WRONLY, 0644));
-	ASSERT_RES(write(fd, data, strlen(data)), _ret == strlen(data));
+	ASSERT_RES(write(fd, data, strlen(data)),
+		   _ret == (ssize_t)strlen(data));
 	ASSERT_SUCC(close(fd));
 
 	ASSERT_SUCC(symlink(file, link));
 
 	char buf[PATH_MAX];
 	ASSERT_RES(readlink(link, buf, sizeof(buf)),
-		   _ret == strlen(file) &&
+		   _ret == (ssize_t)strlen(file) &&
 			   memcmp(buf, file, strlen(file)) == 0);
 
 	// Open via symlink and verify content
 	char rbuf[64];
 	fd = ASSERT_SUCC(open(link, O_RDONLY));
 	ASSERT_RES(read(fd, rbuf, sizeof(rbuf)),
-		   _ret == strlen(data) &&
+		   _ret == (ssize_t)strlen(data) &&
 			   memcmp(rbuf, data, strlen(data)) == 0);
 	ASSERT_SUCC(close(fd));
 
@@ -70,13 +71,13 @@ FN_TEST(symlink_long_roundtrip)
 	ASSERT_SUCC(close(fd));
 
 	// Verify the target path is indeed > 60 chars
-	ASSERT_RES(strlen(target), _ret > 60);
+	ASSERT(strlen(target) > 60);
 
 	ASSERT_SUCC(symlink(target, link));
 
 	char buf[PATH_MAX];
 	ASSERT_RES(readlink(link, buf, sizeof(buf)),
-		   _ret == strlen(target) &&
+		   _ret == (ssize_t)strlen(target) &&
 			   memcmp(buf, target, strlen(target)) == 0);
 
 	ASSERT_SUCC(unlink(link));

@@ -23,7 +23,7 @@ FN_BEFORE_ALL(init)
 	sock2 = ASSERT_SUCC(socket(AF_INET, SOCK_STREAM, 0));
 	sock3 = ASSERT_SUCC(socket(AF_INET, SOCK_STREAM, 0));
 	addr.sin_family = AF_INET;
-	ASSERT_SUCC(inet_aton("127.0.0.1", &addr.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &addr.sin_addr) != 0);
 	addrlen = sizeof(addr);
 }
 

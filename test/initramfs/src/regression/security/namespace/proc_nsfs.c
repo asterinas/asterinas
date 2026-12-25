@@ -146,8 +146,7 @@ FN_TEST(zombie_process)
 {
 	char path[PATH_MAX];
 
-	pid_t pid = fork();
-	ASSERT_RES(pid >= 0, 1);
+	pid_t pid = ASSERT_SUCC(fork());
 
 	if (pid == 0) {
 		/* Child: exit immediately to become a zombie. */
@@ -469,9 +468,9 @@ FN_TEST(bind_mount_mnt_ns)
 	if (older_ns_child == 0) {
 		snprintf(proc_ns_path, sizeof(proc_ns_path), "/proc/%d/ns/mnt",
 			 getppid());
-		ASSERT_RES(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
-				 NULL),
-			   _ret < 0 && errno == EINVAL);
+		ASSERT_ERRNO(mount(proc_ns_path, bind_mount_path, NULL, MS_BIND,
+				   NULL),
+			     EINVAL);
 		_exit(0);
 	}
 
@@ -599,8 +598,7 @@ FN_TEST(clone_newns_skips_bind_mounted_mnt_ns)
 		ASSERT_SUCC(unshare(CLONE_NEWNS));
 
 		int nsfd = ASSERT_SUCC(open(bind_mount_path, O_RDONLY));
-		ASSERT_RES(ioctl(nsfd, NS_GET_NSTYPE),
-			   _ret < 0 && errno == ENOTTY);
+		ASSERT_ERRNO(ioctl(nsfd, NS_GET_NSTYPE), ENOTTY);
 		ASSERT_SUCC(close(nsfd));
 		_exit(0);
 	}
@@ -678,11 +676,10 @@ FN_TEST(stale_ns_dir_getdents_after_reap)
 	struct linux_dirent64 *second =
 		(struct linux_dirent64 *)(buf + first->d_reclen);
 
-	ASSERT_RES(bytes,
-		   first->d_reclen > 0 &&
-			   (size_t)bytes == first->d_reclen + second->d_reclen);
-	ASSERT_RES(strcmp(first->d_name, "."), _ret == 0);
-	ASSERT_RES(strcmp(second->d_name, ".."), _ret == 0);
+	ASSERT(first->d_reclen > 0 &&
+	       (size_t)bytes == first->d_reclen + second->d_reclen);
+	ASSERT(strcmp(first->d_name, ".") == 0);
+	ASSERT(strcmp(second->d_name, "..") == 0);
 
 	ASSERT_SUCC(kill(pid, SIGKILL));
 	ASSERT_RES(waitpid(pid, &status, 0),

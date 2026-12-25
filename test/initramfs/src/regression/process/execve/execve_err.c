@@ -172,8 +172,8 @@ static unsigned int push_interp(const char *interpreter_path)
 {
 	unsigned int i;
 
-	i = ASSERT_RES(elf.ehdr.e_phnum++,
-		       _ret < sizeof(elf.phdr) / sizeof(elf.phdr[0]));
+	i = elf.ehdr.e_phnum++;
+	ASSERT(i < sizeof(elf.phdr) / sizeof(elf.phdr[0]));
 	elf.phdr[i].p_type = PT_INTERP;
 	elf.phdr[i].p_offset = offsetof(struct custom_elf, buf);
 	elf.phdr[i].p_filesz = strlen(interpreter_path) + 1;
@@ -185,7 +185,7 @@ static unsigned int push_interp(const char *interpreter_path)
 
 static void pop_interp(void)
 {
-	ASSERT_RES(--elf.ehdr.e_phnum, _ret >= 1);
+	ASSERT(--elf.ehdr.e_phnum >= 1);
 }
 
 FN_TEST(interp_too_long)

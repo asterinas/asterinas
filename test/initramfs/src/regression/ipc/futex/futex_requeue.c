@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#include <pthread.h>
 #include "../../common/test.h"
 
 #include <linux/futex.h>
@@ -63,7 +64,7 @@ FN_TEST(requeue_without_waking)
 	pthread_t thread;
 
 	// Arrange: create a thread that will block on `futex_a`.
-	ASSERT_SUCC(pthread_create(&thread, NULL, wait_on_futex_a, NULL));
+	ASSERT(pthread_create(&thread, NULL, wait_on_futex_a, NULL) == 0);
 
 	// Act: requeue the waiter to `futex_b`.
 	ASSERT_RES(requeue_one_waiter(&futex_a, &futex_b), _ret == 1);
@@ -76,7 +77,7 @@ FN_TEST(requeue_without_waking)
 		   _ret == 1);
 
 	// Teardown.
-	ASSERT_SUCC(pthread_join(thread, NULL));
+	ASSERT(pthread_join(thread, NULL) == 0);
 }
 
 FN_TEST(requeue_rejects_negative_waiter_counts)
@@ -96,7 +97,7 @@ FN_TEST(requeue_preserves_bitset)
 	// Arrange: create a thread that will block on `futex_a` with a bitset
 	// of 1.
 	uint32_t bitset = 1;
-	ASSERT_SUCC(pthread_create(&thread, NULL, wait_on_futex_a, &bitset));
+	ASSERT(pthread_create(&thread, NULL, wait_on_futex_a, &bitset) == 0);
 
 	// Act: requeue the waiter to `futex_b`
 	ASSERT_RES(requeue_one_waiter(&futex_a, &futex_b), _ret == 1);
@@ -110,5 +111,5 @@ FN_TEST(requeue_preserves_bitset)
 		   _ret == 1);
 
 	// Teardown.
-	ASSERT_SUCC(pthread_join(thread, NULL));
+	ASSERT(pthread_join(thread, NULL) == 0);
 }

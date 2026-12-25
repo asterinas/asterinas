@@ -154,14 +154,14 @@ FN_TEST(pidfd_send_signal_self_process_group)
 		siginfo_t siginfo;
 		setup_test_siginfo(&siginfo, SIGTERM, -666);
 
-		ASSERT_RES(pidfd_send_signal(PIDFD_SELF_THREAD, SIGTERM,
-					     &siginfo,
-					     PIDFD_SIGNAL_PROCESS_GROUP),
-			   _ret == -1 && errno == ESRCH);
-		ASSERT_RES(pidfd_send_signal(PIDFD_SELF_THREAD_GROUP, SIGTERM,
-					     &siginfo,
-					     PIDFD_SIGNAL_PROCESS_GROUP),
-			   _ret == -1 && errno == ESRCH);
+		ASSERT_ERRNO(pidfd_send_signal(PIDFD_SELF_THREAD, SIGTERM,
+					       &siginfo,
+					       PIDFD_SIGNAL_PROCESS_GROUP),
+			     ESRCH);
+		ASSERT_ERRNO(pidfd_send_signal(PIDFD_SELF_THREAD_GROUP, SIGTERM,
+					       &siginfo,
+					       PIDFD_SIGNAL_PROCESS_GROUP),
+			     ESRCH);
 
 		exit(0);
 	}
@@ -192,11 +192,10 @@ FN_TEST(pidfd_send_signal_self_thread_group)
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		ASSERT_RES(pthread_create(&thread, NULL,
-					  &pidfd_send_signal_self_child_thread,
-					  NULL),
-			   _ret == 0);
-		ASSERT_RES(pthread_join(thread, NULL), _ret == 0);
+		ASSERT(pthread_create(&thread, NULL,
+				      &pidfd_send_signal_self_child_thread,
+				      NULL) == 0);
+		ASSERT(pthread_join(thread, NULL) == 0);
 
 		exit(0);
 	}
@@ -210,9 +209,9 @@ static void *pidfd_send_signal_self_process_group_child_thread(void *arg)
 	siginfo_t siginfo;
 	setup_test_siginfo(&siginfo, SIGTERM, -666);
 
-	ASSERT_RES(pidfd_send_signal(PIDFD_SELF_THREAD, SIGTERM, &siginfo,
-				     PIDFD_SIGNAL_PROCESS_GROUP),
-		   _ret == -1 && errno == ESRCH);
+	ASSERT_ERRNO(pidfd_send_signal(PIDFD_SELF_THREAD, SIGTERM, &siginfo,
+				       PIDFD_SIGNAL_PROCESS_GROUP),
+		     ESRCH);
 
 	return NULL;
 }
@@ -230,13 +229,11 @@ FN_TEST(pidfd_send_signal_self_process_group_non_main_thread)
 	if (pid == 0) {
 		ASSERT_SUCC(setpgid(0, 0));
 
-		ASSERT_RES(
-			pthread_create(
-				&thread, NULL,
-				pidfd_send_signal_self_process_group_child_thread,
-				NULL),
-			_ret == 0);
-		ASSERT_RES(pthread_join(thread, NULL), _ret == 0);
+		ASSERT(pthread_create(
+			       &thread, NULL,
+			       pidfd_send_signal_self_process_group_child_thread,
+			       NULL) == 0);
+		ASSERT(pthread_join(thread, NULL) == 0);
 
 		exit(0);
 	}
@@ -260,8 +257,8 @@ struct thread_target {
 
 static void rendezvous(struct thread_target *target)
 {
-	ASSERT_RES(pthread_barrier_wait(&target->barrier),
-		   _ret == 0 || _ret == PTHREAD_BARRIER_SERIAL_THREAD);
+	int rc = pthread_barrier_wait(&target->barrier);
+	ASSERT(rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD);
 }
 
 static void *thread_func(void *arg)
@@ -296,8 +293,8 @@ FN_TEST(pidfd_send_signal_thread)
 	ASSERT_SUCC(sigaddset(&target.signals, sig));
 	ASSERT_SUCC(sigprocmask(SIG_BLOCK, &target.signals, &old_mask));
 
-	ASSERT_SUCC(pthread_barrier_init(&target.barrier, NULL, 2));
-	ASSERT_SUCC(pthread_create(&thread, NULL, thread_func, &target));
+	ASSERT(pthread_barrier_init(&target.barrier, NULL, 2) == 0);
+	ASSERT(pthread_create(&thread, NULL, thread_func, &target) == 0);
 	rendezvous(&target);
 
 	snprintf(path, sizeof(path), "/proc/%d/", target.tid);
@@ -311,11 +308,11 @@ FN_TEST(pidfd_send_signal_thread)
 	ASSERT_SUCC(pidfd_send_signal(proc_fd, sig, &siginfo, 0));
 
 	rendezvous(&target);
-	ASSERT_SUCC(pthread_join(thread, NULL));
-	ASSERT_RES(target.received, _ret == 1);
+	ASSERT(pthread_join(thread, NULL) == 0);
+	ASSERT(target.received == 1);
 
 	ASSERT_SUCC(sigprocmask(SIG_SETMASK, &old_mask, NULL));
-	ASSERT_SUCC(pthread_barrier_destroy(&target.barrier));
+	ASSERT(pthread_barrier_destroy(&target.barrier) == 0);
 	ASSERT_SUCC(close(proc_fd));
 	ASSERT_SUCC(close(proc_task_fd));
 }

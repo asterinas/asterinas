@@ -20,8 +20,9 @@ FN_TEST(short_write_should_not_leak_uninit_cache_page)
 	char *buf;
 	int fd;
 
-	buf = ASSERT_SUCC(mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
-			       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	buf = mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ASSERT(buf != MAP_FAILED);
 	ASSERT_SUCC(munmap(buf + PAGE_SIZE, PAGE_SIZE));
 
 	// Write a page to the disk via O_DIRECT.
@@ -45,8 +46,8 @@ FN_TEST(short_write_should_not_leak_uninit_cache_page)
 	/* Journaled writes stage the accessible prefix. The non-journaled
 	 * path still rejects the whole write on a user buffer fault.
 	 */
-	const char *journal =
-		ASSERT_RES(getenv("EXT_HAS_JOURNAL"), _ret != NULL);
+	const char *journal = getenv("EXT_HAS_JOURNAL");
+	ASSERT(journal != NULL);
 	partial_write = strcmp(journal, "1") == 0;
 #endif
 	if (partial_write) {

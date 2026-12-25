@@ -25,7 +25,7 @@ FN_BEFORE_ALL(general)
 
 	listen_addr.sin_family = AF_INET;
 	listen_addr.sin_port = LISTEN_PORT;
-	ASSERT_SUCC(inet_aton("127.0.0.1", &listen_addr.sin_addr));
+	ASSERT(inet_aton("127.0.0.1", &listen_addr.sin_addr) != 0);
 
 	sk_listen = ASSERT_SUCC(socket(AF_INET, SOCK_STREAM, 0));
 	ASSERT_SUCC(bind(sk_listen, (struct sockaddr *)&listen_addr,

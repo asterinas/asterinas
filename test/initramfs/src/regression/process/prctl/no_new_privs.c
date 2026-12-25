@@ -35,8 +35,10 @@ FN_BEFORE_ALL(child_path)
 		readlink("/proc/self/exe", self_path, sizeof(self_path) - 1));
 	self_path[len] = '\0';
 
-	char *path_copy = ASSERT_RES(strdup(self_path), _ret != NULL);
-	char *dir_name = ASSERT_RES(dirname(path_copy), _ret != NULL);
+	char *path_copy = strdup(self_path);
+	ASSERT(path_copy != NULL);
+	char *dir_name = dirname(path_copy);
+	ASSERT(dir_name != NULL);
 
 	ASSERT_RES(snprintf(child_path, sizeof(child_path), "%s/%s", dir_name,
 			    CHILD_NAME),
@@ -53,12 +55,9 @@ FN_TEST(get_set_and_validate_args)
 
 	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		ASSERT_RES(prctl(PR_GET_NO_NEW_PRIVS, 1, 0, 0, 0),
-			   _ret == -1 && errno == EINVAL);
-		ASSERT_RES(prctl(PR_SET_NO_NEW_PRIVS, 0, 0, 0, 0),
-			   _ret == -1 && errno == EINVAL);
-		ASSERT_RES(prctl(PR_SET_NO_NEW_PRIVS, 1, 1, 0, 0),
-			   _ret == -1 && errno == EINVAL);
+		ASSERT_ERRNO(prctl(PR_GET_NO_NEW_PRIVS, 1, 0, 0, 0), EINVAL);
+		ASSERT_ERRNO(prctl(PR_SET_NO_NEW_PRIVS, 0, 0, 0, 0), EINVAL);
+		ASSERT_ERRNO(prctl(PR_SET_NO_NEW_PRIVS, 1, 1, 0, 0), EINVAL);
 		ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));
 		ASSERT_RES(prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0), _ret == 1);
 		ASSERT_SUCC(prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0));

@@ -39,28 +39,23 @@ FN_TEST(trusted_xattr_requires_cap_sys_admin)
 
 		list_len = ASSERT_SUCC(
 			listxattr(file_template, list_buf, sizeof(list_buf)));
-		ASSERT_RES(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
-				  sizeof(TRUSTED_XATTR_NAME)),
-			   _ret != NULL);
+		ASSERT(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
+			      sizeof(TRUSTED_XATTR_NAME)) != NULL);
 
 		drop_capability(CAP_SYS_ADMIN);
 
-		errno = 0;
-		ASSERT_RES(setxattr(file_template, TRUSTED_XATTR_NAME, "other",
-				    sizeof("other"), 0),
-			   _ret == -1 && errno == EPERM);
-		errno = 0;
-		ASSERT_RES(getxattr(file_template, TRUSTED_XATTR_NAME,
-				    value_buf, sizeof(value_buf)),
-			   _ret == -1 && errno == ENODATA);
+		ASSERT_ERRNO(setxattr(file_template, TRUSTED_XATTR_NAME,
+				      "other", sizeof("other"), 0),
+			     EPERM);
+		ASSERT_ERRNO(getxattr(file_template, TRUSTED_XATTR_NAME,
+				      value_buf, sizeof(value_buf)),
+			     ENODATA);
 		list_len = ASSERT_SUCC(
 			listxattr(file_template, list_buf, sizeof(list_buf)));
-		ASSERT_RES(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
-				  sizeof(TRUSTED_XATTR_NAME)),
-			   _ret == NULL);
-		errno = 0;
-		ASSERT_RES(removexattr(file_template, TRUSTED_XATTR_NAME),
-			   _ret == -1 && errno == EPERM);
+		ASSERT(memmem(list_buf, list_len, TRUSTED_XATTR_NAME,
+			      sizeof(TRUSTED_XATTR_NAME)) == NULL);
+		ASSERT_ERRNO(removexattr(file_template, TRUSTED_XATTR_NAME),
+			     EPERM);
 
 		ASSERT_SUCC(close(file));
 		ASSERT_SUCC(unlink(file_template));

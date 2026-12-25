@@ -17,7 +17,7 @@ FN_TEST(locked_keepcaps_across_exec)
 	if (getenv(CHILD_ENV)) {
 		ASSERT_RES(prctl(PR_GET_KEEPCAPS, 0L, 0L, 0L, 0L), _ret == 0);
 		ASSERT_RES(prctl(PR_GET_SECUREBITS), _ret == preserved);
-		TEST(prctl(PR_SET_KEEPCAPS, 1L, 0L, 0L, 0L), EPERM, _ret == -1);
+		ASSERT_ERRNO(prctl(PR_SET_KEEPCAPS, 1L, 0L, 0L, 0L), EPERM);
 		ASSERT_RES(prctl(PR_GET_SECUREBITS), _ret == preserved);
 	} else {
 		int status;

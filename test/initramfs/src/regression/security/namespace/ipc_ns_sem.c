@@ -124,7 +124,7 @@ FN_TEST(sem_isolation_via_unshare)
 		ASSERT_SUCC(unshare(CLONE_NEWIPC));
 
 		// The parent's semaphore should NOT be visible
-		ASSERT_RES(get_sem(parent_key), _ret < 0 && errno == ENOENT);
+		ASSERT_ERRNO(get_sem(parent_key), ENOENT);
 
 		// Create a new semaphore in the child's IPC namespace
 		int child_semid = ASSERT_SUCC(create_sem(child_key));
@@ -161,7 +161,7 @@ static int clone_newipc_child_fn(void *arg)
 	int parent_key = *(int *)arg;
 
 	// The parent's semaphore should NOT be visible
-	ASSERT_RES(get_sem(parent_key), _ret < 0 && errno == ENOENT);
+	ASSERT_ERRNO(get_sem(parent_key), ENOENT);
 
 	// Create a new semaphore in the child's own namespace
 	int child_key = SEM_KEY_BASE + 5;

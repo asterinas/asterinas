@@ -54,7 +54,7 @@ FN_TEST(unlink_in_sticky_dir_requires_ownership)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		ASSERT_RES(unlink(STICKY_FILE), _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(unlink(STICKY_FILE), EPERM);
 		_exit(0);
 	}
 
@@ -75,10 +75,8 @@ FN_TEST(rmdir_in_sticky_dir_requires_ownership)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		become_non_owner();
-		ASSERT_RES(rmdir(STICKY_EMPTY_DIR),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(rmdir(STICKY_NONEMPTY_DIR),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(rmdir(STICKY_EMPTY_DIR), EPERM);
+		ASSERT_ERRNO(rmdir(STICKY_NONEMPTY_DIR), EPERM);
 		_exit(0);
 	}
 

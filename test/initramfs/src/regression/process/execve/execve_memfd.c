@@ -52,9 +52,8 @@ FN_TEST(execveat_memfd)
 	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		struct stat st;
-		ASSERT_RES(fstat(memfd, &st),
-			   _ret >= 0 && (st.st_mode & 0777) == 0777);
-		ASSERT_RES(fchmod(memfd, 0666), _ret < 0 && errno == EPERM);
+		ASSERT_RES(fstat(memfd, &st), (st.st_mode & 0777) == 0777);
+		ASSERT_ERRNO(fchmod(memfd, 0666), EPERM);
 
 		char *const argv[] = { "memfd_hello", NULL };
 		char *const envp[] = { "PATH=/bin:/usr/bin", NULL };

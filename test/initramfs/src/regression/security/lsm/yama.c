@@ -124,8 +124,7 @@ FN_TEST(relational_denies_sibling_pidfd_getfd)
 
 		int pidfd = ASSERT_SUCC(pidfd_open_syscall(target_pid));
 
-		ASSERT_RES(pidfd_getfd_syscall(pidfd, TARGET_FD),
-			   _ret < 0 && errno == EPERM);
+		ASSERT_ERRNO(pidfd_getfd_syscall(pidfd, TARGET_FD), EPERM);
 		ASSERT_SUCC(close(pidfd));
 		_exit(EXIT_SUCCESS);
 	}
@@ -158,7 +157,7 @@ FN_TEST(disabled_allows_sibling_pidfd_getfd)
 		ASSERT_SUCC(close(pidfd));
 
 		buf[len] = '\0';
-		ASSERT_RES(strcmp(buf, TEST_CONTENT), _ret == 0);
+		ASSERT(strcmp(buf, TEST_CONTENT) == 0);
 
 		_exit(EXIT_SUCCESS);
 	}

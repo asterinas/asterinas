@@ -20,8 +20,7 @@ static void setup_overlay_tree(void)
 
 static void cleanup_overlay_tree(void)
 {
-	ASSERT_RES(unlink(UPPER_DIR "/" LINK_NAME),
-		   _ret == 0 || errno == ENOENT);
+	ASSERT(unlink(UPPER_DIR "/" LINK_NAME) == 0 || errno == ENOENT);
 	ASSERT_SUCC(unlink(LOWER_DIR "/" LINK_NAME));
 
 	remove_overlay_dirs();
@@ -42,11 +41,11 @@ FN_TEST(lchown_lower_symlink)
 
 	ASSERT_SUCC(lchown(MERGED_DIR "/" LINK_NAME, NEW_UID, NEW_GID));
 	ASSERT_SUCC(lstat(MERGED_DIR "/" LINK_NAME, &st));
-	ASSERT_RES(st.st_uid, _ret == NEW_UID);
-	ASSERT_RES(st.st_gid, _ret == NEW_GID);
+	ASSERT(st.st_uid == NEW_UID);
+	ASSERT(st.st_gid == NEW_GID);
 	ASSERT_RES(readlink(MERGED_DIR "/" LINK_NAME, target, sizeof(target)),
 		   _ret == (ssize_t)strlen(LINK_TARGET));
-	ASSERT_RES(strcmp(target, LINK_TARGET), _ret == 0);
+	ASSERT(strcmp(target, LINK_TARGET) == 0);
 }
 
 FN_AFTER_ALL(cleanup)

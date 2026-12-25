@@ -20,9 +20,10 @@ FN_BEFORE_ALL(parse_cmdline)
 {
 	FILE *fp;
 
-	fp = ASSERT_RES(fopen("/proc/self/cmdline", "r"), _ret != NULL);
+	fp = fopen("/proc/self/cmdline", "r");
+	ASSERT(fp != NULL);
 
-	while (ASSERT_RES(fgetc(fp), _ret != EOF) != '\0')
+	while (ASSERT_SUCC(fgetc(fp)) != '\0')
 		;
 
 	ASSERT_RES(fscanf(fp, "%lx%*c%lx%*c%lx%*c%lu", &effective, &permitted,
@@ -31,9 +32,8 @@ FN_BEFORE_ALL(parse_cmdline)
 	ASSERT_RES(fgetc(fp), _ret == '\0');
 
 	// Only the setgid cases pass explicit real and effective GIDs.
-	int fields =
-		ASSERT_RES(fscanf(fp, "%u%*c%u", &expected_gid, &expected_egid),
-			   _ret == EOF || _ret == 0 || _ret == 2);
+	int fields = fscanf(fp, "%u%*c%u", &expected_gid, &expected_egid);
+	ASSERT(fields == EOF || fields == 0 || fields == 2);
 	has_expected_gids = fields == 2;
 
 	ASSERT_SUCC(fclose(fp));
@@ -49,24 +49,32 @@ FN_TEST(check_caps)
 
 	ASSERT_SUCC(syscall(SYS_capget, &hdr, data));
 
-	ASSERT_RES(data[0].effective | (((uint64_t)data[1].effective) << 32),
-		   _ret == effective);
-	ASSERT_RES(data[0].permitted | (((uint64_t)data[1].permitted) << 32),
-		   _ret == permitted);
-	ASSERT_RES(data[0].inheritable |
-			   (((uint64_t)data[1].inheritable) << 32),
-		   _ret == inheritable);
+	ASSERT((data[0].effective | (((uint64_t)data[1].effective) << 32)) ==
+	       effective);
+	ASSERT((data[0].permitted | (((uint64_t)data[1].permitted) << 32)) ==
+	       permitted);
+	ASSERT((data[0].inheritable |
+		(((uint64_t)data[1].inheritable) << 32)) == inheritable);
+}
+
+// `getauxval()` returns zero for both a missing entry and a zero value.
+static unsigned long read_auxval(unsigned long type)
+{
+	errno = 0;
+	unsigned long value = getauxval(type);
+	ASSERT(errno == 0);
+	return value;
 }
 
 FN_TEST(check_auxv_credentials)
 {
-	ASSERT_RES(getauxval(AT_UID), _ret == getuid());
-	ASSERT_RES(getauxval(AT_EUID), _ret == geteuid());
-	ASSERT_RES(getauxval(AT_GID), _ret == getgid());
-	ASSERT_RES(getauxval(AT_EGID), _ret == getegid());
-	ASSERT_RES(getauxval(AT_SECURE), _ret == secure_exec);
+	ASSERT(read_auxval(AT_UID) == getuid());
+	ASSERT(read_auxval(AT_EUID) == geteuid());
+	ASSERT(read_auxval(AT_GID) == getgid());
+	ASSERT(read_auxval(AT_EGID) == getegid());
+	ASSERT(read_auxval(AT_SECURE) == secure_exec);
 	if (has_expected_gids) {
-		ASSERT_RES(getgid(), _ret == expected_gid);
-		ASSERT_RES(getegid(), _ret == expected_egid);
+		ASSERT(getgid() == expected_gid);
+		ASSERT(getegid() == expected_egid);
 	}
 }

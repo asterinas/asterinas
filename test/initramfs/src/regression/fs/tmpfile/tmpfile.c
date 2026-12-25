@@ -159,7 +159,8 @@ FN_TEST(tmpfile_invisible_in_readdir)
 
 	fd = ASSERT_SUCC(open(TEST_DIR, O_TMPFILE | O_RDWR, 0666));
 
-	dir = ASSERT_RES(opendir(TEST_DIR), _ret != NULL);
+	dir = opendir(TEST_DIR);
+	ASSERT(dir != NULL);
 
 	found = 0;
 	while ((entry = readdir(dir)) != NULL) {
@@ -168,7 +169,7 @@ FN_TEST(tmpfile_invisible_in_readdir)
 			found++;
 		}
 	}
-	ASSERT_RES(found, found == 0);
+	ASSERT(found == 0);
 
 	ASSERT_SUCC(closedir(dir));
 	ASSERT_SUCC(close(fd));
@@ -191,19 +192,20 @@ FN_TEST(tmpfile_write_and_linkat)
 	ASSERT_RES(write(fd, DATA, DATA_LEN), _ret == DATA_LEN);
 
 	ASSERT_RES(pread(fd, buf, sizeof(buf), 0), _ret == DATA_LEN);
-	ASSERT_RES(memcmp(buf, DATA, DATA_LEN), _ret == 0);
+	ASSERT(memcmp(buf, DATA, DATA_LEN) == 0);
 
 	dirfd = ASSERT_SUCC(open(TEST_DIR, O_RDONLY | O_DIRECTORY));
 	ASSERT_SUCC(linkat(fd, "", dirfd, LINKED_NAME, AT_EMPTY_PATH));
 
 	ASSERT_RES(fstat(fd, &stat_after_link), stat_after_link.st_nlink == 1);
 
-	dir = ASSERT_RES(opendir(TEST_DIR), _ret != NULL);
+	dir = opendir(TEST_DIR);
+	ASSERT(dir != NULL);
 	found = 0;
 	while ((entry = readdir(dir)) != NULL) {
 		found += strcmp(entry->d_name, LINKED_NAME) == 0;
 	}
-	ASSERT_RES(found, found == 1);
+	ASSERT(found == 1);
 	ASSERT_SUCC(closedir(dir));
 
 	ASSERT_SUCC(link(TEST_DIR "/" LINKED_NAME,
@@ -213,7 +215,7 @@ FN_TEST(tmpfile_write_and_linkat)
 
 	linked_fd = ASSERT_SUCC(open(TEST_DIR "/" LINKED_NAME, O_RDONLY));
 	ASSERT_RES(pread(linked_fd, buf, sizeof(buf), 0), _ret == DATA_LEN);
-	ASSERT_RES(memcmp(buf, DATA, DATA_LEN), _ret == 0);
+	ASSERT(memcmp(buf, DATA, DATA_LEN) == 0);
 
 	ASSERT_SUCC(close(linked_fd));
 	ASSERT_SUCC(close(dirfd));

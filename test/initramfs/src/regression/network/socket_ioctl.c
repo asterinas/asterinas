@@ -113,8 +113,8 @@ FN_TEST(interface_conf)
 			   ifc.ifc_len >= (int)sizeof(struct ifreq));
 
 		int capacity = ifc.ifc_len;
-		struct ifreq *ifreqs =
-			ASSERT_RES(calloc(1, capacity), _ret != NULL);
+		struct ifreq *ifreqs = calloc(1, capacity);
+		ASSERT(ifreqs != NULL);
 		ifc.ifc_len = capacity;
 		ifc.ifc_buf = (char *)ifreqs;
 		ASSERT_RES(ioctl(fd, SIOCGIFCONF, &ifc),

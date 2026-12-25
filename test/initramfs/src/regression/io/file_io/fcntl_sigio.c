@@ -14,8 +14,8 @@ static sigset_t sigio_set;
 
 FN_BEFORE_ALL(init)
 {
-	ASSERT_RES(getuid(), _ret == 0);
-	ASSERT_RES(geteuid(), _ret == 0);
+	ASSERT(getuid() == 0);
+	ASSERT(geteuid() == 0);
 	ASSERT_SUCC(sigemptyset(&sigio_set));
 	ASSERT_SUCC(sigaddset(&sigio_set, SIGIO));
 }
@@ -69,9 +69,15 @@ FN_TEST(sigio_permissions)
 				   _ret == 1 && byte == 'i');
 
 			struct timespec timeout = { .tv_sec = 1 };
-			ASSERT_RES(sigtimedwait(&sigio_set, NULL, &timeout),
-				   _ret == cases[i].expected_signal &&
-					   (_ret == SIGIO || errno == EAGAIN));
+			if (cases[i].expected_signal == -1) {
+				ASSERT_ERRNO(sigtimedwait(&sigio_set, NULL,
+							  &timeout),
+					     EAGAIN);
+			} else {
+				ASSERT_RES(sigtimedwait(&sigio_set, NULL,
+							&timeout),
+					   _ret == cases[i].expected_signal);
+			}
 
 			ASSERT_SUCC(close(io[0]));
 			ASSERT_SUCC(close(proceed[0]));

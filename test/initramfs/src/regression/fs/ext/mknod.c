@@ -52,15 +52,15 @@ FN_TEST(make_device_node_requires_cap_mknod)
 
 		drop_capability(CAP_MKNOD);
 
-		ASSERT_RES(mknod(NO_CAP_EXISTING_PATH, S_IFCHR | 0666,
-				 makedev(1, 3)),
-			   _ret == -1 && errno == EEXIST);
-		ASSERT_RES(mknod(NO_CAP_CHAR_DEVICE_PATH, S_IFCHR | 0666,
-				 makedev(1, 3)),
-			   _ret == -1 && errno == EPERM);
-		ASSERT_RES(mknod(NO_CAP_BLOCK_DEVICE_PATH, S_IFBLK | 0666,
-				 makedev(8, 0)),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_ERRNO(mknod(NO_CAP_EXISTING_PATH, S_IFCHR | 0666,
+				   makedev(1, 3)),
+			     EEXIST);
+		ASSERT_ERRNO(mknod(NO_CAP_CHAR_DEVICE_PATH, S_IFCHR | 0666,
+				   makedev(1, 3)),
+			     EPERM);
+		ASSERT_ERRNO(mknod(NO_CAP_BLOCK_DEVICE_PATH, S_IFBLK | 0666,
+				   makedev(8, 0)),
+			     EPERM);
 		ASSERT_SUCC(mkfifo(NO_CAP_FIFO_PATH, 0666));
 		ASSERT_SUCC(unlink(NO_CAP_FIFO_PATH));
 		ASSERT_SUCC(unlink(NO_CAP_EXISTING_PATH));

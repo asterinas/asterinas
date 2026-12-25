@@ -118,9 +118,8 @@ FN_TEST(link_metadata_only_source)
 			 MERGED_DIR "/to/link_source_link"));
 	ASSERT_SUCC(stat(MERGED_DIR "/link_source", &source_st));
 	ASSERT_SUCC(stat(MERGED_DIR "/to/link_source_link", &link_st));
-	ASSERT_RES(source_st.st_dev == link_st.st_dev &&
-			   source_st.st_ino == link_st.st_ino,
-		   _ret == 1);
+	ASSERT(source_st.st_dev == link_st.st_dev &&
+	       source_st.st_ino == link_st.st_ino);
 	ASSERT_RES(content_matches(MERGED_DIR "/link_source", LOWER_DATA),
 		   _ret == 1);
 	ASSERT_RES(content_matches(MERGED_DIR "/to/link_source_link",
@@ -151,9 +150,8 @@ FN_TEST(link_metadata_only_source)
 		   _ret == 1);
 	ASSERT_SUCC(stat(MERGED_DIR "/link_source", &source_st));
 	ASSERT_SUCC(stat(MERGED_DIR "/to/link_source_link2", &link2_st));
-	ASSERT_RES(source_st.st_dev == link2_st.st_dev &&
-			   source_st.st_ino == link2_st.st_ino,
-		   _ret == 1);
+	ASSERT(source_st.st_dev == link2_st.st_dev &&
+	       source_st.st_ino == link2_st.st_ino);
 }
 
 FN_AFTER_ALL(cleanup)
