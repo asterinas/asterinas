@@ -18,8 +18,16 @@ use crate::{
 pub(super) fn exit_process(current_process: &Process) {
     current_process.status().set_vfork_child(false);
 
-    // Drop fields in `Process`.
-    drop_after!(current_process.lock_vmar().set_vmar(None));
+    // Drop fields in `Process`. Detach dumpability while holding the VMAR lock
+    // so callers serialized on `lock_vmar()` and lock-free alien-access readers
+    // only observe the address-space-less state after the VMAR is gone.
+    let old_vmar = {
+        let mut vmar_guard = current_process.lock_vmar();
+        let old_vmar = vmar_guard.set_vmar(None);
+        current_process.detach_dumpable_on_exit();
+        old_vmar
+    };
+    drop(old_vmar);
 
     // Move the children to the reaper process and send them signals. The children should see a new
     // parent when they receive the signal.

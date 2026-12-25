@@ -199,7 +199,10 @@ fn do_ptrace_attach(tracer_thread: &Arc<Thread>, tracee_thread: Arc<Thread>) -> 
         ));
     }
 
-    tracee.check_alien_access_from(tracer, AlienAccessMode::ATTACH_WITH_REAL_CREDS)?;
+    // `PTRACE_TRACEME` authorizes the parent to trace a volunteering child via
+    // capability containment without requiring matching UIDs/GIDs or user
+    // dumpability (see `ptrace(2)` and `capabilities(7)`).
+    tracee.check_alien_access_from(tracer, AlienAccessMode::TRACEME)?;
 
     tracer.attach_to(tracer_thread, tracee_thread)
 }

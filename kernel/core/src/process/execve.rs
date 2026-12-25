@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::sync::atomic::{self, Ordering};
+
 use aster_rights::ReadWriteOp;
 #[cfg(target_arch = "x86_64")]
 use ostd::arch::cpu::context::{FsBase, GsBase};
@@ -15,15 +17,15 @@ use crate::{
     fs::vfs::path::{Path, PerMountFlags},
     prelude::*,
     process::{
-        ContextUnshareAdminApi, Credentials, Process,
+        ContextUnshareAdminApi, Credentials, Dumpable, Process,
         credentials::{ExecCred, FileCapabilities},
         pid_table,
         posix_thread::{
-            AsPosixThread, ContextPthreadAdminApi, ThreadLocal, ThreadName, ptrace::PtraceEvent,
-            sigkill_other_threads,
+            self, AsPosixThread, ContextPthreadAdminApi, ThreadLocal, ThreadName,
+            ptrace::PtraceEvent, sigkill_other_threads,
         },
         process_vm::{MAX_LEN_STRING_ARG, MAX_NR_STRING_ARGS, ProcessVm},
-        program_loader::{ProgramToLoad, UndetectedExecutable, elf::ElfLoadInfo},
+        program_loader::{ExecDumpability, ProgramToLoad, UndetectedExecutable, elf::ElfLoadInfo},
         signal::{
             HandlePendingSignal, PauseReason, SigStack,
             constants::{SIGCHLD, SIGKILL},
@@ -199,23 +201,40 @@ fn do_execve_no_return(
         ..
     } = ctx;
 
-    // Wait for all other threads to terminate,
-    // then promote the current thread to be the process's main thread if necessary.
+    // Wait for all other threads to terminate, promote the current thread to be
+    // the process's main thread if necessary, and then wake any robust futexes
+    // registered in the old address space.
+    //
+    // On Linux, a non-main thread calling `execve` assumes the process PID before
+    // the old address space is released and its robust futex list is walked, so
+    // cleanup matches entries owned by the promoted TID (the process PID).
     wait_other_threads_exit(ctx)?;
     make_current_main_thread(ctx);
+    posix_thread::wake_robust_list(posix_thread, thread_local);
+
+    // Unshare the file descriptor table and close `O_CLOEXEC` descriptors before
+    // `apply_exec_cred` can publish `Dumpable::User` (matching Linux `execve(2)`
+    // ordering), so a concurrent `pidfd_getfd` cannot observe `Dumpable::User`
+    // while sensitive `O_CLOEXEC` descriptors are still open. Keeping this outside
+    // `vmar_guard` also avoids holding the VMAR mutex while dropping closed files.
+    unshare_and_close_files(ctx);
 
     // Activate the new VMAR in the current context and apply file-capability changes,
     // while holding the process VMAR lock.
     // This prevents race conditions when checking access permissions while opening
     // `/proc/[pid]/mem` or `/proc/[pid]/maps`.
     let (vmar_guard, old_vmar) = activate_vmar(ctx, new_vmar);
-    apply_exec_cred(process, &ctx.credentials_mut(), exec_cred);
+    apply_exec_cred(
+        process,
+        &ctx.credentials_mut(),
+        exec_cred,
+        elf_load_info.dumpability,
+    );
     drop(vmar_guard);
     drop(old_vmar);
 
     // After the program has been successfully loaded, the virtual memory of the current process
-    // is initialized. Hence, it is necessary to clear the previously recorded robust list.
-    *thread_local.robust_list().borrow_mut() = None;
+    // is initialized. Hence, it is necessary to clear `clear_child_tid`.
     thread_local.clear_child_tid().set(0);
 
     // Set up the CPU context.
@@ -223,9 +242,6 @@ fn do_execve_no_return(
 
     // If this was a vfork child, reset vfork-specific state.
     reset_vfork_child(process);
-
-    // Unshare file descriptor table and close files with O_CLOEXEC flag.
-    unshare_and_close_files(ctx);
 
     // Set the thread name.
     *posix_thread.thread_name().lock() = thread_name;
@@ -343,12 +359,60 @@ fn set_cpu_context(
     debug!("user stack top: 0x{:x}", elf_load_info.user_stack_top);
 }
 
-/// Applies prepared credentials.
-fn apply_exec_cred(process: &Process, credentials: &Credentials<ReadWriteOp>, exec_cred: ExecCred) {
+/// Applies prepared credentials and updates process dumpability.
+fn apply_exec_cred(
+    process: &Process,
+    credentials: &Credentials<ReadWriteOp>,
+    exec_cred: ExecCred,
+    exec_dumpability: ExecDumpability,
+) {
     if exec_cred.honors_setid() {
         process.clear_parent_death_signal();
     }
-    credentials.apply_exec_cred(exec_cred);
+
+    // Match Linux `execve(2)` and `prctl(2)` (`PR_SET_DUMPABLE`) semantics:
+    // - Clear dumpability if the executed ELF image or its dynamic linker was unreadable
+    //   or if `euid != ruid` / `egid != rgid`, and otherwise allow resetting it
+    //   to `Dumpable::User`.
+    // - Clear dumpability if effective or filesystem IDs change or if the new
+    //   permitted capabilities are not a subset of the previous permitted set.
+    let new_dumpable = {
+        let old_euid = credentials.euid();
+        let old_egid = credentials.egid();
+        let old_fsuid = credentials.fsuid();
+        let old_fsgid = credentials.fsgid();
+        let old_permitted = credentials.permitted_capset();
+
+        let is_image_dumpable = exec_dumpability == ExecDumpability::AllowUser;
+        let is_real_id_matched = old_euid == exec_cred.ruid() && old_egid == exec_cred.rgid();
+        let is_effective_id_unchanged = exec_cred.new_euid() == old_euid
+            && exec_cred.new_egid() == old_egid
+            && exec_cred.new_euid() == old_fsuid
+            && exec_cred.new_egid() == old_fsgid;
+        let is_permitted_subset = old_permitted.contains(exec_cred.permitted());
+
+        if is_image_dumpable
+            && is_real_id_matched
+            && is_effective_id_unchanged
+            && is_permitted_subset
+        {
+            Dumpable::User
+        } else {
+            Dumpable::Disable
+        }
+    };
+
+    // Always detach into a new dumpable cell on `execve` so a `CLONE_VM` child
+    // never mutates its parent's or sibling's dumpability in either direction.
+    if new_dumpable == Dumpable::User {
+        credentials.apply_exec_cred(exec_cred);
+        atomic::fence(Ordering::Release);
+        process.reset_dumpable_for_exec(Dumpable::User);
+    } else {
+        process.reset_dumpable_for_exec(Dumpable::Disable);
+        atomic::fence(Ordering::Release);
+        credentials.apply_exec_cred(exec_cred);
+    }
 }
 
 fn reset_vfork_child(process: &Process) {

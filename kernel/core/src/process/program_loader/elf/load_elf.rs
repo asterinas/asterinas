@@ -12,14 +12,14 @@ use super::{
 };
 use crate::{
     fs::{
-        file::FileLike,
+        file::{FileLike, Permission},
         vfs::path::{FsPath, PathResolver},
     },
     prelude::*,
     process::{
         credentials::ExecCred,
         process_vm::{AuxKey, AuxVec},
-        program_loader::open_executable_file,
+        program_loader::{ExecDumpability, open_executable_file},
     },
     util::random::getrandom,
     vm::{
@@ -45,6 +45,8 @@ pub(crate) struct ElfLoadInfo {
     pub entry_point: Vaddr,
     /// The top address of the user stack.
     pub user_stack_top: Vaddr,
+    /// Whether the loaded ELF image and its dynamic linker allow user dumpability.
+    pub(in crate::process) dumpability: ExecDumpability,
 }
 
 /// Loads an ELF file to the process VMAR.
@@ -61,6 +63,18 @@ pub(in crate::process::program_loader) fn load_elf_to_vmar(
     exec_cred: &ExecCred,
 ) -> Result<ElfLoadInfo> {
     let ldso = lookup_and_parse_ldso(&elf_headers, &elf_file, path_resolver)?;
+    let is_ldso_readable = ldso.as_ref().is_none_or(|(ldso_file, _)| {
+        ldso_file
+            .path()
+            .inode()
+            .check_permission(Permission::MAY_READ)
+            .is_ok()
+    });
+    let dumpability = if is_ldso_readable {
+        ExecDumpability::AllowUser
+    } else {
+        ExecDumpability::ForceDisable
+    };
 
     #[cfg_attr(target_arch = "loongarch64", expect(unused_mut))]
     let (elf_mapped_info, entry_point, mut aux_vec) =
@@ -92,6 +106,7 @@ pub(in crate::process::program_loader) fn load_elf_to_vmar(
     Ok(ElfLoadInfo {
         entry_point,
         user_stack_top,
+        dumpability,
     })
 }
 

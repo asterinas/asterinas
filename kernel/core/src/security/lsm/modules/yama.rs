@@ -25,7 +25,10 @@ pub(crate) struct YamaLsm;
 
 impl LsmAlienAccessHook for YamaLsm {
     fn on_alien_access(&self, context: &AlienAccessContext) -> Result<()> {
-        if context.mode().kind() != AlienAccessKind::Attach {
+        if !matches!(
+            context.mode().kind(),
+            AlienAccessKind::Attach | AlienAccessKind::TraceMe
+        ) {
             return Ok(());
         }
 

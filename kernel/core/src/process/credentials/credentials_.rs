@@ -10,7 +10,10 @@ use super::{
 };
 use crate::{
     prelude::*,
-    process::credentials::capabilities::{AtomicCapSet, CapSet},
+    process::{
+        Process,
+        credentials::capabilities::{AtomicCapSet, CapSet},
+    },
 };
 
 #[derive(Debug)]
@@ -125,6 +128,10 @@ impl ExecCred {
     pub(in crate::process) const fn honors_setid(&self) -> bool {
         self.honors_setid
     }
+
+    pub(in crate::process) const fn permitted(&self) -> CapSet {
+        self.permitted
+    }
 }
 
 impl Credentials_ {
@@ -173,24 +180,43 @@ impl Credentials_ {
         self.fsuid.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_uid(&self, uid: Uid) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETUID) {
-            self.set_resuid_unchecked(Some(uid), Some(uid), Some(uid));
-            Ok(())
-        } else {
-            self.set_resuid(None, Some(uid), None)
+    /// Clears dumpability if `new_euid` or `new_fsuid` changes the effective or filesystem UID.
+    fn clear_dumpable_if_uid_changed(
+        &self,
+        process: &Process,
+        new_euid: Option<Uid>,
+        new_fsuid: Option<Uid>,
+    ) {
+        if new_euid.is_some_and(|uid| uid != self.euid())
+            || new_fsuid.is_some_and(|uid| uid != self.fsuid())
+        {
+            process.clear_dumpable_for_cred_change();
         }
     }
 
-    pub(super) fn set_reuid(&self, ruid: Option<Uid>, euid: Option<Uid>) -> Result<()> {
+    pub(super) fn set_uid(&self, process: &Process, uid: Uid) -> Result<()> {
+        if self.effective_capset().contains(CapSet::SETUID) {
+            self.clear_dumpable_if_uid_changed(process, Some(uid), Some(uid));
+            self.set_resuid_unchecked(Some(uid), Some(uid), Some(uid));
+            Ok(())
+        } else {
+            self.set_resuid(process, None, Some(uid), None)
+        }
+    }
+
+    pub(super) fn set_reuid(
+        &self,
+        process: &Process,
+        ruid: Option<Uid>,
+        euid: Option<Uid>,
+    ) -> Result<()> {
         self.check_uid_perm(ruid.as_ref(), euid.as_ref(), None, false)?;
 
+        let new_euid = euid.unwrap_or_else(|| self.euid());
+        self.clear_dumpable_if_uid_changed(process, euid, Some(new_euid));
+
         let should_set_suid = ruid.is_some() || euid.is_some_and(|euid| euid != self.ruid());
-        let suid = if should_set_suid {
-            Some(euid.unwrap_or_else(|| self.euid()))
-        } else {
-            None
-        };
+        let suid = should_set_suid.then_some(new_euid);
         self.set_resuid_unchecked(ruid, euid, suid);
 
         Ok(())
@@ -198,34 +224,37 @@ impl Credentials_ {
 
     pub(super) fn set_resuid(
         &self,
+        process: &Process,
         ruid: Option<Uid>,
         euid: Option<Uid>,
         suid: Option<Uid>,
     ) -> Result<()> {
         self.check_uid_perm(ruid.as_ref(), euid.as_ref(), suid.as_ref(), true)?;
 
+        let new_euid = euid.unwrap_or_else(|| self.euid());
+        self.clear_dumpable_if_uid_changed(process, euid, Some(new_euid));
         self.set_resuid_unchecked(ruid, euid, suid);
 
         Ok(())
     }
 
-    pub(super) fn set_fsuid(&self, fsuid: Option<Uid>) -> Result<Uid, Uid> {
+    pub(super) fn set_fsuid(&self, process: &Process, fsuid: Option<Uid>) -> Result<Uid, Uid> {
         let old_fsuid = self.fsuid();
 
         let Some(fsuid) = fsuid else {
             return Ok(old_fsuid);
         };
 
-        if self.effective_capset().contains(CapSet::SETUID) {
-            self.set_fsuid_unchecked(fsuid);
-            return Ok(old_fsuid);
-        }
-
-        if fsuid != self.ruid() && fsuid != self.euid() && fsuid != self.suid() {
+        if !self.effective_capset().contains(CapSet::SETUID)
+            && fsuid != self.ruid()
+            && fsuid != self.euid()
+            && fsuid != self.suid()
+        {
             // The new filesystem UID is not one of the associated UIDs.
             return Err(old_fsuid);
         }
 
+        self.clear_dumpable_if_uid_changed(process, None, Some(fsuid));
         self.set_fsuid_unchecked(fsuid);
 
         Ok(old_fsuid)
@@ -285,26 +314,21 @@ impl Credentials_ {
         let old_euid = self.euid();
         let old_suid = self.suid();
 
-        let new_ruid = if let Some(ruid) = ruid {
-            self.ruid.store(ruid, Ordering::Relaxed);
-            ruid
-        } else {
-            old_ruid
-        };
+        let new_ruid = ruid.unwrap_or(old_ruid);
+        let new_euid = euid.unwrap_or(old_euid);
+        let new_suid = suid.unwrap_or(old_suid);
 
-        let new_euid = if let Some(euid) = euid {
-            self.euid.store(euid, Ordering::Relaxed);
-            euid
-        } else {
-            old_euid
-        };
+        if ruid.is_some() {
+            self.ruid.store(new_ruid, Ordering::Relaxed);
+        }
 
-        let new_suid = if let Some(suid) = suid {
-            self.suid.store(suid, Ordering::Relaxed);
-            suid
-        } else {
-            old_suid
-        };
+        if euid.is_some() {
+            self.euid.store(new_euid, Ordering::Relaxed);
+        }
+
+        if suid.is_some() {
+            self.suid.store(new_suid, Ordering::Relaxed);
+        }
 
         self.set_fsuid_unchecked(new_euid);
 
@@ -376,24 +400,43 @@ impl Credentials_ {
         self.fsgid.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_gid(&self, gid: Gid) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETGID) {
-            self.set_resgid_unchecked(Some(gid), Some(gid), Some(gid));
-            Ok(())
-        } else {
-            self.set_resgid(None, Some(gid), None)
+    /// Clears dumpability if `new_egid` or `new_fsgid` changes the effective or filesystem GID.
+    fn clear_dumpable_if_gid_changed(
+        &self,
+        process: &Process,
+        new_egid: Option<Gid>,
+        new_fsgid: Option<Gid>,
+    ) {
+        if new_egid.is_some_and(|gid| gid != self.egid())
+            || new_fsgid.is_some_and(|gid| gid != self.fsgid())
+        {
+            process.clear_dumpable_for_cred_change();
         }
     }
 
-    pub(super) fn set_regid(&self, rgid: Option<Gid>, egid: Option<Gid>) -> Result<()> {
+    pub(super) fn set_gid(&self, process: &Process, gid: Gid) -> Result<()> {
+        if self.effective_capset().contains(CapSet::SETGID) {
+            self.clear_dumpable_if_gid_changed(process, Some(gid), Some(gid));
+            self.set_resgid_unchecked(Some(gid), Some(gid), Some(gid));
+            Ok(())
+        } else {
+            self.set_resgid(process, None, Some(gid), None)
+        }
+    }
+
+    pub(super) fn set_regid(
+        &self,
+        process: &Process,
+        rgid: Option<Gid>,
+        egid: Option<Gid>,
+    ) -> Result<()> {
         self.check_gid_perm(rgid.as_ref(), egid.as_ref(), None, false)?;
 
+        let new_egid = egid.unwrap_or_else(|| self.egid());
+        self.clear_dumpable_if_gid_changed(process, egid, Some(new_egid));
+
         let should_set_sgid = rgid.is_some() || egid.is_some_and(|egid| egid != self.rgid());
-        let sgid = if should_set_sgid {
-            Some(egid.unwrap_or_else(|| self.egid()))
-        } else {
-            None
-        };
+        let sgid = should_set_sgid.then_some(new_egid);
         self.set_resgid_unchecked(rgid, egid, sgid);
 
         Ok(())
@@ -401,18 +444,21 @@ impl Credentials_ {
 
     pub(super) fn set_resgid(
         &self,
+        process: &Process,
         rgid: Option<Gid>,
         egid: Option<Gid>,
         sgid: Option<Gid>,
     ) -> Result<()> {
         self.check_gid_perm(rgid.as_ref(), egid.as_ref(), sgid.as_ref(), true)?;
 
+        let new_egid = egid.unwrap_or_else(|| self.egid());
+        self.clear_dumpable_if_gid_changed(process, egid, Some(new_egid));
         self.set_resgid_unchecked(rgid, egid, sgid);
 
         Ok(())
     }
 
-    pub(super) fn set_fsgid(&self, fsgid: Option<Gid>) -> Result<Gid, Gid> {
+    pub(super) fn set_fsgid(&self, process: &Process, fsgid: Option<Gid>) -> Result<Gid, Gid> {
         let old_fsgid = self.fsgid();
 
         let Some(fsgid) = fsgid else {
@@ -423,16 +469,16 @@ impl Credentials_ {
             return Ok(old_fsgid);
         }
 
-        if self.effective_capset().contains(CapSet::SETGID) {
-            self.set_fsgid_unchecked(fsgid);
-            return Ok(old_fsgid);
-        }
-
-        if fsgid != self.rgid() && fsgid != self.egid() && fsgid != self.sgid() {
+        if !self.effective_capset().contains(CapSet::SETGID)
+            && fsgid != self.rgid()
+            && fsgid != self.egid()
+            && fsgid != self.sgid()
+        {
             // The new filesystem GID is not one of the associated GIDs.
             return Err(old_fsgid);
         }
 
+        self.clear_dumpable_if_gid_changed(process, None, Some(fsgid));
         self.set_fsgid_unchecked(fsgid);
 
         Ok(old_fsgid)
@@ -488,6 +534,8 @@ impl Credentials_ {
     }
 
     fn set_resgid_unchecked(&self, rgid: Option<Gid>, egid: Option<Gid>, sgid: Option<Gid>) {
+        let new_egid = egid.unwrap_or_else(|| self.egid());
+
         if let Some(rgid) = rgid {
             self.rgid.store(rgid, Ordering::Relaxed);
         }
@@ -500,11 +548,11 @@ impl Credentials_ {
             self.sgid.store(sgid, Ordering::Relaxed);
         }
 
-        self.set_fsgid_unchecked(self.egid());
+        self.set_fsgid_unchecked(new_egid);
     }
 
-    fn set_fsgid_unchecked(&self, fsuid: Gid) {
-        self.fsgid.store(fsuid, Ordering::Relaxed);
+    fn set_fsgid_unchecked(&self, fsgid: Gid) {
+        self.fsgid.store(fsgid, Ordering::Relaxed);
     }
 
     //  ******* Supplementary Groups methods *******

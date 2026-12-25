@@ -4,7 +4,7 @@
 
 use ostd::{arch::cpu::context::UserContext, task::Task, user::UserContextApi};
 
-use super::{Process, Session};
+use super::{AtomicDumpable, Dumpable, Process, Session};
 use crate::{
     fs::{
         thread_info::ThreadFsInfo,
@@ -68,6 +68,7 @@ fn create_init_process(
         resource_limits,
         nice,
         oom_score_adj,
+        Arc::new(AtomicDumpable::new(Dumpable::User)),
         sig_dispositions,
         user_ns,
     );

@@ -11,7 +11,7 @@ use ostd::{
 };
 
 use super::{
-    Credentials, Pid, Process, pid_table,
+    AtomicDumpable, Credentials, Pid, Process, pid_table,
     posix_thread::{AsPosixThread, PosixThreadBuilder},
     rlimit::ResourceLimits,
     signal::{constants::SIGCHLD, sig_disposition::SigDispositions, sig_num::SigNum},
@@ -563,6 +563,9 @@ fn clone_child_process(
     // Inherit the parent's OOM score adjustment
     let child_oom_score_adj = process.oom_score_adj().load(Ordering::Relaxed);
 
+    // Clone the dumpable attribute
+    let child_dumpable = clone_dumpable(process, clone_flags);
+
     let child_tid = allocate_posix_tid();
 
     let child = {
@@ -612,6 +615,7 @@ fn clone_child_process(
             child_resource_limits,
             child_nice,
             child_oom_score_adj,
+            child_dumpable,
             child_sig_dispositions,
             child_user_ns,
             child_thread_builder,
@@ -674,6 +678,16 @@ fn clone_vmar(parent_vmar: &VmarHandle, clone_flags: CloneFlags) -> VmarHandle {
         parent_vmar.clone_handle()
     } else {
         Vmar::fork_from(parent_vmar)
+    }
+}
+
+fn clone_dumpable(parent: &Process, clone_flags: CloneFlags) -> Arc<AtomicDumpable> {
+    // If CLONE_VM is set, the child and parent share the same dumpable attribute.
+    // Otherwise, the child starts with an independent copy of the parent's value.
+    if clone_flags.contains(CloneFlags::CLONE_VM) {
+        parent.share_dumpable()
+    } else {
+        parent.fork_dumpable()
     }
 }
 
@@ -834,6 +848,7 @@ fn create_child_process(
     resource_limits: ResourceLimits,
     nice: Nice,
     oom_score_adj: i16,
+    dumpable: Arc<AtomicDumpable>,
     sig_dispositions: Arc<Mutex<SigDispositions>>,
     user_ns: Arc<UserNamespace>,
     thread_builder: PosixThreadBuilder,
@@ -844,6 +859,7 @@ fn create_child_process(
         resource_limits,
         nice,
         oom_score_adj,
+        dumpable,
         sig_dispositions,
         user_ns,
     );

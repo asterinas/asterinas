@@ -294,7 +294,7 @@ which are summarized in the table below.
 | 271     | ppoll                  | ✅             | [⚠️](syscall-flag-coverage/file-descriptor-and-io-control/#poll-and-ppoll) |
 | 272     | unshare                | ✅             | [⚠️](syscall-flag-coverage/namespaces-cgroups-and-security/#unshare) |
 | 273     | set_robust_list        | ✅             | 💯 |
-| 274     | get_robust_list        | ❌             | N/A |
+| 274     | get_robust_list        | ✅             | 💯 |
 | 275     | splice                 | ❌             | N/A |
 | 276     | tee                    | ❌             | N/A |
 | 277     | sync_file_range        | ❌             | N/A |
