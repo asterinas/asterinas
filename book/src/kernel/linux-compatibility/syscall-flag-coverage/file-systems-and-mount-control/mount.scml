@@ -1,7 +1,7 @@
 // Create a new mount
 mount(
     source, target, filesystemtype,
-    mountflags = MS_NODEV | MS_NOEXEC | MS_NOSYMFOLLOW,
+    mountflags = MS_NOATIME | MS_NODEV | MS_NODIRATIME | MS_NOEXEC | MS_NOSYMFOLLOW | MS_RELATIME | MS_STRICTATIME,
     data
 );
 

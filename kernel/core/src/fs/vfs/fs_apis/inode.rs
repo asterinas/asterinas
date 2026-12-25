@@ -450,6 +450,26 @@ pub(crate) trait Inode: Any + FileOps + Send + Sync {
     /// Sets the inode's metadata-change time.
     fn set_ctime(&self, self_dentry: &Dentry, time: Duration);
 
+    /// Updates the access time to `now` after an access to the contents.
+    ///
+    /// The VFS calls this only when its access time policy requires an update.
+    /// The update is best effort and should not wait for the inode lock.
+    ///
+    /// The default implementation calls [`Self::set_atime`]. A file system
+    /// overrides it if an access must not have the effects of the setter, such
+    /// as a copy-up.
+    fn update_atime(&self, self_dentry: &Dentry, now: Duration) {
+        self.set_atime(self_dentry, now);
+    }
+
+    /// Returns the granularity of the inode's times.
+    ///
+    /// The VFS truncates the current time to this granularity
+    /// before comparing it with the inode's times or storing it as the access time.
+    fn time_granularity(&self) -> Duration {
+        Duration::from_nanos(1)
+    }
+
     /// Returns the inode's page cache, if it has one.
     fn page_cache(&self) -> Option<VmoHandle> {
         None

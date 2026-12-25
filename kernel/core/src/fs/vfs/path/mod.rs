@@ -6,7 +6,7 @@ use core::time::Duration;
 
 pub(crate) use dentry::Dentry;
 use inherit_methods_macro::inherit_methods;
-use mount::MountTreeCloneMode;
+use mount::{AtimePolicy, MountTreeCloneMode};
 pub(crate) use mount::{MNT_UNIQUE_ID_MIN, Mount, PerMountFlags};
 pub(in crate::fs) use mount::{RecyclableMountId, UniqueMountId};
 pub(crate) use mount_namespace::MountNamespace;
@@ -25,9 +25,10 @@ use crate::{
             SyncMode,
         },
         pseudofs::NsInode,
+        utils::truncate_time,
         vfs::{
             file_system::{FileSystem, FsFlags},
-            inode::{HardLinkability, Inode, Metadata, MknodType, RenameMode},
+            inode::{HardLinkability, Inode, Metadata, MknodType, RenameMode, SymbolicLink},
             notify,
             registry::FsAndRoot,
             xattr::{self, XattrName, XattrNamespace, XattrSetFlags},
@@ -38,6 +39,7 @@ use crate::{
         Gid, Uid, UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread,
     },
     security::lsm::hooks as lsm_hooks,
+    time::clocks::RealTimeCoarseClock,
 };
 
 mod dentry;
@@ -382,6 +384,42 @@ impl Path {
         Ok(())
     }
 
+    /// Updates the access time after an access to the contents.
+    ///
+    /// The update follows the mount's access time policy and skips read-only
+    /// mounts and filesystems. It is best effort.
+    ///
+    /// Reference: <https://elixir.bootlin.com/linux/v7.3/source/fs/inode.c#L2266-L2331>
+    pub(in crate::fs) fn update_atime(&self) {
+        let inode = self.inode();
+        let mount_flags = self.mount.flags();
+        let atime_policy = mount_flags.atime_policy();
+        if atime_policy == AtimePolicy::Noatime
+            || mount_flags.contains(PerMountFlags::RDONLY)
+            || (mount_flags.contains(PerMountFlags::NODIRATIME) && inode.type_() == InodeType::Dir)
+            || self.fs().flags().contains(FsFlags::RDONLY)
+        {
+            return;
+        }
+
+        let now = truncate_time(
+            RealTimeCoarseClock::get().read_time(),
+            inode.time_granularity(),
+        );
+        let atime = inode.atime();
+        if atime_policy == AtimePolicy::Relatime
+            && !relatime_needs_update(atime, inode.mtime(), inode.ctime(), now)
+        {
+            return;
+        }
+
+        if atime == now {
+            return;
+        }
+
+        inode.update_atime(&self.dentry, now);
+    }
+
     /// Gets the parent `Path` within the same mount.
     ///
     /// This method returns the parent path within the same filesystem/mount.
@@ -563,6 +601,18 @@ pub(crate) enum TimestampUpdate {
         mtime: Option<Duration>,
         now: Duration,
     },
+}
+
+/// Returns whether a relatime mount updates an access time.
+///
+/// An update is due if the access time is not later than the modification or
+/// change time, or if it is at least a day old.
+fn relatime_needs_update(atime: Duration, mtime: Duration, ctime: Duration, now: Duration) -> bool {
+    const ONE_DAY_SECS: u64 = 24 * 60 * 60;
+
+    mtime >= atime
+        || ctime >= atime
+        || now.as_secs().saturating_sub(atime.as_secs()) >= ONE_DAY_SECS
 }
 
 fn try_get_mnt_ns_inode(dentry: &Dentry) -> Option<&NsInode<MountNamespace>> {
@@ -1031,6 +1081,14 @@ impl Path {
         namespace: XattrNamespace,
         list_writer: &mut VmWriter,
     ) -> Result<usize>;
+
+    /// Reads the symbolic link target and updates the access time.
+    pub(crate) fn read_link(&self) -> Result<SymbolicLink> {
+        if self.type_() == InodeType::SymLink {
+            self.update_atime();
+        }
+        self.inode().read_link()
+    }
 
     /// Sets the file's mode.
     ///

@@ -92,6 +92,7 @@ TEST_TMPDIR=/ext2 ./name_max/name_max
 ./overlayfs/nested_metacopy_redirect
 ./overlayfs/opaque_redirect
 ./overlayfs/ovl_test
+./overlayfs/read_lower_atime
 ./overlayfs/readdir_small_buffer
 ./overlayfs/redirect_metacopy
 ./overlayfs/rmdir_lower_only_nonempty

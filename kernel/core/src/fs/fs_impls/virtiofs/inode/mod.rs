@@ -345,6 +345,10 @@ impl Inode for VirtioFsInode {
         self.set_time(TimeField::Change, time);
     }
 
+    fn update_atime(&self, _self_dentry: &Dentry, _now: Duration) {
+        // The server maintains the times.
+    }
+
     fn page_cache(&self) -> Option<VmoHandle> {
         self.inner
             .read()

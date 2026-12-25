@@ -40,6 +40,8 @@ pub(crate) struct InodeHandle {
     /// Observer of the mounted filesystem's aggregated writeback errors.
     fs_wb_error_observer: Option<SpinLock<ErrorObserver>>,
     readahead: Readahead,
+    /// Whether the file is a regular file with a page cache.
+    has_page_cache: bool,
     /// Path and common states of the handle.
     //
     // This field is placed last so that its `Path` keeps the corresponding filesystem alive
@@ -109,12 +111,15 @@ impl InodeHandle {
                 (None, None)
             };
 
+        let has_page_cache = inode_type.is_regular_file() && inode.page_cache().is_some();
+
         Ok(Self {
             open_file,
             offset: Mutex::new(0),
             inode_wb_error_observer: SpinLock::new(inode_wb_error_observer),
             fs_wb_error_observer,
             readahead: Readahead::default(),
+            has_page_cache,
             common: FileCommon::new(path, access_mode, status_flags),
         })
     }
@@ -200,6 +205,9 @@ impl InodeHandle {
         let mut offset = self.offset.lock();
         let read_cnt = file_ops.readdir_at(*offset, visitor)?;
         *offset += read_cnt;
+        drop(offset);
+
+        self.file_accessed();
         Ok(read_cnt)
     }
 
@@ -325,13 +333,14 @@ impl InodeHandle {
         writer: &VmWriter,
         status_flags: StatusFlags,
     ) -> Option<&Readahead> {
-        if !writer.has_avail() || status_flags.contains(StatusFlags::O_DIRECT) {
+        if !self.has_page_cache
+            || !writer.has_avail()
+            || status_flags.contains(StatusFlags::O_DIRECT)
+        {
             return None;
         }
 
-        let readahead = self.readahead()?;
-        let inode = self.path().inode();
-        (inode.type_().is_regular_file() && inode.page_cache().is_some()).then_some(readahead)
+        self.readahead()
     }
 
     fn read_at_impl(
@@ -341,13 +350,31 @@ impl InodeHandle {
         writer: &mut VmWriter,
         status_flags: StatusFlags,
     ) -> Result<usize> {
-        let Some(readahead) = self.readahead_for_read(writer, status_flags) else {
-            return file_ops.read_at(offset, writer, status_flags);
+        // Only a read of a non-zero length from a file with a page cache,
+        // either buffered or direct, updates the access time.
+        //
+        // Reference: <https://elixir.bootlin.com/linux/v7.3/source/mm/filemap.c#L2975-L3017>
+        let updates_atime = self.has_page_cache && writer.has_avail();
+
+        let len = if let Some(readahead) = self.readahead_for_read(writer, status_flags) {
+            let len = file_ops.read_at_ahead(offset, writer, status_flags, readahead)?;
+            readahead.finish_read(offset, len);
+            len
+        } else {
+            file_ops.read_at(offset, writer, status_flags)?
         };
 
-        let len = file_ops.read_at_ahead(offset, writer, status_flags, readahead)?;
-        readahead.finish_read(offset, len);
+        if updates_atime {
+            self.file_accessed();
+        }
         Ok(len)
+    }
+
+    /// Updates the access time after an access, unless the file is opened with `O_NOATIME`.
+    fn file_accessed(&self) {
+        if !self.status_flags().contains(StatusFlags::O_NOATIME) {
+            self.path().update_atime();
+        }
     }
 }
 
@@ -476,20 +503,22 @@ impl FileLike for InodeHandle {
     fn mappable(&self, request: FileMmapRequest) -> Result<MappableObject<'_>> {
         // The `O_PATH` flag and access mode have already been checked in the syscall layer.
 
-        if let Some(ref open_file) = self.open_file {
+        let mappable = if let Some(ref open_file) = self.open_file {
             // If the file is a special file (e.g., device file), we should
             // return the file-specific mappable object.
-            return open_file.mappable(request);
-        }
-
-        let inode = self.path().inode();
-        if let Some(page_cache) = inode.page_cache() {
+            open_file.mappable(request)?
+        } else if let Some(page_cache) = self.path().inode().page_cache() {
             // Otherwise, if the inode has a page cache, it is a file-backed
             // mapping and we return the VMO as the mappable object.
-            Ok(MappableObject::Vmo(page_cache))
+            MappableObject::Vmo(page_cache)
         } else {
-            Err(errno!(ENODEV, "the file is not mappable"))
+            return Err(errno!(ENODEV, "the file is not mappable"));
+        };
+
+        if self.has_page_cache {
+            self.file_accessed();
         }
+        Ok(mappable)
     }
 
     fn readahead(&self) -> Option<&Readahead> {

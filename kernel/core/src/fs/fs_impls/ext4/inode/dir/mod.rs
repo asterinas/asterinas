@@ -56,12 +56,7 @@ impl Inode {
         offset: usize,
         visitor: &mut dyn DirentVisitor,
     ) -> Result<usize> {
-        let result = {
-            let inner = self.inner.read();
-            inner.readdir_at(offset, visitor)
-        };
-        self.inner.write().set_atime(utils::now());
-        result
+        self.inner.read().readdir_at(offset, visitor)
     }
 
     /// Removes an empty sub-directory.
@@ -82,11 +77,11 @@ impl Inode {
             return Err(errno!(ENOTEMPTY));
         }
 
-        child_inner.set_ctime(utils::now());
+        child.times.set_ctime(utils::now());
         child_inner.dec_link_count(2);
 
         if child_inner.link_count() == 0 {
-            child_inner.write_back_inode_desc(&fs, child.ino())?;
+            child_inner.write_back_inode_desc(&fs, child.ino(), &child.times)?;
             let _ = fs.remove_inode(child.ino());
         }
 
@@ -97,7 +92,7 @@ impl Inode {
 
         parent_inner.delete_entry(&entry_info)?;
         parent_inner.dec_link_count(1);
-        parent_inner.set_mtime_ctime(utils::now());
+        self.times.set_mtime_ctime(utils::now());
 
         Ok(())
     }
@@ -167,7 +162,7 @@ impl Inode {
         if type_ == InodeType::Dir {
             parent_inner.inc_link_count(1);
         }
-        parent_inner.set_mtime_ctime(utils::now());
+        self.times.set_mtime_ctime(utils::now());
         fs.insert_inode(child.clone());
         Ok(child)
     }
@@ -193,10 +188,10 @@ impl Inode {
             None => dir_inner.grow_dir_block(&fs)?,
         };
         dir_inner.add_entry(&slot, name, old.ino, dir_entry_file_type)?;
-        dir_inner.set_mtime_ctime(utils::now());
+        self.times.set_mtime_ctime(utils::now());
 
         let old_inner = guards.inner_mut(old.ino());
-        old_inner.set_ctime(utils::now());
+        old.times.set_ctime(utils::now());
         old_inner.inc_link_count(1);
         Ok(())
     }
@@ -223,14 +218,14 @@ impl Inode {
         debug_assert_eq!(entry_info.ino, child.ino);
 
         parent_inner.delete_entry(&entry_info)?;
-        parent_inner.set_mtime_ctime(utils::now());
+        self.times.set_mtime_ctime(utils::now());
 
         // Update timestamps before dropping the target link count.
         let child_inner = guards.inner_mut(child.ino());
-        child_inner.set_ctime(utils::now());
+        child.times.set_ctime(utils::now());
         child_inner.dec_link_count(1);
         if child_inner.link_count() == 0 {
-            child_inner.write_back_inode_desc(&fs, child.ino())?;
+            child_inner.write_back_inode_desc(&fs, child.ino(), &child.times)?;
             let _ = fs.remove_inode(child.ino());
         }
         Ok(())
@@ -343,7 +338,7 @@ impl Inode {
             if old_is_dir && has_replaced {
                 dir_inner.dec_link_count(1);
             }
-            dir_inner.set_mtime_ctime(utils::now());
+            self.times.set_mtime_ctime(utils::now());
         } else {
             let new_dir_inner = guards.inner_mut(new_dir_inode.ino);
             if has_replaced {
@@ -354,27 +349,27 @@ impl Inode {
             if old_is_dir && !has_replaced {
                 new_dir_inner.inc_link_count(1);
             }
-            new_dir_inner.set_mtime_ctime(utils::now());
+            new_dir_inode.times.set_mtime_ctime(utils::now());
             let source_inner = guards.inner_mut(self.ino);
             let old_info = &source_inner.find_entry_info(old_name)?;
             source_inner.delete_entry(old_info)?;
             if old_is_dir {
                 source_inner.dec_link_count(1);
             }
-            source_inner.set_mtime_ctime(utils::now());
+            self.times.set_mtime_ctime(utils::now());
         }
 
         // Step 4.2: update replaced inode link count.
         if let Some(replaced) = replaced_inode {
             let replaced_inner = guards.inner_mut(replaced.ino());
-            replaced_inner.set_ctime(utils::now());
+            replaced.times.set_ctime(utils::now());
             if old_is_dir {
                 replaced_inner.dec_link_count(1);
             }
             replaced_inner.dec_link_count(1);
 
             if replaced_inner.link_count() == 0 {
-                replaced_inner.write_back_inode_desc(&fs, replaced.ino())?;
+                replaced_inner.write_back_inode_desc(&fs, replaced.ino(), &replaced.times)?;
                 let _ = fs.remove_inode(replaced.ino());
             }
         }
@@ -389,9 +384,9 @@ impl Inode {
                 DirEntryFileType::Dir,
             )?;
             old_inner.remove_flags(FileFlags::INDEX_DIR);
-            old_inner.set_mtime_ctime(utils::now());
+            old_inode.times.set_mtime_ctime(utils::now());
         } else {
-            old_inner.set_ctime(utils::now());
+            old_inode.times.set_ctime(utils::now());
         }
 
         Ok(())

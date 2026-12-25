@@ -146,6 +146,10 @@ impl Inode for Ext4Inode {
         self.set_ctime(time)
     }
 
+    fn time_granularity(&self) -> Duration {
+        self.time_granularity()
+    }
+
     fn page_cache(&self) -> Option<VmoHandle> {
         self.page_cache()
     }

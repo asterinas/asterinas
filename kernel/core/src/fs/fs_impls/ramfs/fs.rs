@@ -19,7 +19,7 @@ use crate::{
         file::{AccessMode, InodeMode, InodeType, PerOpenFileOps, StatusFlags, mkmod},
         pipe::Pipe,
         pseudofs::AnonDeviceId,
-        utils::{self, CStr256, DirentVisitor},
+        utils::{self, CStr256, DirentVisitor, InodeTimes},
         vfs::{
             file_system::{FileSystem, FsEventSubscriberStats, SuperBlock},
             inode::{
@@ -81,6 +81,7 @@ impl RamFs {
                     Uid::new_root(),
                     Gid::new_root(),
                 )),
+                times: new_times(),
                 ino: ROOT_INO,
                 typ: InodeType::Dir,
                 dir_revalidation_policy: revalidation_policy,
@@ -140,6 +141,8 @@ pub(in crate::fs::fs_impls) struct RamInode {
     inner: Inner,
     /// Inode metadata
     metadata: Mutex<InodeMeta>,
+    /// Inode times
+    times: InodeTimes,
     /// Inode number
     ino: u64,
     /// Type of the inode
@@ -289,9 +292,6 @@ impl Inner {
 struct InodeMeta {
     size: usize,
     blocks: usize,
-    atime: Duration,
-    mtime: Duration,
-    ctime: Duration,
     mode: InodeMode,
     nlinks: usize,
     /// Whether the inode may get a hard link while it has none.
@@ -305,13 +305,9 @@ struct InodeMeta {
 
 impl InodeMeta {
     pub(crate) fn new(mode: InodeMode, uid: Uid, gid: Gid) -> Self {
-        let now = now();
         Self {
             size: 0,
             blocks: 0,
-            atime: now,
-            mtime: now,
-            ctime: now,
             mode,
             nlinks: 1,
             linkable_without_links: false,
@@ -321,13 +317,9 @@ impl InodeMeta {
     }
 
     pub(crate) fn new_dir(mode: InodeMode, uid: Uid, gid: Gid) -> Self {
-        let now = now();
         Self {
             size: NUM_SPECIAL_ENTRIES,
             blocks: 1,
-            atime: now,
-            mtime: now,
-            ctime: now,
             mode,
             nlinks: NUM_SPECIAL_ENTRIES,
             linkable_without_links: false,
@@ -368,18 +360,6 @@ impl InodeMeta {
         self.blocks
             .checked_mul(BLOCK_SIZE / SECTOR_SIZE)
             .expect("ramfs allocated sector count overflow")
-    }
-
-    pub(crate) fn set_atime(&mut self, time: Duration) {
-        self.atime = time;
-    }
-
-    pub(crate) fn set_mtime(&mut self, time: Duration) {
-        self.mtime = time;
-    }
-
-    pub(crate) fn set_ctime(&mut self, time: Duration) {
-        self.ctime = time;
     }
 
     pub(crate) fn inc_nlinks(&mut self) {
@@ -560,6 +540,7 @@ impl RamInode {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_dir(weak_self.clone(), parent.clone()),
             metadata: Mutex::new(InodeMeta::new_dir(mode, uid, gid)),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: InodeType::Dir,
             dir_revalidation_policy: fs.revalidation_policy,
@@ -582,6 +563,7 @@ impl RamInode {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_file(),
             metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: InodeType::File,
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -605,6 +587,7 @@ impl RamInode {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_file(),
             metadata: Mutex::new(InodeMeta::new_tmpfile(mode, uid, gid, hard_linkability)),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: InodeType::File,
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -628,6 +611,7 @@ impl RamInode {
         Self {
             inner: Inner::new_file_in_memfd(),
             metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
+            times: new_times(),
             ino: weak_self.as_ptr() as u64,
             typ: InodeType::File,
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -655,6 +639,7 @@ impl RamInode {
                 metadata.size = target.len();
                 metadata
             }),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: InodeType::SymLink,
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -684,6 +669,7 @@ impl RamInode {
         Arc::new_cyclic(|weak_self| RamInode {
             inner,
             metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: dev_type.into(),
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -706,6 +692,7 @@ impl RamInode {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_socket(),
             metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: InodeType::Socket,
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -728,6 +715,7 @@ impl RamInode {
         Arc::new_cyclic(|weak_self| RamInode {
             inner: Inner::new_named_pipe(),
             metadata: Mutex::new(InodeMeta::new(mode, uid, gid)),
+            times: new_times(),
             ino: fs.alloc_id(),
             typ: InodeType::NamedPipe,
             dir_revalidation_policy: RevalidationPolicy::empty(),
@@ -829,12 +817,11 @@ impl RamInode {
         let now = now();
         let mut self_meta = self.metadata.lock();
         self_meta.dec_size();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self.times.set_mtime_ctime(now);
         drop(self_meta);
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
-        target_meta.set_ctime(now);
+        target.times.set_ctime(now);
 
         Ok(true)
     }
@@ -899,8 +886,7 @@ impl RamInode {
         let mut self_meta = self.metadata.lock();
         self_meta.dec_size();
         self_meta.dec_nlinks();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self.times.set_mtime_ctime(now);
         drop(self_meta);
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
@@ -948,8 +934,7 @@ impl RamInode {
 
         let now = now();
         let mut inode_meta = self.metadata.lock();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        self.times.set_mtime_ctime(now);
         inode_meta.inc_size();
         if type_ == InodeType::Dir {
             inode_meta.inc_nlinks();
@@ -1002,8 +987,7 @@ impl RamInode {
 
         let now = now();
         let mut inode_meta = self.metadata.lock();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        self.times.set_mtime_ctime(now);
         inode_meta.inc_size();
 
         Ok(new_inode)
@@ -1027,8 +1011,7 @@ impl RamInode {
             return Ok(());
         }
         let now = now();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        self.times.set_mtime_ctime(now);
 
         if new_size > file_size {
             inode_meta.resize(new_size);
@@ -1067,9 +1050,6 @@ impl FileOps for RamInode {
             _ => return Err(errno!(EISDIR, "read is not supported")),
         };
 
-        if self.typ == InodeType::File {
-            self.metadata.lock().set_atime(now());
-        }
         Ok(read_len)
     }
 
@@ -1100,8 +1080,7 @@ impl FileOps for RamInode {
                 let new_size = offset + write_len;
                 let should_expand_size = new_size > file_size;
                 let new_size_aligned = new_size.align_up(BLOCK_SIZE);
-                inode_meta.set_mtime(now);
-                inode_meta.set_ctime(now);
+                self.times.set_mtime_ctime(now);
                 if should_expand_size {
                     inode_meta.size = new_size;
                     inode_meta.blocks = new_size_aligned / BLOCK_SIZE;
@@ -1135,8 +1114,6 @@ impl FileOps for RamInode {
             .read()
             .visit_entry(offset, visitor)?;
 
-        self.metadata.lock().set_atime(now());
-
         Ok(cnt)
     }
 }
@@ -1157,27 +1134,27 @@ impl Inode for RamInode {
     }
 
     fn atime(&self) -> Duration {
-        self.metadata.lock().atime
+        self.times.atime()
     }
 
     fn set_atime(&self, _self_dentry: &Dentry, time: Duration) {
-        self.metadata.lock().set_atime(time);
+        self.times.set_atime(time);
     }
 
     fn mtime(&self) -> Duration {
-        self.metadata.lock().mtime
+        self.times.mtime()
     }
 
     fn set_mtime(&self, _self_dentry: &Dentry, time: Duration) {
-        self.metadata.lock().set_mtime(time);
+        self.times.set_mtime(time);
     }
 
     fn ctime(&self) -> Duration {
-        self.metadata.lock().ctime
+        self.times.ctime()
     }
 
     fn set_ctime(&self, _self_dentry: &Dentry, time: Duration) {
-        self.metadata.lock().set_ctime(time);
+        self.times.set_ctime(time);
     }
 
     fn ino(&self) -> u64 {
@@ -1195,7 +1172,7 @@ impl Inode for RamInode {
     fn set_mode(&self, _self_dentry: &Dentry, mode: InodeMode) -> Result<()> {
         let mut inode_meta = self.metadata.lock();
         inode_meta.mode = mode;
-        inode_meta.set_ctime(now());
+        self.times.set_ctime(now());
         Ok(())
     }
 
@@ -1206,7 +1183,7 @@ impl Inode for RamInode {
     fn set_owner(&self, _self_dentry: &Dentry, uid: Uid) -> Result<()> {
         let mut inode_meta = self.metadata.lock();
         inode_meta.uid = uid;
-        inode_meta.set_ctime(now());
+        self.times.set_ctime(now());
         Ok(())
     }
 
@@ -1217,7 +1194,7 @@ impl Inode for RamInode {
     fn set_group(&self, _self_dentry: &Dentry, gid: Gid) -> Result<()> {
         let mut inode_meta = self.metadata.lock();
         inode_meta.gid = gid;
-        inode_meta.set_ctime(now());
+        self.times.set_ctime(now());
         Ok(())
     }
 
@@ -1307,14 +1284,13 @@ impl Inode for RamInode {
         // Add the link before exposing the new entry to concurrent lookup or unlink.
         let mut old_meta = old.metadata.lock();
         old_meta.check_and_inc_nlinks()?;
-        old_meta.set_ctime(now);
+        old.times.set_ctime(now);
         drop(old_meta);
         self_dir.append_entry(name, old.this.upgrade().unwrap());
         drop(self_dir);
 
         let mut self_meta = self.metadata.lock();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self.times.set_mtime_ctime(now);
         self_meta.inc_size();
 
         Ok(())
@@ -1377,7 +1353,7 @@ impl Inode for RamInode {
             if dst_inode.typ == InodeType::Dir {
                 dst_meta.dec_nlinks();
             }
-            dst_meta.set_ctime(now);
+            dst_inode.times.set_ctime(now);
         };
 
         let new_dir_inode = new_dir_dentry.inode().downcast_ref::<RamInode>().unwrap();
@@ -1414,8 +1390,8 @@ impl Inode for RamInode {
 
                 let now = now();
                 DirChange::touch().apply(self, now);
-                src_inode.metadata.lock().set_ctime(now);
-                dst_inode.metadata.lock().set_ctime(now);
+                src_inode.times.set_ctime(now);
+                dst_inode.times.set_ctime(now);
             } else if let Some((dst_idx, dst_inode)) = self_dir.get_entry(new_name) {
                 check_replace_inode_fn(&src_inode, &dst_inode)?;
                 if dst_dir.as_ref().is_some_and(|dir| !dir.is_empty_children()) {
@@ -1432,7 +1408,7 @@ impl Inode for RamInode {
                 drop(self_dir);
 
                 DirChange::del(&src_inode).apply(self, now);
-                src_inode.metadata.lock().set_ctime(now);
+                src_inode.times.set_ctime(now);
             } else {
                 self_dir.substitute_entry(
                     src_idx,
@@ -1442,7 +1418,7 @@ impl Inode for RamInode {
 
                 let now = now();
                 DirChange::touch().apply(self, now);
-                src_inode.metadata.lock().set_ctime(now);
+                src_inode.times.set_ctime(now);
             }
         }
         // Or rename across different directories
@@ -1480,8 +1456,8 @@ impl Inode for RamInode {
                 let now = now();
                 DirChange::exchange(&src_inode, &dst_inode).apply(self, now);
                 DirChange::exchange(&dst_inode, &src_inode).apply(new_dir_inode, now);
-                src_inode.metadata.lock().set_ctime(now);
-                dst_inode.metadata.lock().set_ctime(now);
+                src_inode.times.set_ctime(now);
+                dst_inode.times.set_ctime(now);
 
                 dst_inode.set_parent_if_dir(self.this.clone());
             } else if let Some((dst_idx, dst_inode)) = target_dir.get_entry(new_name) {
@@ -1500,7 +1476,7 @@ impl Inode for RamInode {
 
                 DirChange::del(&src_inode).apply(self, now);
                 DirChange::exchange(&dst_inode, &src_inode).apply(new_dir_inode, now);
-                src_inode.metadata.lock().set_ctime(now);
+                src_inode.times.set_ctime(now);
             } else {
                 self_dir.remove_entry(src_idx);
                 target_dir.append_entry(new_name, src_inode.clone());
@@ -1510,7 +1486,7 @@ impl Inode for RamInode {
                 let now = now();
                 DirChange::del(&src_inode).apply(self, now);
                 DirChange::add(&src_inode).apply(new_dir_inode, now);
-                src_inode.metadata.lock().set_ctime(now);
+                src_inode.times.set_ctime(now);
             }
 
             src_inode.set_parent_if_dir(new_dir_inode.this.clone());
@@ -1535,9 +1511,9 @@ impl Inode for RamInode {
             size: inode_metadata.size,
             optimal_block_size: BLOCK_SIZE,
             nr_sectors_allocated: inode_metadata.nr_sectors_allocated(),
-            last_access_at: inode_metadata.atime,
-            last_modify_at: inode_metadata.mtime,
-            last_meta_change_at: inode_metadata.ctime,
+            last_access_at: self.times.atime(),
+            last_modify_at: self.times.mtime(),
+            last_meta_change_at: self.times.ctime(),
             type_: self.typ,
             mode: inode_metadata.mode,
             nr_hard_links: inode_metadata.nlinks,
@@ -1702,8 +1678,7 @@ impl DirChange {
         if self.new_type == Some(InodeType::Dir) {
             meta.inc_nlinks();
         }
-        meta.set_mtime(now);
-        meta.set_ctime(now);
+        dir.times.set_mtime_ctime(now);
     }
 }
 
@@ -1727,6 +1702,11 @@ fn write_lock_direntries_by_ino<'a, const N: usize>(
 
 fn now() -> Duration {
     RealTimeCoarseClock::get().read_time()
+}
+
+fn new_times() -> InodeTimes {
+    let now = now();
+    InodeTimes::new(now, now, now)
 }
 
 pub(super) struct RamFsType;
