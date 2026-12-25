@@ -28,6 +28,7 @@ use crate::{
         posix_thread::{AsPosixThread, PosixThread},
         signal::{
             HandlePendingSignal, PollHandle, Pollable, Poller,
+            c_types::SigInfoLayout,
             constants::{SIGKILL, SIGSTOP},
             sig_mask::{AtomicSigMask, SigMask},
             signals::Signal,
@@ -309,24 +310,29 @@ trait ToSignalfdSiginfo {
 impl ToSignalfdSiginfo for Box<dyn Signal> {
     fn to_signalfd_siginfo(&self) -> SignalfdSiginfo {
         let siginfo = self.to_info();
-        SignalfdSiginfo {
-            ssi_signo: siginfo.si_signo as _,
-            ssi_errno: siginfo.si_errno,
-            ssi_code: siginfo.si_code,
-            ssi_pid: 0,
-            ssi_uid: 0,
-            ssi_fd: 0,
-            ssi_tid: 0,
-            ssi_band: 0,
-            ssi_overrun: 0,
-            ssi_trapno: 0,
-            ssi_status: 0,
-            ssi_int: 0,
-            ssi_ptr: 0,
-            ssi_utime: 0,
-            ssi_stime: 0,
-            ssi_addr: 0,
-            _pad: [0; 48],
+        let mut fdsi = SignalfdSiginfo::new_zeroed();
+        fdsi.ssi_signo = siginfo.si_signo as _;
+        fdsi.ssi_errno = siginfo.si_errno;
+        fdsi.ssi_code = siginfo.si_code;
+
+        let layout = siginfo.layout();
+        match layout {
+            SigInfoLayout::Kill
+            | SigInfoLayout::Rt
+            | SigInfoLayout::UnknownKill
+            | SigInfoLayout::UnknownRt => {
+                let (pid, uid) = siginfo.pid_uid();
+                fdsi.ssi_pid = pid;
+                fdsi.ssi_uid = uid.into();
+            }
+            SigInfoLayout::Other | SigInfoLayout::UnknownOther => {}
         }
+        if matches!(layout, SigInfoLayout::Rt | SigInfoLayout::UnknownRt) {
+            let sigval = siginfo.sigval();
+            fdsi.ssi_int = sigval.read_int();
+            fdsi.ssi_ptr = sigval.read_ptr() as u64;
+        }
+
+        fdsi
     }
 }

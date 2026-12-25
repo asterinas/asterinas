@@ -61,6 +61,7 @@ define_std_signums! {
 }
 
 pub(crate) const SI_ASYNCNL: i32 = -60;
+pub(crate) const SI_DETHREAD: i32 = -7;
 pub(crate) const SI_TKILL: i32 = -6;
 pub(crate) const SI_SIGIO: i32 = -5;
 pub(crate) const SI_ASYNCIO: i32 = -4;
@@ -112,3 +113,12 @@ pub(crate) const TRAP_BRANCH: i32 = 3;
 pub(crate) const TRAP_HWBKPT: i32 = 4;
 pub(crate) const TRAP_UNK: i32 = 5;
 pub(crate) const TRAP_PERF: i32 = 6;
+
+pub(crate) const NSIGILL: i32 = 11;
+pub(crate) const NSIGFPE: i32 = 15;
+pub(crate) const NSIGSEGV: i32 = 10;
+pub(crate) const NSIGBUS: i32 = 5;
+pub(crate) const NSIGTRAP: i32 = 6;
+pub(crate) const NSIGCHLD: i32 = 6;
+pub(crate) const NSIGPOLL: i32 = 6;
+pub(crate) const NSIGSYS: i32 = 2;
