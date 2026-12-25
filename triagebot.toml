@@ -42,3 +42,8 @@ review_labels = ["S-waiting-on-review"]
 remove_labels = ["S-waiting-on-author"]
 # Those labels are added when PR author requests a review from an assignee.
 add_labels = ["S-waiting-on-review"]
+
+[pr-review]
+# Allow authorized maintainers to request an AI-assisted code review.
+# @boterinas pr-review <full-head-sha>
+# The specified SHA must match the current HEAD of the pull request.
