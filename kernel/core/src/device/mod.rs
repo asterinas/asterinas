@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod dm;
 mod evdev;
 mod fb;
 mod mem;
@@ -11,7 +12,7 @@ pub(crate) mod tty;
 
 use device_id::DeviceId;
 pub(crate) use mem::{getrandom, geturandom};
-pub(crate) use pty::{PtyMaster, PtySlave, new_pty_pair};
+pub(crate) use pty::{PtyDriver, PtyMaster, PtySlave, new_pty_pair};
 pub(crate) use registry::lookup;
 
 use crate::{
@@ -57,6 +58,7 @@ pub(crate) fn init_in_first_kthread() {
     registry::init_in_first_kthread();
     mem::init_in_first_kthread();
     misc::init_in_first_kthread();
+    dm::init_in_first_kthread();
     evdev::init_in_first_kthread();
     // TODO: Transfer ownership of the boot framebuffer to DRM and skip registering the
     // legacy framebuffer device once DRM has initialized successfully.

@@ -5,12 +5,13 @@
 use core::time::Duration;
 
 use aster_util::slot_vec::SlotVec;
+use device_id::{MajorId, MinorId};
 use id_alloc::IdAlloc;
 
 pub(crate) use self::ptmx::Ptmx;
 use self::slave::PtySlaveInode;
 use crate::{
-    device::PtyMaster,
+    device::{PtyDriver, PtyMaster, tty::TtyDriver},
     fs::{
         file::{InodeMode, InodeType, StatusFlags, mkmod},
         pseudofs::AnonDeviceId,
@@ -152,7 +153,27 @@ impl FsType for DevPtsType {
 }
 
 pub(super) fn init() {
+    use crate::device::registry::char;
+
+    // The registration describes the driver, not a particular devpts mount or
+    // an allocated PTY pair. This implementation uses one slave major.
+    static REGIONS: spin::Once<[char::DeviceRegionOwner; 2]> = spin::Once::new();
+    let regions = [
+        char::acquire_device_id(
+            MajorId::new(ptmx::PTMX_MAJOR_NUM),
+            MinorId::new(ptmx::PTMX_MINOR_NUM),
+            "/dev/ptmx",
+        )
+        .unwrap(),
+        char::acquire_region(
+            MajorId::new(PtyDriver::DEVICE_MAJOR_ID as u16),
+            0..MAX_PTY_NUM as u32,
+            "pts",
+        )
+        .unwrap(),
+    ];
     crate::fs::vfs::registry::register(&DevPtsType).unwrap();
+    REGIONS.call_once(|| regions);
 }
 
 struct RootInode {
