@@ -9,7 +9,7 @@ use core::{
 use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 use ostd::{
     impl_untyped_frame_meta_for,
-    mm::{Frame, HasPaddr, frame::linked_list::Link},
+    mm::{Frame, HasPaddr, VmIoFill, frame::linked_list::Link},
     sync::WaitQueue,
 };
 
@@ -121,7 +121,7 @@ impl AtomicPageFlags {
 
 impl PageFlags {
     /// Checks if the page is uninitialized.
-    pub(super) fn is_uninit(self) -> bool {
+    pub(crate) fn is_uninit(self) -> bool {
         !self.contains(Self::INITIALIZED)
     }
 
@@ -174,12 +174,12 @@ impl CachePageMeta {
     }
 
     /// Returns the weak owner without extending the lifetime of its contents.
-    pub(super) fn owner(&self) -> &Weak<Vmo> {
+    pub(crate) fn owner(&self) -> &Weak<Vmo> {
         &self.owner
     }
 
     /// Returns the immutable page index within the owner.
-    pub(super) fn index(&self) -> usize {
+    pub(crate) fn index(&self) -> usize {
         self.index
     }
 
@@ -351,8 +351,9 @@ impl CachePageExt for CachePage {
 
 /// A locked cache page that owns its page handle by default.
 ///
-/// The locked page has the exclusive right to perform critical
-/// state transitions (e.g., preparing for I/O).
+/// The lock serializes initialization, dirty-state changes, writeback
+/// submission, and eviction of backed pages. It does not wait for in-flight
+/// writeback or prevent truncation and discard from removing the page.
 ///
 /// Use [`LockedCachePageGuard`] when the lock should borrow an existing
 /// [`CachePage`] instead of taking ownership of it.
@@ -392,6 +393,18 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
         self.page.as_ref().expect("page already taken").borrow()
     }
 
+    /// Returns whether a backed page is still attached to its original cache.
+    ///
+    /// Use this after re-locking a retained frame, for example during a
+    /// shared write fault. A positive result holds until unlock only if the
+    /// caller keeps the owner alive and excludes truncation and discard.
+    /// Anonymous pages do not track cancellation.
+    pub(crate) fn is_attached(&self) -> bool {
+        !self
+            .state()
+            .intersects(PageFlags::EVICTED | PageFlags::CANCELLED)
+    }
+
     /// Marks the page's contents as initialized and readable.
     ///
     /// The page retains its current dirty state.
@@ -399,6 +412,13 @@ impl<PageRef: Borrow<CachePage>> LockedCachePage<PageRef> {
         self.metadata()
             .flags
             .fetch_insert(PageFlags::INITIALIZED, Ordering::Release);
+    }
+
+    /// Initializes the entire page with zeros without marking it dirty.
+    pub(crate) fn init_zeroed(&self) {
+        debug_assert!(self.state().is_uninit());
+        self.fill_zeros(0, PAGE_SIZE).unwrap();
+        self.set_initialized();
     }
 
     /// Clears the page's dirty flag.
