@@ -20,14 +20,14 @@ pub(super) fn sys_lseek(
         raw_fd, offset, whence
     );
 
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
+
     let seek_from = match SeekType::try_from(whence)? {
         SeekType::SEEK_SET => SeekFrom::Start(offset.cast_unsigned()),
         SeekType::SEEK_CUR => SeekFrom::Current(offset),
         SeekType::SEEK_END => SeekFrom::End(offset),
     };
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
 
     let offset = file.seek(seek_from)?;
     Ok(SyscallReturn::Return(offset as _))
