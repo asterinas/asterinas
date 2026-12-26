@@ -49,6 +49,8 @@
 //! lock of its pair: the directory transaction lock is taken and released
 //! inside its guard.
 
+#![short_vis_path::add(overlayfs)]
+
 mod copyup;
 mod data;
 mod dir;
@@ -68,17 +70,17 @@ use core::{
 
 use spin::Once;
 
-use self::{
-    copyup::CopyUpMode,
-    identity::ObjectVisibleId,
-    lookup::{Lookup, NegativeLookup},
-    readdir::{OverlayInodeLockGuard, OverlayInodeLockPayload},
-};
+pub(in overlayfs) use self::copyup::CopyUpMode;
 pub(super) use self::{
     dir::whiteout::WhiteoutCache,
     identity::{IdentityMode, IdentityPolicy},
     inode_cache::InodeCache,
     xattr::OverlayXattrType,
+};
+use self::{
+    identity::ObjectVisibleId,
+    lookup::{Lookup, NegativeLookup},
+    readdir::{OverlayInodeLockGuard, OverlayInodeLockPayload},
 };
 use crate::{
     fs::{
