@@ -8,5 +8,7 @@ cd "$(dirname "$0")"
 
 ./mem
 ./pci
+./virtio
+./virtio_fs
 
 echo "All device model tests passed."
