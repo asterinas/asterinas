@@ -262,6 +262,70 @@ impl UpperWorkdirInuse {
         Ok(())
     }
 
+    /// Checks that an existing `work/incompat` directory is empty.
+    pub(super) fn check_workdir_compat(&self) -> Result<()> {
+        let workdir = self.workdir.dentry.as_dir_dentry_or_err()?;
+        let work = match workdir.lookup_child("work") {
+            Ok(work) => work,
+            Err(err) if err.error() == Errno::ENOENT => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if !work.type_().is_directory() {
+            return Ok(());
+        }
+        let work = work.as_dir_dentry_or_err()?;
+        let incompat = match work.lookup_child("incompat") {
+            Ok(incompat) => incompat,
+            Err(err) if err.error() == Errno::ENOENT => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if !incompat.type_().is_directory() {
+            return Ok(());
+        }
+        if read_child_names(incompat.inode())?.is_empty() {
+            return Ok(());
+        }
+        error!("the overlay workdir has a non-empty `work/incompat` directory");
+        Err(errno!(
+            EINVAL,
+            "the workdir contains an unsupported non-empty `work/incompat` directory"
+        ))
+    }
+
+    /// Creates or reuses the volatile marker at `<workdir>/work/incompat/volatile/dirty`.
+    pub(super) fn create_volatile_marker(&self) -> Result<()> {
+        const COMPONENTS: [(&str, InodeType); 3] = [
+            ("incompat", InodeType::Dir),
+            ("volatile", InodeType::Dir),
+            ("dirty", InodeType::File),
+        ];
+
+        let mut parent = Arc::clone(self.workdir_workspace()?);
+        for (name, kind) in COMPONENTS {
+            let parent_dir = parent.as_dir_dentry_or_err()?;
+            parent = match parent_dir.lookup_child(name) {
+                Ok(child) => {
+                    if kind == InodeType::Dir && !child.type_().is_directory() {
+                        return Err(errno!(
+                            ENOTDIR,
+                            "an overlay marker entry is not a directory"
+                        ));
+                    }
+                    child
+                }
+                Err(err) if err.error() == Errno::ENOENT => {
+                    parent_dir.create_child(name, || {
+                        parent_dir
+                            .inode()
+                            .create(&parent_dir, name, kind, InodeMode::empty())
+                    })?
+                }
+                Err(err) => return Err(err),
+            };
+        }
+        Ok(())
+    }
+
     /// Persists the claimed overlay uuid on the upper root and returns it.
     pub(super) fn persist_identity(&self, namespace: XattrNamespace) -> Result<Uuid> {
         let value = self.workdir.token.value().to_le_bytes();
