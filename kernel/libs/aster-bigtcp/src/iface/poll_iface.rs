@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{collections::btree_set::BTreeSet, sync::Arc, vec::Vec};
+use alloc::{
+    collections::{btree_set::BTreeSet, vec_deque::VecDeque},
+    sync::Arc,
+    vec::Vec,
+};
 use core::{
     borrow::Borrow,
     sync::atomic::{AtomicU64, Ordering},
@@ -10,7 +14,9 @@ use smoltcp::iface::Route;
 
 use crate::{
     ext::Ext,
-    socket::{NeedIfacePoll, TcpConnectionBg},
+    iface::common::TxPacketWithDst,
+    packet::{NetworkLayer, TxPacket},
+    socket::{NeedIfacePoll, TcpConnectionBg, UdpSocketBg},
 };
 
 /// An interface with auxiliary data that makes it pollable.
@@ -19,21 +25,21 @@ use crate::{
 /// poll.
 pub(crate) struct PollableIface<E: Ext> {
     interface: smoltcp::iface::Interface,
-    pending_conns: PendingConnSet<E>,
+    pending: PendingSet<E>,
 }
 
 impl<E: Ext> PollableIface<E> {
     pub(super) fn new(interface: smoltcp::iface::Interface) -> Self {
         Self {
             interface,
-            pending_conns: PendingConnSet::new(),
+            pending: PendingSet::new(),
         }
     }
 
     pub(super) fn as_mut(&mut self) -> PollableIfaceMut<'_, E> {
         PollableIfaceMut {
             context: self.interface.context(),
-            pending_conns: &mut self.pending_conns,
+            pending: &mut self.pending,
         }
     }
 
@@ -67,7 +73,19 @@ impl<E: Ext> PollableIface<E> {
 
     /// Returns the next poll time.
     pub(super) fn next_poll_at_ms(&self) -> Option<u64> {
-        self.pending_conns.next_poll_at_ms()
+        self.pending.next_poll_at_ms()
+    }
+
+    pub(super) fn enqueue_udp_local(
+        &mut self,
+        socket: Arc<UdpSocketBg<E>>,
+        pkt: TxPacket<NetworkLayer>,
+    ) {
+        self.pending.udp_local.push_back((socket, pkt));
+    }
+
+    pub(super) fn enqueue_udp_out(&mut self, socket: Arc<UdpSocketBg<E>>, pkt: TxPacketWithDst) {
+        self.pending.udp_out.push_back((socket, pkt));
     }
 }
 
@@ -86,7 +104,7 @@ impl<E: Ext> PollableIface<E> {
         socket: &Arc<TcpConnectionBg<E>>,
         poll_at: smoltcp::socket::PollAt,
     ) -> NeedIfacePoll {
-        self.pending_conns.update_next_poll_at_ms(socket, poll_at)
+        self.pending.update_next_poll_at_ms(socket, poll_at)
     }
 
     /// Maps an address to the local unicast address if it is a broadcast address.
@@ -121,7 +139,7 @@ impl<E: Ext> PollableIface<E> {
 /// [`smoltcp`] APIs.
 pub(crate) struct PollableIfaceMut<'a, E: Ext> {
     context: &'a mut smoltcp::iface::Context,
-    pending_conns: &'a mut PendingConnSet<E>,
+    pending: &'a mut PendingSet<E>,
 }
 
 // FIXME: We provide `new()` and `inner_mut()` as `pub(crate)` methods because it's necessary to
@@ -130,23 +148,32 @@ pub(crate) struct PollableIfaceMut<'a, E: Ext> {
 impl<'a, E: Ext> PollableIfaceMut<'a, E> {
     pub(crate) fn new(
         context: &'a mut smoltcp::iface::Context,
-        pending_conns: &'a mut PendingConnSet<E>,
+        pending: &'a mut PendingSet<E>,
     ) -> Self {
-        Self {
-            context,
-            pending_conns,
-        }
+        Self { context, pending }
     }
 
-    pub(crate) fn inner_mut(&mut self) -> (&mut smoltcp::iface::Context, &mut PendingConnSet<E>) {
-        (self.context, self.pending_conns)
+    pub(crate) fn inner_mut(&mut self) -> (&mut smoltcp::iface::Context, &mut PendingSet<E>) {
+        (self.context, self.pending)
     }
 }
 
 impl<E: Ext> PollableIfaceMut<'_, E> {
     pub(super) fn pop_pending_tcp(&mut self) -> Option<Arc<TcpConnectionBg<E>>> {
         let now = self.context.now.total_millis() as u64;
-        self.pending_conns.pop_tcp_before_now(now)
+        self.pending.pop_tcp_before_now(now)
+    }
+
+    pub(super) fn pop_pending_udp_local(&mut self) -> Option<TxPacket<NetworkLayer>> {
+        let (socket, packet) = self.pending.udp_local.pop_front()?;
+        socket.release_send_buffer(packet.memory_usage());
+        Some(packet)
+    }
+
+    pub(super) fn pop_pending_udp_out(&mut self) -> Option<TxPacketWithDst> {
+        let (socket, packet) = self.pending.udp_out.pop_front()?;
+        socket.release_send_buffer(packet.packet.memory_usage());
+        Some(packet)
     }
 }
 
@@ -170,7 +197,7 @@ impl<E: Ext> PollableIfaceMut<'_, E> {
         socket: &Arc<TcpConnectionBg<E>>,
         poll_at: smoltcp::socket::PollAt,
     ) -> NeedIfacePoll {
-        self.pending_conns.update_next_poll_at_ms(socket, poll_at)
+        self.pending.update_next_poll_at_ms(socket, poll_at)
     }
 }
 
@@ -232,13 +259,26 @@ impl PollKey {
     }
 }
 
-/// Sockets to poll in the future, sorted by poll time.
-pub(crate) struct PendingConnSet<E: Ext>(BTreeSet<PendingTcpConn<E>>);
+/// Socket actions to be carried out in the next poll or at a later time.
+///
+/// For TCP sockets, they're recorded here if they have actions to be done in future polls. The
+/// recorded sockets are sorted by poll time.
+///
+/// For UDP sockets, they're recorded with the UDP packets to be sent in the next poll.
+pub(crate) struct PendingSet<E: Ext> {
+    tcp: BTreeSet<PendingTcpConn<E>>,
+
+    /// UDP packets that are only sent to local addresses.
+    ///
+    /// For those packets, checksum computation and verification are skipped.
+    udp_local: VecDeque<(Arc<UdpSocketBg<E>>, TxPacket<NetworkLayer>)>,
+    /// UDP packets that may be sent to remote addresses.
+    ///
+    /// For those packets, checksum computation and verification follow the interface configs.
+    udp_out: VecDeque<(Arc<UdpSocketBg<E>>, TxPacketWithDst)>,
+}
 
 /// A TCP socket to poll in the future.
-///
-/// Note that currently only TCP sockets can set a timer to fire in the future, so a
-/// [`PendingConnSet`] contains only [`PendingTcpConn`]s.
 struct PendingTcpConn<E: Ext>(Arc<TcpConnectionBg<E>>);
 
 impl<E: Ext> PartialEq for PendingTcpConn<E> {
@@ -264,9 +304,13 @@ impl<E: Ext> Borrow<PollKey> for PendingTcpConn<E> {
     }
 }
 
-impl<E: Ext> PendingConnSet<E> {
+impl<E: Ext> PendingSet<E> {
     fn new() -> Self {
-        Self(BTreeSet::new())
+        Self {
+            tcp: BTreeSet::new(),
+            udp_local: VecDeque::new(),
+            udp_out: VecDeque::new(),
+        }
     }
 
     fn update_next_poll_at_ms(
@@ -290,7 +334,7 @@ impl<E: Ext> PendingConnSet<E> {
 
         // Remove the socket from the pending queue if it is in the queue.
         let owned_socket = if old_poll_at_ms != PollKey::INACTIVE_VAL {
-            self.0.take(key).unwrap()
+            self.tcp.take(key).unwrap()
         } else {
             PendingTcpConn(socket.clone())
         };
@@ -304,7 +348,7 @@ impl<E: Ext> PendingConnSet<E> {
         }
 
         // Add the socket back to the queue.
-        let inserted = self.0.insert(owned_socket);
+        let inserted = self.tcp.insert(owned_socket);
         debug_assert!(inserted);
 
         if new_poll_at_ms < old_poll_at_ms {
@@ -315,10 +359,10 @@ impl<E: Ext> PendingConnSet<E> {
     }
 
     fn pop_tcp_before_now(&mut self, now_at_ms: u64) -> Option<Arc<TcpConnectionBg<E>>> {
-        if self.0.first().is_some_and(|first| {
+        if self.tcp.first().is_some_and(|first| {
             first.0.poll_key().next_poll_at_ms.load(Ordering::Relaxed) <= now_at_ms
         }) {
-            self.0.pop_first().map(|first| {
+            self.tcp.pop_first().map(|first| {
                 // Reset `next_poll_at_ms` since the socket is no longer in the queue.
                 first
                     .0
@@ -333,7 +377,7 @@ impl<E: Ext> PendingConnSet<E> {
     }
 
     fn next_poll_at_ms(&self) -> Option<u64> {
-        self.0
+        self.tcp
             .first()
             .map(|first| first.0.poll_key().next_poll_at_ms.load(Ordering::Relaxed))
     }

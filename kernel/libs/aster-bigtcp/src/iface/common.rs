@@ -16,7 +16,8 @@ use int_to_c_enum::TryFromInt;
 use ostd::sync::{SpinLock, SpinLockGuard};
 use smoltcp::{
     iface::{Context, Route},
-    wire::{IpAddress, IpEndpoint, Ipv4Cidr, Ipv6Address, Ipv6Cidr},
+    phy::ChecksumCapabilities,
+    wire::{IpAddress, IpEndpoint, IpRepr, Ipv4Cidr, Ipv6Address, Ipv6Cidr, UdpRepr},
 };
 
 use super::{
@@ -30,8 +31,13 @@ use crate::{
     device::{AnyNetworkDevice, WithDevice},
     errors::BindError,
     ext::Ext,
-    iface::ScheduleNextPoll,
-    packet::{FreshTxPacket, LinkLayer, NetworkLayer, RxPacket, TxPacket},
+    iface::{
+        ScheduleNextPoll,
+        poll::RxBudgetExhausted,
+        poll_iface::IsUnicast,
+        wire::{ip, udp},
+    },
+    packet::{ApplicationLayer, FreshTxPacket, LinkLayer, NetworkLayer, RxPacket, TxPacket},
     socket::{TcpListenerBg, UdpSocketBg},
     socket_table::SocketTable,
 };
@@ -239,20 +245,74 @@ impl<E: Ext> IfaceCommon<E> {
         let removed = sockets.remove_udp_socket(socket);
         debug_assert!(removed.is_some());
     }
+
+    pub(crate) fn enqueue_udp_packet(
+        &self,
+        socket: &Arc<UdpSocketBg<E>>,
+        ip_repr: &IpRepr,
+        udp_repr: &UdpRepr,
+        udp_payload: TxPacket<ApplicationLayer>,
+    ) -> Result<(), crate::errors::udp::SendError> {
+        let mut interface = self.interface();
+
+        let max_payload_len =
+            interface.context_mut().ip_mtu() - ip_repr.header_len() - smoltcp::wire::UDP_HEADER_LEN;
+        if udp_payload.len() > max_payload_len {
+            return Err(crate::errors::udp::SendError::TooLarge);
+        }
+
+        let is_unicast_local = interface.context_mut().is_unicast_local(ip_repr.dst_addr());
+        let checksum_caps = if !is_unicast_local {
+            interface.context_mut().checksum_caps()
+        } else {
+            ChecksumCapabilities::ignored()
+        };
+
+        let packet = udp::emit(udp_payload, ip_repr, udp_repr, checksum_caps.udp.tx());
+        let packet = ip::emit(packet, ip_repr, checksum_caps.ipv4.tx());
+
+        if is_unicast_local {
+            interface.enqueue_udp_local(socket.clone(), packet);
+        } else {
+            let packet = TxPacketWithDst {
+                packet,
+                dst_addr: ip_repr.dst_addr(),
+            };
+            interface.enqueue_udp_out(socket.clone(), packet);
+        }
+
+        Ok(())
+    }
 }
 
 impl<E: Ext> IfaceCommon<E> {
     pub(super) fn poll<D: WithDevice>(&self, driver: &D, phy: &dyn PollPhy) {
-        driver.with(|device| self.do_poll_and_notify(device, phy));
+        driver.with(|device| {
+            let is_rx_exhausted = self.do_poll_and_notify(device, phy, D::RX_BUDGET);
+            if *is_rx_exhausted {
+                D::on_rx_exhausted();
+            }
+        });
     }
 
-    fn do_poll_and_notify(&self, device: &mut dyn AnyNetworkDevice, phy: &dyn PollPhy) {
-        let next_poll = self.do_poll(device, phy);
+    fn do_poll_and_notify(
+        &self,
+        device: &mut dyn AnyNetworkDevice,
+        phy: &dyn PollPhy,
+        rx_budget: usize,
+    ) -> RxBudgetExhausted {
+        let (next_poll, is_rx_exhausted) = self.do_poll(device, phy, rx_budget);
         device.notify_poll_end();
         self.sched_poll.schedule_next_poll(next_poll);
+        is_rx_exhausted
     }
 
-    fn do_poll(&self, device: &mut dyn AnyNetworkDevice, phy: &dyn PollPhy) -> Option<u64> {
+    fn do_poll(
+        &self,
+        device: &mut dyn AnyNetworkDevice,
+        phy: &dyn PollPhy,
+        rx_budget: usize,
+    ) -> (Option<u64>, RxBudgetExhausted) {
         let mut interface = self.interface();
         interface.context_mut().now = get_network_timestamp();
 
@@ -260,7 +320,7 @@ impl<E: Ext> IfaceCommon<E> {
         let mut socket_actions = Vec::new();
 
         let mut context = PollContext::new(interface.as_mut(), &sockets, &mut socket_actions);
-        context.poll_ingress(device, phy);
+        let is_rx_exhausted = context.poll_ingress(device, phy, rx_budget);
         context.poll_egress(device, phy);
 
         // Insert new connections and remove dead connections.
@@ -278,7 +338,20 @@ impl<E: Ext> IfaceCommon<E> {
 
         // Note that only TCP connections can have timers set, so as far as the time to poll is
         // concerned, we only need to consider TCP connections.
-        interface.next_poll_at_ms()
+        (interface.next_poll_at_ms(), is_rx_exhausted)
+    }
+
+    pub(super) fn alloc_buffer_to_dst<D: AnyNetworkDevice>(
+        &self,
+        dst_addr: IpAddress,
+        payload_len: usize,
+    ) -> Result<FreshTxPacket, ostd::Error> {
+        let is_unicast_local = self.interface().context_mut().is_unicast_local(dst_addr);
+        if is_unicast_local {
+            FreshTxPacket::alloc(payload_len)
+        } else {
+            D::alloc_tx_buffer(payload_len)
+        }
     }
 }
 
