@@ -48,6 +48,11 @@ rustPlatform.buildRustPackage rec {
   # rust-lld is invoked directly and cannot accept cargo-auditable's -Wl flags.
   auditable = false;
 
+  # Trim the source paths embedded by build-std so Nix doesn't retain
+  # the host Rust toolchain as a runtime dependency of the firmware.
+  CARGO_UNSTABLE_TRIM_PATHS = "true";
+  CARGO_PROFILE_RELEASE_TRIM_PATHS = "object";
+
   buildPhase = ''
     runHook preBuild
     cargo prototyper build
