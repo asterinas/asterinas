@@ -195,7 +195,7 @@ impl PathResolver {
         self.root = path;
     }
 
-    /// Constructs the absolute path name of a [`Path`].
+    /// Constructs the absolute path name of a [`Path`], enforcing [`PATH_MAX`].
     ///
     /// This method internally resolves the name and parent of the given `Path`
     /// repeatedly, winding up the path until it reaches the resolver's root or
@@ -213,14 +213,46 @@ impl PathResolver {
     /// For pseudo paths, the returned string is simply the path's name. For other
     /// unreachable paths, the returned string starts with `/` but represents a partial
     /// path that could not reach the root.
-    pub(crate) fn make_abs_path(&self, path: &Path) -> AbsPathResult {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Errno::ENAMETOOLONG`] if the resolved path name, including the
+    /// terminating NUL byte, exceeds [`PATH_MAX`].
+    pub(crate) fn make_abs_path(&self, path: &Path) -> Result<AbsPathResult> {
+        self.make_abs_path_inner(path, Some(PATH_MAX))
+    }
+
+    /// Constructs the absolute path name of a [`Path`] without enforcing [`PATH_MAX`].
+    ///
+    /// Most callers should use [`Self::make_abs_path`] instead. This method is for
+    /// callers whose output is not bounded by `PATH_MAX`, such as procfs files that
+    /// are read through a buffer that grows dynamically on overflow.
+    pub(crate) fn make_abs_path_unlimited(&self, path: &Path) -> AbsPathResult {
+        self.make_abs_path_inner(path, None)
+            .expect("an unlimited absolute path cannot fail")
+    }
+
+    fn make_abs_path_inner(&self, path: &Path, max_len: Option<usize>) -> Result<AbsPathResult> {
+        let check_len = |len: usize| -> Result<()> {
+            if max_len.is_some_and(|max_len| len >= max_len) {
+                return Err(errno!(
+                    ENAMETOOLONG,
+                    "the resolved absolute path is too long"
+                ));
+            }
+            Ok(())
+        };
+
         // Handle the root path.
         if path == &self.root {
-            return AbsPathResult::Reachable("/".to_string());
+            check_len(1)?;
+            return Ok(AbsPathResult::Reachable("/".to_string()));
         }
         // Handle pseudo paths.
         if path.is_pseudo() {
-            return AbsPathResult::Unreachable(path.name());
+            let name = path.name();
+            check_len(name.len())?;
+            return Ok(AbsPathResult::Unreachable(name));
         }
 
         // TODO: The paths reported via `/proc/<pid>/fd/<fd>` are currently
@@ -235,8 +267,13 @@ impl PathResolver {
         // the pseudo-path special-case above); the anonymous side is wired up
         // together with the `O_TMPFILE` open path in PR #3185.
 
-        let mut components = VecDeque::new();
-        components.push_front(self.resolve_name(path));
+        let mut components = Vec::new();
+        let mut path_len = 0;
+
+        let component = self.resolve_name(path);
+        path_len += component.len() + 1;
+        check_len(path_len)?;
+        components.push(component);
 
         let mut parent_path = self.resolve_parent(path);
         let mut reach_resolver_root = false;
@@ -254,18 +291,25 @@ impl PathResolver {
                 break;
             }
 
-            components.push_front(parent_name);
+            path_len += parent_name.len() + 1;
+            check_len(path_len)?;
+            components.push(parent_name);
 
             parent_path = self.resolve_parent(&parent_dir);
         }
 
-        let path_name = alloc::format!("/{}", components.make_contiguous().join("/"));
+        let mut path_name = String::with_capacity(path_len);
+        for component in components.iter().rev() {
+            path_name.push('/');
+            path_name.push_str(component);
+        }
+        debug_assert_eq!(path_name.len(), path_len);
         debug_assert!(path_name.starts_with('/'));
 
         if reach_resolver_root {
-            AbsPathResult::Reachable(path_name)
+            Ok(AbsPathResult::Reachable(path_name))
         } else {
-            AbsPathResult::Unreachable(path_name)
+            Ok(AbsPathResult::Unreachable(path_name))
         }
     }
 

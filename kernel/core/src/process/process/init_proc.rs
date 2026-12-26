@@ -109,7 +109,7 @@ fn create_init_task(
 
     let (elf_load_info, executable_abs_path) = {
         let path_resolver = fs.resolver().read();
-        let executable_abs_path = path_resolver.make_abs_path(&executable_path).into_string();
+        let executable_abs_path = path_resolver.make_abs_path(&executable_path)?.into_string();
         let shebang_script_path =
             ShebangScriptPath::Accessible(CString::new(executable_abs_path.clone()).unwrap());
 
