@@ -2,11 +2,7 @@
 
 //! Dynamic-debug selection and transactional rule management.
 
-use alloc::{
-    collections::BTreeMap,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 use ostd::{
     log::{
@@ -96,7 +92,7 @@ impl Rule {
     pub fn id(&self) -> u64 {
         self.id
     }
-    /// Returns the original normalized control command.
+    /// Returns a normalized control command that can be replayed.
     pub fn command(&self) -> &str {
         &self.text
     }
@@ -219,19 +215,29 @@ enum Command {
     Clear,
 }
 
+struct Token {
+    value: String,
+    quoted: bool,
+}
+
 fn parse(command: &str) -> Result<Command, ControlError> {
-    let words: Vec<_> = command.split_whitespace().collect();
-    match words.as_slice() {
-        ["clear"] => return Ok(Command::Clear),
-        ["delete", id] => {
-            return Ok(Command::Delete(
-                id.parse().map_err(|_| ControlError::InvalidInput)?,
-            ));
-        }
-        _ => {}
+    let tokens = tokenize(command)?;
+    if tokens.len() == 1 && tokens[0].value == "clear" && !tokens[0].quoted {
+        return Ok(Command::Clear);
     }
-    let (action, selectors) = words.split_last().ok_or(ControlError::InvalidInput)?;
-    let enabled = match *action {
+    if tokens.len() == 2 && !tokens[0].quoted && tokens[0].value == "delete" && !tokens[1].quoted {
+        return Ok(Command::Delete(
+            tokens[1]
+                .value
+                .parse()
+                .map_err(|_| ControlError::InvalidInput)?,
+        ));
+    }
+    let (action, selectors) = tokens.split_last().ok_or(ControlError::InvalidInput)?;
+    if action.quoted {
+        return Err(ControlError::InvalidInput);
+    }
+    let enabled = match action.value.as_str() {
         "+p" => true,
         "-p" => false,
         _ => return Err(ControlError::InvalidInput),
@@ -246,7 +252,10 @@ fn parse(command: &str) -> Result<Command, ControlError> {
         line: None,
     };
     for pair in selectors.as_chunks::<2>().0 {
-        let field = match pair[0] {
+        if pair[0].quoted || !pair[1].quoted {
+            return Err(ControlError::InvalidInput);
+        }
+        let field = match pair[0].value.as_str() {
             "file" => &mut selector.file,
             "module" => &mut selector.module,
             "func" => &mut selector.function,
@@ -254,7 +263,10 @@ fn parse(command: &str) -> Result<Command, ControlError> {
                 if selector.line.is_some() {
                     return Err(ControlError::InvalidInput);
                 }
-                let (start, end) = pair[1].split_once('-').unwrap_or((pair[1], pair[1]));
+                let (start, end) = pair[1]
+                    .value
+                    .split_once('-')
+                    .unwrap_or((pair[1].value.as_str(), pair[1].value.as_str()));
                 let start: u32 = start.parse().map_err(|_| ControlError::InvalidInput)?;
                 let end: u32 = end.parse().map_err(|_| ControlError::InvalidInput)?;
                 if start == 0 || start > end {
@@ -268,9 +280,124 @@ fn parse(command: &str) -> Result<Command, ControlError> {
         if field.is_some() {
             return Err(ControlError::InvalidInput);
         }
-        *field = Some(pair[1].to_string());
+        *field = Some(pair[1].value.clone());
     }
-    Ok(Command::Add(selector, enabled, words.join(" ")))
+    let words: Vec<_> = tokens.iter().map(|token| token.value.clone()).collect();
+    Ok(Command::Add(selector, enabled, normalize_command(&words)))
+}
+
+fn tokenize(command: &str) -> Result<Vec<Token>, ControlError> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut started = false;
+    let mut token_quoted = false;
+    let mut token_unquoted = false;
+    for character in command.chars() {
+        if escaped {
+            match character {
+                'n' => word.push('\n'),
+                'r' => word.push('\r'),
+                't' => word.push('\t'),
+                '"' | '\\' => word.push(character),
+                _ => {
+                    word.push('\\');
+                    word.push(character);
+                }
+            }
+            escaped = false;
+            started = true;
+        } else if quoted && character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            if !quoted && (token_unquoted || token_quoted) {
+                return Err(ControlError::InvalidInput);
+            }
+            quoted = !quoted;
+            token_quoted = true;
+            started = true;
+        } else if character.is_whitespace() && !quoted {
+            if started {
+                words.push(Token {
+                    value: core::mem::take(&mut word),
+                    quoted: token_quoted,
+                });
+                started = false;
+                token_quoted = false;
+                token_unquoted = false;
+            }
+        } else {
+            if !quoted && token_quoted {
+                return Err(ControlError::InvalidInput);
+            }
+            word.push(character);
+            if !quoted {
+                token_unquoted = true;
+            }
+            started = true;
+        }
+    }
+    if quoted || escaped {
+        return Err(ControlError::InvalidInput);
+    }
+    if started {
+        words.push(Token {
+            value: word,
+            quoted: token_quoted,
+        });
+    }
+    Ok(words)
+}
+
+fn normalize_command(words: &[String]) -> String {
+    words
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            if index % 2 == 0 || index + 1 == words.len() {
+                return word.clone();
+            }
+            let mut quoted = String::from("\"");
+            for character in word.chars() {
+                match character {
+                    '"' => quoted.push_str("\\\""),
+                    '\\' => quoted.push_str("\\\\"),
+                    '\n' => quoted.push_str("\\n"),
+                    '\r' => quoted.push_str("\\r"),
+                    '\t' => quoted.push_str("\\t"),
+                    _ => quoted.push(character),
+                }
+            }
+            quoted.push('"');
+            quoted
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn split_commands(input: &str) -> Result<Vec<&str>, ControlError> {
+    let mut commands = Vec::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut start = 0;
+    for (index, character) in input.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted && character == '\\' {
+            escaped = true;
+        } else if character == '"' {
+            quoted = !quoted;
+        } else if !quoted && matches!(character, '\n' | ';') {
+            commands.push(input[start..index].trim());
+            start = index + character.len_utf8();
+        }
+    }
+    if quoted || escaped {
+        return Err(ControlError::InvalidInput);
+    }
+    commands.push(input[start..].trim());
+    Ok(commands)
 }
 
 fn effective(rules: &[Rule], site: &Descriptor, level: LevelFilter) -> bool {
@@ -297,6 +424,9 @@ fn apply_rules(rules: &[Rule], level: LevelFilter) -> Result<(), UpdateError> {
 ///
 /// Selectors are combined with AND. Wildcards `*` and `?` match the full Rust
 /// path. Later matching rules override earlier rules. Bare `+p`/`-p` match all.
+/// Every selector value must be enclosed in double quotes.
+/// Quotes preserve whitespace and command separators inside a value.
+/// Within quotes, `\"`, `\\`, `\n`, `\r` and `\t` are unescaped.
 pub fn control(input: &str) -> Result<(), ControlError> {
     dynamic_debug::check_update_context()?;
     if input.len() > MAX_COMMAND_BYTES {
@@ -305,9 +435,8 @@ pub fn control(input: &str) -> Result<(), ControlError> {
     if input.contains('\0') {
         return Err(ControlError::InvalidInput);
     }
-    let commands: Vec<_> = input
-        .split(['\n', ';'])
-        .map(str::trim)
+    let commands: Vec<_> = split_commands(input)?
+        .into_iter()
         .filter(|line| !line.is_empty())
         .map(parse)
         .collect::<Result<_, _>>()?;
@@ -468,6 +597,8 @@ fn glob(pattern: &str, value: &str) -> bool {
 
 #[cfg(ktest)]
 mod test {
+    use alloc::string::ToString;
+
     use ostd::prelude::*;
 
     use super::*;
@@ -483,14 +614,14 @@ mod test {
         let directory = directory();
         assert!(!directory.sites.is_empty());
         for command in [
-            "file * +p",
-            "module * +p",
-            "func * +p",
-            "file *dynamic?debug* module *logger* func *test* +p",
-            "file *?* module *?* func *?* +p",
-            "module no_such_module* +p",
-            "func *::missing? +p",
-            "file * line 1-4294967295 +p",
+            "file \"*\" +p",
+            "module \"*\" +p",
+            "func \"*\" +p",
+            "file \"*dynamic?debug*\" module \"*logger*\" func \"*test*\" +p",
+            "file \"*?*\" module \"*?*\" func \"*?*\" +p",
+            "module \"no_such_module*\" +p",
+            "func \"*::missing?\" +p",
+            "file \"*\" line \"1-4294967295\" +p",
         ] {
             let Command::Add(selector, _, _) = parse(command).unwrap() else {
                 unreachable!()
@@ -509,16 +640,20 @@ mod test {
         for step in 0..128 {
             let site = directory.sites[step % directory.sites.len()];
             let command = match step % 10 {
-                0 => alloc::format!("file {} +p", site.file()),
-                1 => alloc::format!("module {} -p", site.module()),
-                2 => alloc::format!("func {} +p", site.function()),
-                3 => alloc::format!("line {}-{} -p", site.line(), site.line()),
-                4 => alloc::format!("file * line {} +p; module * -p", site.line()),
+                0 => normalize_command(&["file".into(), site.file().into(), "+p".into()]),
+                1 => normalize_command(&["module".into(), site.module().into(), "-p".into()]),
+                2 => normalize_command(&["func".into(), site.function().into(), "+p".into()]),
+                3 => normalize_command(&[
+                    "line".into(),
+                    alloc::format!("{}-{}", site.line(), site.line()),
+                    "-p".into(),
+                ]),
+                4 => alloc::format!("file \"*\" line \"{}\" +p; module \"*\" -p", site.line()),
                 5 => {
                     let id = snapshot().rules[0].id();
-                    alloc::format!("delete {id}; func * +p")
+                    alloc::format!("delete {id}; func \"*\" +p")
                 }
-                6 => "file * -p; clear; module * +p".to_string(),
+                6 => "file \"*\" -p; clear; module \"*\" +p".to_string(),
                 7 => {
                     let before = snapshot();
                     let next_id = STATE.lock().next_id;
@@ -534,11 +669,11 @@ mod test {
                     for (before, after) in before.sites.iter().zip(&after.sites) {
                         assert_eq!(before.enabled, after.enabled);
                     }
-                    "func * -p".to_string()
+                    "func \"*\" -p".to_string()
                 }
                 8 => {
                     ostd::log::try_set_max_level(LevelFilter::Debug).unwrap();
-                    "line 4294967295 +p".to_string()
+                    "line \"4294967295\" +p".to_string()
                 }
                 _ => {
                     ostd::log::try_set_max_level(LevelFilter::Info).unwrap();
@@ -579,7 +714,7 @@ mod test {
         assert_eq!(STATE.lock().next_id, u64::MAX);
         STATE.lock().next_id = next_id;
         for _ in 0..8 {
-            control(&"line 4294967295 -p;".repeat(MAX_RULES / 8)).unwrap();
+            control(&"line \"4294967295\" -p;".repeat(MAX_RULES / 8)).unwrap();
         }
         assert_eq!(snapshot().rules.len(), MAX_RULES);
         let next_id = STATE.lock().next_id;
@@ -587,10 +722,10 @@ mod test {
         assert_eq!(control("+p; clear"), Err(ControlError::LimitExceeded));
         assert_eq!(STATE.lock().next_id, next_id);
         assert_eq!(snapshot().rules.len(), MAX_RULES);
-        control("clear; module * -p").unwrap();
+        control("clear; module \"*\" -p").unwrap();
         let batch: Vec<_> = snapshot().sites.iter().map(|site| site.enabled).collect();
         control("clear").unwrap();
-        control("module * -p").unwrap();
+        control("module \"*\" -p").unwrap();
         let single: Vec<_> = snapshot().sites.iter().map(|site| site.enabled).collect();
         assert_eq!(single, batch);
         control("clear").unwrap();
@@ -610,19 +745,197 @@ mod test {
     fn parser_rejects_ambiguous_selectors() {
         for input in [
             "",
-            "file a file b +p",
-            "line 0 +p",
-            "line 9-2 +p",
-            "line 3 line 4 +p",
+            "file \"a\" file \"b\" +p",
+            "line \"0\" +p",
+            "line \"9-2\" +p",
+            "line \"3\" line \"4\" +p",
             "func +p",
             "delete nope",
         ] {
             assert!(matches!(parse(input), Err(ControlError::InvalidInput)));
         }
         assert!(matches!(
-            parse("file * line 2-9 +p"),
+            parse("file \"*\" line \"2-9\" +p"),
             Ok(Command::Add(_, true, _))
         ));
         assert!(matches!(parse("-p"), Ok(Command::Add(_, false, _))));
+    }
+
+    #[ktest]
+    fn parser_round_trips_quoted_function_names() {
+        let function = "<ostd::mm::heap::AllocDispatch as core::alloc::global::GlobalAlloc>::alloc";
+        let command = alloc::format!("func \"{function}\" +p");
+        let Command::Add(selector, enabled, text) = parse(&command).unwrap() else {
+            unreachable!()
+        };
+        assert!(enabled);
+        assert_eq!(selector.function.as_deref(), Some(function));
+        assert_eq!(text, command);
+        assert!(matches!(
+            parse("func \"unterminated +p"),
+            Err(ControlError::InvalidInput)
+        ));
+    }
+
+    #[ktest]
+    fn command_separators_inside_quotes_are_preserved() {
+        let commands = split_commands("func \"path;with\\\"quote\" +p; clear").unwrap();
+        assert_eq!(commands, ["func \"path;with\\\"quote\" +p", "clear"]);
+        assert_eq!(
+            split_commands("func \"unterminated; clear"),
+            Err(ControlError::InvalidInput)
+        );
+    }
+
+    #[ktest]
+    fn quoted_values_preserve_escapes_and_rule_replay() {
+        for function in [
+            "<Type as Trait>::method",
+            "path;with\nnewline\tand\rcarriage_return",
+            "path\\with\"quotes",
+            "函数 名称::method",
+            "",
+        ] {
+            let tokens = ["func".to_string(), function.to_string(), "+p".to_string()];
+            let command = normalize_command(&tokens);
+            assert!(!command.contains(['\n', '\r', '\t']));
+            assert_eq!(split_commands(&command).unwrap().len(), 1);
+            let Command::Add(selector, enabled, text) = parse(&command).unwrap() else {
+                unreachable!()
+            };
+            assert!(enabled);
+            assert_eq!(selector.function.as_deref(), Some(function));
+            assert_eq!(text, command);
+        }
+        let Command::Add(selector, enabled, _) =
+            parse(r#"file "dir with spaces\\file.rs" func "<T as U>::f" line "2-9" -p"#).unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(!enabled);
+        assert_eq!(selector.file.as_deref(), Some("dir with spaces\\file.rs"));
+        assert_eq!(selector.function.as_deref(), Some("<T as U>::f"));
+        assert_eq!(selector.line, Some((2, 9)));
+        assert_eq!(
+            tokenize(r#"func "path\unknown" +p"#).unwrap()[1].value,
+            "path\\unknown"
+        );
+        assert!(tokenize("func \"trailing\\").is_err());
+        assert_eq!(
+            split_commands("func \"a;b\nc\" +p;\nclear").unwrap(),
+            ["func \"a;b\nc\" +p", "", "clear"]
+        );
+    }
+
+    #[ktest]
+    fn every_selector_value_requires_quotes() {
+        for command in [
+            "file path/to/file.rs +p",
+            "module aster_core::net* -p",
+            "func plain::function +p",
+            "line 8-12 +p",
+        ] {
+            assert!(
+                matches!(parse(command), Err(ControlError::InvalidInput)),
+                "{command}"
+            );
+        }
+        for command in [
+            "file \"path/to/file.rs\" +p",
+            "module \"aster_core::net*\" -p",
+            "func \"plain::function\" +p",
+            "line \"8-12\" +p",
+        ] {
+            assert!(
+                matches!(parse(command), Ok(Command::Add(_, _, _))),
+                "{command}"
+            );
+        }
+        for command in [
+            "\"func\" \"name\" +p",
+            "func \"name\" \"+p\"",
+            "func pre\"name\" +p",
+            "func \"name\"post +p",
+            "func \"a\"\"b\" +p",
+            "func \"\"\"\" +p",
+            "\"clear\"",
+            "delete \"1\"",
+        ] {
+            assert!(
+                matches!(parse(command), Err(ControlError::InvalidInput)),
+                "{command}"
+            );
+        }
+        assert!(matches!(parse("clear"), Ok(Command::Clear)));
+        assert!(matches!(parse("delete 1"), Ok(Command::Delete(1))));
+        assert!(matches!(parse("+p"), Ok(Command::Add(_, true, _))));
+        assert!(matches!(parse("-p"), Ok(Command::Add(_, false, _))));
+    }
+
+    trait FunctionSelectionProbe {
+        fn log();
+    }
+
+    struct TraitProbe;
+
+    impl FunctionSelectionProbe for TraitProbe {
+        #[inline(never)]
+        fn log() {
+            ostd::debug!("trait function selection probe");
+        }
+    }
+
+    #[ktest]
+    fn quoted_trait_selector_updates_only_matching_sites() {
+        assert!(dynamic_debug::is_ready());
+        init();
+        control("clear").unwrap();
+        TraitProbe::log();
+        let site = directory()
+            .sites
+            .iter()
+            .find(|site| {
+                site.function().contains(" as ")
+                    && site.function().ends_with("FunctionSelectionProbe>::log")
+            })
+            .expect("the trait method must be registered with its full Rust name");
+        let command = normalize_command(&[
+            "func".to_string(),
+            site.function().to_string(),
+            "-p".to_string(),
+        ]);
+        control(&command).unwrap();
+        assert!(!site.enabled());
+        control(&command.replace("-p", "+p")).unwrap();
+        let before = snapshot();
+        assert!(site.enabled());
+        for actual in &before.sites {
+            assert_eq!(
+                actual.enabled,
+                actual.descriptor.function() == site.function()
+                    || ostd::log::max_level().is_enabled(Level::Debug)
+            );
+        }
+        let next_id = STATE.lock().next_id;
+        for invalid in [
+            "clear; func plain::function +p",
+            "clear; file \"*\" line 8-12 +p",
+            "clear; func \"unterminated +p",
+            "clear; func \"trailing\\",
+            "clear; func \"valid name\" +p; invalid",
+        ] {
+            assert_eq!(control(invalid), Err(ControlError::InvalidInput));
+            assert_eq!(STATE.lock().next_id, next_id);
+            let after = snapshot();
+            assert_eq!(after.rules.len(), before.rules.len());
+            for (old, new) in before.rules.iter().zip(&after.rules) {
+                assert_eq!(old.id, new.id);
+                assert_eq!(old.command(), new.command());
+            }
+            for (old, new) in before.sites.iter().zip(&after.sites) {
+                assert_eq!(old.enabled, new.enabled);
+            }
+        }
+        control("clear").unwrap();
     }
 }

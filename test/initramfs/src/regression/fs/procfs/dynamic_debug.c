@@ -77,16 +77,20 @@ FN_TEST(dynamic_debug_transactions)
 	ssize_t available = command("clear");
 	SKIP_TEST_IF(available < 0 && errno == EOPNOTSUPP);
 	TEST_RES(available, _ret == 5);
-	TEST_SUCC(command("file * +p"));
+	TEST_SUCC(command("file \"*\" +p"));
 	char *enabled = snapshot();
 	TEST_RES(snapshot_sites_match(enabled, "+p"), _ret != 0);
 	free(enabled);
 
-	TEST_SUCC(command("file * -p"));
+	TEST_SUCC(command("file \"*\" -p"));
 	char *disabled = snapshot();
 	TEST_RES(snapshot_sites_match(disabled, "-p"), _ret != 0);
 
 	TEST_ERRNO(command("clear; invalid syntax"), EINVAL);
+	TEST_ERRNO(command("clear; file * +p"), EINVAL);
+	TEST_ERRNO(command("clear; module aster_core* +p"), EINVAL);
+	TEST_ERRNO(command("clear; func plain::function +p"), EINVAL);
+	TEST_ERRNO(command("clear; line 8-12 +p"), EINVAL);
 	char *unchanged = snapshot();
 	TEST_RES(strcmp(disabled, unchanged), _ret == 0);
 	free(disabled);
@@ -94,8 +98,8 @@ FN_TEST(dynamic_debug_transactions)
 
 	TEST_SUCC(command("clear"));
 	TEST_ERRNO(command("delete 18446744073709551615"), ENOENT);
-	TEST_ERRNO(command("line 9-2 +p"), EINVAL);
-	TEST_ERRNO(command("file a file b +p"), EINVAL);
+	TEST_ERRNO(command("line \"9-2\" +p"), EINVAL);
+	TEST_ERRNO(command("file \"a\" file \"b\" +p"), EINVAL);
 	char *cleared = snapshot();
 	TEST_RES(strncmp(cleared, "rule ", 5), _ret != 0);
 	free(cleared);
