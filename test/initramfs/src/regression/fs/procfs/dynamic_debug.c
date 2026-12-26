@@ -39,6 +39,28 @@ static char *snapshot(void)
 	return data;
 }
 
+static int snapshot_sites_match(const char *data, const char *state)
+{
+	int site_count = 0;
+	const char *line = data;
+
+	while (*line != '\0') {
+		const char *end = strchr(line, '\n');
+		size_t length = end ? (size_t)(end - line) : strlen(line);
+
+		if (strncmp(line, "rule ", 5) != 0) {
+			if (length < 3 || line[length - 3] != ' ' ||
+			    line[length - 2] != state[0] ||
+			    line[length - 1] != state[1])
+				return 0;
+			site_count++;
+		}
+		line = end ? end + 1 : line + length;
+	}
+
+	return site_count > 0;
+}
+
 FN_TEST(dynamic_debug_transactions)
 {
 	int fd = open(control_path, O_RDWR);
@@ -55,9 +77,14 @@ FN_TEST(dynamic_debug_transactions)
 	ssize_t available = command("clear");
 	SKIP_TEST_IF(available < 0 && errno == EOPNOTSUPP);
 	TEST_RES(available, _ret == 5);
-	TEST_SUCC(command("file * +p; file * -p"));
+	TEST_SUCC(command("file * +p"));
+	char *enabled = snapshot();
+	TEST_RES(snapshot_sites_match(enabled, "+p"), _ret != 0);
+	free(enabled);
+
+	TEST_SUCC(command("file * -p"));
 	char *disabled = snapshot();
-	TEST_RES(strstr(disabled, " -p\n"), _ret != NULL);
+	TEST_RES(snapshot_sites_match(disabled, "-p"), _ret != 0);
 
 	TEST_ERRNO(command("clear; invalid syntax"), EINVAL);
 	char *unchanged = snapshot();
