@@ -62,11 +62,24 @@ impl Descriptor {
     }
 }
 
-inventory::collect!(&'static Descriptor);
+/// Compile-time selection of descriptors submitted by the logging macro.
+#[doc(hidden)]
+pub struct Registration(&'static [Descriptor]);
+
+impl Registration {
+    /// Creates a registration that may be empty for a non-Debug call.
+    pub const fn new(sites: &'static [Descriptor]) -> Self {
+        Self(sites)
+    }
+}
+
+inventory::collect!(Registration);
 
 /// Iterates over statically registered logical call sites.
 pub fn descriptors() -> impl Iterator<Item = &'static Descriptor> {
-    inventory::iter::<&'static Descriptor>.into_iter().copied()
+    inventory::iter::<Registration>
+        .into_iter()
+        .flat_map(|registration| registration.0.iter())
 }
 
 /// An effective-state update for one logical call site.
@@ -229,16 +242,24 @@ pub(crate) fn desired(update: &Update) -> (&'static Descriptor, bool) {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dynamic_debug {
-    ($($arg:tt)+) => {{
+    ($level:expr, $($arg:tt)+) => {{
+        const __REGISTER: bool = matches!($level, $crate::log::Level::Debug)
+            && $crate::log::STATIC_MAX_LEVEL.is_enabled($crate::log::Level::Debug);
         fn __function_name() -> &'static str {
             fn __marker() {}
             core::any::type_name_of_val(&__marker)
                 .strip_suffix("::__function_name::__marker").unwrap_or(module_path!())
         }
-        static __SITE: $crate::log::dynamic_debug::Descriptor =
-            $crate::log::dynamic_debug::Descriptor::new(module_path!(), file!(), line!(), __function_name);
-        $crate::log::dynamic_debug::inventory::submit! { &__SITE }
-        if $crate::log::STATIC_MAX_LEVEL.is_enabled($crate::log::Level::Debug) {
+        // A constant-false branch does not remove an inventory submission.
+        // Register an empty slice instead, without allocating a descriptor.
+        static __SITE: [$crate::log::dynamic_debug::Descriptor; __REGISTER as usize] =
+            [const { $crate::log::dynamic_debug::Descriptor::new(
+                module_path!(), file!(), line!(), __function_name,
+            ) }; __REGISTER as usize];
+        $crate::log::dynamic_debug::inventory::submit! {
+            $crate::log::dynamic_debug::Registration::new(&__SITE)
+        }
+        if __REGISTER {
             $crate::__dynamic_debug_branch!(__SITE, $($arg)+);
         }
     }};
@@ -248,7 +269,7 @@ macro_rules! __dynamic_debug {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __dynamic_debug {
-    ($($arg:tt)+) => {{
+    ($level:expr, $($arg:tt)+) => {{
         if $crate::log_enabled!($crate::log::Level::Debug) {
             $crate::__dynamic_debug_emit!($($arg)+);
         }
@@ -290,7 +311,9 @@ macro_rules! __dynamic_debug_branch {
 #[macro_export]
 macro_rules! __dynamic_debug_branch {
     ($site:ident, $($arg:tt)+) => {{
-        if $crate::log::dynamic_debug::software_enabled(&$site) {
+        if let Some(__descriptor) = $site.first()
+            && $crate::log::dynamic_debug::software_enabled(__descriptor)
+        {
             $crate::__dynamic_debug_emit!($($arg)+);
         }
     }};
@@ -327,6 +350,24 @@ mod test {
             "dynamic log test {}",
             ARGUMENT_EVALUATIONS.fetch_add(1, Ordering::Relaxed)
         );
+    }
+
+    #[inline(never)]
+    fn register_levels() {
+        crate::info!("info site");
+        crate::error!("error site");
+        crate::log!(Level::Info, "generic info site");
+        crate::debug!("debug site");
+        crate::log!(Level::Debug, "generic debug site");
+    }
+
+    #[ktest]
+    fn catalog_contains_only_debug_sites() {
+        register_levels();
+        let sites: Vec<_> = descriptors()
+            .filter(|site| site.function().ends_with("::register_levels"))
+            .collect();
+        assert_eq!(sites.len(), 2);
     }
 
     #[ktest]
