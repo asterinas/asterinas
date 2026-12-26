@@ -211,8 +211,10 @@ COPY --chmod=755 tools/dev_env/install-aster-nix-pkg /usr/local/share/aster-nix/
 RUN ln -s /usr/local/share/aster-nix/tools/dev_env/install-aster-nix-pkg /usr/local/bin/install-aster-nix-pkg
 
 # Share QEMU and RustSBI with the Nix development shell.
+# Drop build derivations here so their source trees do not end up in this layer.
 RUN --mount=type=cache,target=/root/.cache/nix install-aster-nix-pkg rustsbi /usr/local/rustsbi \
-    && install-aster-nix-pkg --gc qemu /usr/local/qemu \
+    && install-aster-nix-pkg qemu /usr/local/qemu \
+    && nix-store --gc --option keep-derivations false \
     && ln -s /usr/local/rustsbi/share/rustsbi /usr/local/share/rustsbi
 ENV PATH="/usr/local/qemu/bin:${PATH}"
 
