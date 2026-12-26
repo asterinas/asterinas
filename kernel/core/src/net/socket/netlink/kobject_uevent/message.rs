@@ -3,8 +3,9 @@
 use ostd::mm::{FrameAllocOptions, Segment, io::util::HasVmReaderWriter};
 
 use crate::{
-    net::socket::netlink::{
-        NetlinkSocketAddr, receiver::QueueableMessage, table::MulticastMessage,
+    net::socket::{
+        netlink::{NetlinkSocketAddr, receiver::QueueableMessage, table::MulticastMessage},
+        util::CUserCred,
     },
     prelude::*,
     util::{MultiRead, MultiWrite},
@@ -18,6 +19,7 @@ use crate::{
 pub(crate) struct UeventMessage {
     raw: UeventPayload,
     src_addr: NetlinkSocketAddr,
+    src_cred: CUserCred,
 }
 
 #[derive(Clone, Debug)]
@@ -28,10 +30,11 @@ enum UeventPayload {
 
 impl UeventMessage {
     /// Creates a new uevent message.
-    pub(super) fn new(payload: Vec<u8>, src_addr: NetlinkSocketAddr) -> Self {
+    pub(super) fn new(payload: Vec<u8>, src_addr: NetlinkSocketAddr, src_cred: CUserCred) -> Self {
         Self {
             raw: UeventPayload::Small(payload.into()),
             src_addr,
+            src_cred,
         }
     }
 
@@ -39,11 +42,12 @@ impl UeventMessage {
         reader: &mut dyn MultiRead,
         len: usize,
         src_addr: NetlinkSocketAddr,
+        src_cred: CUserCred,
     ) -> Result<Self> {
         if len < PAGE_SIZE {
             let mut payload = vec![0; len];
             reader.read(&mut VmWriter::from(payload.as_mut_slice()))?;
-            return Ok(Self::new(payload, src_addr));
+            return Ok(Self::new(payload, src_addr, src_cred));
         }
 
         let segment = FrameAllocOptions::new()
@@ -54,12 +58,18 @@ impl UeventMessage {
         Ok(Self {
             raw: UeventPayload::Large { segment, len },
             src_addr,
+            src_cred,
         })
     }
 
     /// Returns the source address of the uevent message.
     pub(super) fn src_addr(&self) -> &NetlinkSocketAddr {
         &self.src_addr
+    }
+
+    /// Returns the sender's credentials.
+    pub(super) fn src_cred(&self) -> CUserCred {
+        self.src_cred
     }
 
     /// Writes the uevent to the given `writer`.

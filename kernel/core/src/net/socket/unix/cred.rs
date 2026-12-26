@@ -4,8 +4,9 @@ use aster_rights::{Dup, Read, ReadDupOp, ReadOp, TRights};
 use aster_rights_proc::require;
 
 use crate::{
+    net::socket::util::CUserCred,
     prelude::*,
-    process::{Credentials, Gid, Pid, Uid, posix_thread::AsPosixThread},
+    process::{Credentials, Gid, Pid, posix_thread::AsPosixThread},
 };
 
 pub(super) struct SocketCred<R = ReadOp> {
@@ -38,21 +39,13 @@ impl<R: TRights> SocketCred<R> {
     /// Converts to a [`CUserCred`] with the PID and the _effective_ UID/GID.
     #[require(R > Read)]
     pub(super) fn to_effective_c_cred(&self) -> CUserCred {
-        CUserCred {
-            pid: self.pid,
-            uid: self.cred.euid(),
-            gid: self.cred.egid(),
-        }
+        CUserCred::new(self.pid, self.cred.euid(), self.cred.egid())
     }
 
     /// Converts to a [`CUserCred`] with the PID and the _real_ UID/GID.
     #[require(R > Read)]
     pub(super) fn to_real_c_cred(&self) -> CUserCred {
-        CUserCred {
-            pid: self.pid,
-            uid: self.cred.ruid(),
-            gid: self.cred.rgid(),
-        }
+        CUserCred::new(self.pid, self.cred.ruid(), self.cred.rgid())
     }
 
     #[require(R > Read)]
@@ -74,35 +67,6 @@ impl<R: TRights> SocketCred<R> {
         Self {
             pid: self.pid,
             cred: self.cred.dup(),
-        }
-    }
-}
-
-/// `struct ucred` in Linux.
-///
-/// Reference: <https://elixir.bootlin.com/linux/v6.15/source/include/linux/socket.h#L183>.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(crate) struct CUserCred {
-    pid: Pid,
-    uid: Uid,
-    gid: Gid,
-}
-
-impl CUserCred {
-    pub(in crate::net) const fn new_invalid() -> Self {
-        Self {
-            pid: 0,
-            uid: Uid::INVALID,
-            gid: Gid::INVALID,
-        }
-    }
-
-    pub(in crate::net) fn new_overflow() -> Self {
-        Self {
-            pid: 0,
-            uid: Uid::new_overflow(),
-            gid: Gid::new_overflow(),
         }
     }
 }

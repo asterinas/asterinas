@@ -21,7 +21,7 @@ use crate::{
         },
         private::SocketPrivate,
         util::{
-            MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
+            CUserCred, ControlMessage, MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
             datagram_common::{Bound, Inner, select_remote_and_bind},
             options::{
                 GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
@@ -69,7 +69,11 @@ impl OptionSet {
 
 impl<P: SupportedNetlinkProtocol> NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>: Bound<
+            Endpoint = NetlinkSocketAddr,
+            RecvMetadata = CUserCred,
+            SendOptions = NetlinkOptionSet,
+        >,
 {
     pub(crate) fn new(is_nonblocking: bool, socket_type: SockType) -> Arc<Self> {
         debug_assert!(socket_type == SockType::SOCK_RAW || socket_type == SockType::SOCK_DGRAM);
@@ -107,26 +111,25 @@ where
         Ok(sent_bytes)
     }
 
-    // FIXME: This method is marked as `pub(super)` because it's invoked during kernel mode testing.
-    pub(super) fn try_recv(
+    fn try_recv(
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, SocketAddr)> {
-        let result = self
-            .inner
-            .read()
-            .try_recv(writer, flags)
-            .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?;
+    ) -> Result<(RecvOutput, SocketAddr, CUserCred)> {
+        let (output, remote_endpoint, cred) = self.inner.read().try_recv(writer, flags)?;
         self.pollee.invalidate();
 
-        Ok(result)
+        Ok((output, remote_endpoint.into(), cred))
     }
 }
 
 impl<P: SupportedNetlinkProtocol> Socket for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>: Bound<
+            Endpoint = NetlinkSocketAddr,
+            RecvMetadata = CUserCred,
+            SendOptions = NetlinkOptionSet,
+        >,
 {
     fn bind(&self, socket_addr: SocketAddr) -> Result<()> {
         let endpoint = socket_addr.try_into()?;
@@ -200,13 +203,19 @@ where
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
     ) -> Result<(RecvOutput, MessageHeader)> {
-        let (output, addr) = self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
-            self.try_recv(writer, flags)
-        })?;
+        let (output, addr, cred) =
+            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+                self.try_recv(writer, flags)
+            })?;
 
-        // TODO: Receive control message
+        let pass_cred = self.options.read().socket.pass_cred();
+        let control_messages = if pass_cred {
+            vec![ControlMessage::Credentials(cred)]
+        } else {
+            Vec::new()
+        };
 
-        let message_header = MessageHeader::new(Some(addr), Vec::new());
+        let message_header = MessageHeader::new(Some(addr), control_messages);
 
         Ok((output, message_header))
     }
@@ -261,7 +270,11 @@ where
 
 impl<P: SupportedNetlinkProtocol> SocketPrivate for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>: Bound<
+            Endpoint = NetlinkSocketAddr,
+            RecvMetadata = CUserCred,
+            SendOptions = NetlinkOptionSet,
+        >,
 {
     fn is_nonblocking(&self) -> bool {
         self.common.is_nonblocking()
@@ -270,7 +283,11 @@ where
 
 impl<P: SupportedNetlinkProtocol> Pollable for NetlinkSocket<P>
 where
-    BoundNetlink<P::Message>: Bound<Endpoint = NetlinkSocketAddr, SendOptions = NetlinkOptionSet>,
+    BoundNetlink<P::Message>: Bound<
+            Endpoint = NetlinkSocketAddr,
+            RecvMetadata = CUserCred,
+            SendOptions = NetlinkOptionSet,
+        >,
 {
     fn poll(&self, mask: IoEvents, poller: Option<&mut PollHandle>) -> IoEvents {
         self.pollee
