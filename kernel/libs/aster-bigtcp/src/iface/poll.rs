@@ -354,9 +354,9 @@ impl<E: Ext> PollContext<'_, E> {
         // "[..] the ICMP datagram SHOULD contain as much of the original datagram as possible
         // without the length of the ICMP datagram exceeding 576 bytes". See
         // <https://datatracker.ietf.org/doc/html/rfc1812#section-4.3.2.3>.
-        let quote_len = ip_buffer
-            .remain()
-            .min(IPV4_MIN_MTU - IPV4_HEADER_LEN - icmp::HEADER_LEN);
+        ip_buffer.limit(IPV4_MIN_MTU - IPV4_HEADER_LEN - icmp::HEADER_LEN);
+        let quote_len = ip_buffer.remain();
+
         let mut builder = match phy.alloc_tx_buffer(quote_len) {
             Ok(buffer) => buffer.to_builder(),
             Err(err) => {
