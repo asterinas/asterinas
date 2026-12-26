@@ -9,6 +9,7 @@ edition.workspace = true
 aster-console.workspace = true
 component.workspace = true
 ostd.workspace = true
+spin.workspace = true
 owo-colors = { workspace = true, optional = true }
 
 [features]

@@ -68,7 +68,7 @@ macro_rules! info {
 /// [`Debug`]: crate::log::Level::Debug
 #[macro_export]
 macro_rules! debug {
-    ($($arg:tt)+) => { $crate::log!($crate::log::Level::Debug, $($arg)+) };
+    ($($arg:tt)+) => { $crate::__dynamic_debug!($crate::log::Level::Debug, $($arg)+) };
 }
 
 /// Returns `true` if a message at the given level would be logged.
@@ -115,7 +115,9 @@ macro_rules! log {
         // elimination so that log calls above `STATIC_MAX_LEVEL` are
         // removed entirely.
         const __LEVEL: $crate::log::Level = $level;
-        if $crate::log_enabled!(__LEVEL) {
+        if matches!(__LEVEL, $crate::log::Level::Debug) {
+            $crate::__dynamic_debug!($level, $($arg)+);
+        } else if $crate::log_enabled!(__LEVEL) {
             $crate::log::__write_log_record(&$crate::log::Record::new(
                 __LEVEL,
                 __log_prefix!(),
