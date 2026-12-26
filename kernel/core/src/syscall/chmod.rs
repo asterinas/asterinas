@@ -4,7 +4,7 @@ use super::SyscallReturn;
 use crate::{
     fs::{
         file::{
-            InodeMode,
+            InodeMode, InodeType,
             file_table::{RawFileDesc, get_file_fast},
         },
         utils::PATH_MAX,
@@ -76,6 +76,12 @@ fn do_fchmodat(
             path_resolver.lookup(&fs_path)?
         }
     };
+
+    // Linux refuses to change the mode of a symbolic link: its mode carries no
+    // meaning and most file systems cannot store it.
+    if path.type_() == InodeType::SymLink {
+        return Err(errno!(EOPNOTSUPP, "the path refers to a symbolic link"));
+    }
 
     path.chmod(InodeMode::from_bits_truncate(mode), ctx)?;
     Ok(SyscallReturn::Return(0))

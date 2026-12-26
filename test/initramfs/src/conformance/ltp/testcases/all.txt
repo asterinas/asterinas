@@ -293,7 +293,7 @@ fchmod06
 fchmodat01
 fchmodat02
 
-# fchmodat2_01
+fchmodat2_01
 fchmodat2_02
 
 fchown01
