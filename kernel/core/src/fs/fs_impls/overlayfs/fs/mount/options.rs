@@ -5,8 +5,8 @@
 //! This module validates the mount option string into a
 //! [`MountOptions`] construction input. The recognized keys are the path
 //! keys `lowerdir`, `lowerdir+`, `upperdir`, and `workdir`, the mode keys
-//! `uuid`, `xino`, `redirect_dir`, and `metacopy`, the raw-intent keys
-//! `index`, `nfs_export`, `verity`, and `fsync`, and the valueless keys
+//! `uuid`, `xino`, `redirect_dir`, `metacopy`, and `fsync`, the raw-intent
+//! keys `index`, `nfs_export`, and `verity`, and the valueless keys
 //! `default_permissions`, `userxattr`, `volatile`, and `nooverride_creds`.
 //!
 //! Unknown keys fail with `EINVAL` before any layer state is created. A
@@ -17,8 +17,12 @@
 #![short_vis_path::add(overlayfs)]
 
 use crate::{
-    fs::vfs::{file_system::FsFlags, xattr::XattrNamespace},
+    fs::{
+        fs_impls::overlayfs::layer::LayerStack,
+        vfs::{file_system::FsFlags, xattr::XattrNamespace},
+    },
     prelude::*,
+    vm::page_cache::ErrorObserver,
 };
 
 #[derive(Debug)]
@@ -45,7 +49,8 @@ pub(super) struct MountOptions {
     nfs_export: Option<bool>,
     metacopy: Option<bool>,
     verity: Option<VerityMode>,
-    fsync_mode: Option<FsyncMode>,
+    /// The `fsync` key's mode; the mount default applies when the key is absent.
+    pub(super) fsync_mode: Option<FsyncMode>,
     pub(super) is_lowerdir_plus_seen: bool,
     is_nooverride_creds_seen: bool,
 }
@@ -88,20 +93,58 @@ pub(super) enum RedirectDirMode {
     On,
 }
 
+/// The policy for syncing the upper layer, selected by the `fsync` mount option.
+///
+/// [`Self::Auto`] and [`Self::Strict`] differ only in what they sync
+/// before completing a copy-up. Both honor explicit `fsync`, `fdatasync`,
+/// and `syncfs` requests.
+#[derive(Debug, Default)]
+pub(in overlayfs) enum FsyncMode {
+    /// Syncs only nonempty regular files whose data is copied up.
+    ///
+    /// Skips synchronization for directories, empty files,
+    /// and metadata-only copy-ups.
+    #[default]
+    Auto,
+    /// Syncs every regular file and directory copied up,
+    /// including empty files and metadata-only copy-ups.
+    Strict,
+    /// Never syncs the upper layer, even on explicit sync requests.
+    ///
+    /// If a writeback error occurs on the upper filesystem after mounting,
+    /// all subsequent sync requests fail for the lifetime of the mount.
+    ///
+    /// After mount settlement completes, `error_at_mount` is guaranteed to be
+    /// `Some` so runtime checks can unwrap it.
+    Volatile {
+        /// The upper filesystem writeback error observer sampled at mount time;
+        /// `None` during option parsing and `Some` after mount settlement.
+        error_at_mount: Option<ErrorObserver>,
+    },
+}
+
+impl FsyncMode {
+    /// Returns the canonical `fsync=` option value this mode is spelled with.
+    pub(super) fn to_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Strict => "strict",
+            Self::Volatile { .. } => "volatile",
+        }
+    }
+
+    /// Returns whether this mount runs in volatile sync-suppression mode.
+    pub(in overlayfs) fn is_volatile(&self) -> bool {
+        matches!(self, Self::Volatile { .. })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum VerityMode {
     #[default]
     Off,
     On,
     Require,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum FsyncMode {
-    Volatile,
-    #[default]
-    Auto,
-    Strict,
 }
 
 impl MountOptions {
@@ -265,7 +308,9 @@ impl MountOptions {
             "fsync" => Self::set_once(
                 &mut self.fsync_mode,
                 match Self::require_value(value)? {
-                    "volatile" => FsyncMode::Volatile,
+                    "volatile" => FsyncMode::Volatile {
+                        error_at_mount: None,
+                    },
                     "auto" => FsyncMode::Auto,
                     "strict" => FsyncMode::Strict,
                     _ => return Err(errno!(EINVAL, "invalid overlay mount option value")),
@@ -285,7 +330,12 @@ impl MountOptions {
             }
             "volatile" => {
                 Self::require_bare(value)?;
-                Self::set_once(&mut self.fsync_mode, FsyncMode::Volatile)?;
+                Self::set_once(
+                    &mut self.fsync_mode,
+                    FsyncMode::Volatile {
+                        error_at_mount: None,
+                    },
+                )?;
             }
             "nooverride_creds" => {
                 // `nooverride_creds` is a no-op: caller credentials are already checked.
@@ -407,20 +457,55 @@ impl MountOptions {
         if let Some(mode) = self.verity.filter(|mode| *mode != VerityMode::Off) {
             warn!("`verity={}`: degrading to verity=off", mode.to_str());
         }
-        match self.fsync_mode {
-            Some(FsyncMode::Strict) => {
-                warn!("`fsync=strict`: metadata copy-up is not synced");
-            }
-            Some(FsyncMode::Volatile) => {
-                warn!(
-                    "`fsync=volatile`: not implemented; durability follows the underlying filesystem"
-                );
-            }
-            Some(FsyncMode::Auto) | None => {}
-        }
         if self.is_default_permissions {
             warn!("`default_permissions`: inert; the mount already behaves as requested");
         }
+        Ok(())
+    }
+
+    /// Settles the effective fsync mode and samples the volatile error observer when needed.
+    pub(super) fn settle_fsync(
+        &mut self,
+        is_effective_read_only: bool,
+        layer_stack: &LayerStack,
+    ) -> Result<()> {
+        let has_upper = layer_stack.upper_layer().is_ok();
+        let requested = self.fsync_mode.take().unwrap_or_default();
+        let effective = if requested.is_volatile() && (is_effective_read_only || !has_upper) {
+            if has_upper {
+                info!("`fsync=volatile` requires a writable upper; using `fsync=auto`");
+            } else {
+                info!("`fsync=volatile` requires an upper; using `fsync=auto`");
+            }
+            FsyncMode::Auto
+        } else {
+            requested
+        };
+        if !effective.is_volatile() {
+            self.fsync_mode = Some(effective);
+            return Ok(());
+        }
+        let upper = layer_stack.upper_layer()?;
+        let Some(record) = upper.fs().error_record() else {
+            error!("`fsync=volatile` requires an upper filesystem with writeback error reporting");
+            return Err(errno!(
+                EOPNOTSUPP,
+                "the upper filesystem does not expose writeback errors"
+            ));
+        };
+        let error_at_mount = record.sample();
+        if record.check(&error_at_mount).is_err() {
+            error!(
+                "`fsync=volatile` refused: the upper filesystem has an unacknowledged writeback error"
+            );
+            return Err(errno!(
+                EIO,
+                "the upper filesystem has an unacknowledged writeback error"
+            ));
+        }
+        self.fsync_mode = Some(FsyncMode::Volatile {
+            error_at_mount: Some(error_at_mount),
+        });
         Ok(())
     }
 
@@ -684,18 +769,20 @@ mod test {
         parse_expect_einval(Some("verity="), FsFlags::empty());
         parse_expect_einval(Some("verity"), FsFlags::empty());
         parse_expect_einval(Some("verity=on,verity=off"), FsFlags::empty());
-        assert_eq!(
+        assert!(matches!(
             parse_expect_ok("lowerdir=l,fsync=auto", FsFlags::empty()).fsync_mode,
             Some(FsyncMode::Auto)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             parse_expect_ok("lowerdir=l,fsync=strict", FsFlags::empty()).fsync_mode,
             Some(FsyncMode::Strict)
-        );
-        assert_eq!(
+        ));
+        assert!(matches!(
             parse_expect_ok("lowerdir=l,fsync=volatile", FsFlags::empty()).fsync_mode,
-            Some(FsyncMode::Volatile)
-        );
+            Some(FsyncMode::Volatile {
+                error_at_mount: None
+            })
+        ));
         parse_expect_einval(Some("fsync=0"), FsFlags::empty());
         parse_expect_einval(Some("fsync="), FsFlags::empty());
         parse_expect_einval(Some("fsync"), FsFlags::empty());
@@ -704,10 +791,12 @@ mod test {
 
     #[ktest]
     fn parse_volatile_alias() {
-        assert_eq!(
+        assert!(matches!(
             parse_expect_ok("lowerdir=l,volatile", FsFlags::empty()).fsync_mode,
-            Some(FsyncMode::Volatile)
-        );
+            Some(FsyncMode::Volatile {
+                error_at_mount: None
+            })
+        ));
         parse_expect_einval(Some("volatile=1"), FsFlags::empty());
         parse_expect_einval(Some("volatile="), FsFlags::empty());
         parse_expect_einval(Some("volatile,volatile"), FsFlags::empty());
@@ -725,7 +814,7 @@ mod test {
         assert_eq!(options.nfs_export, None);
         assert_eq!(options.metacopy, None);
         assert_eq!(options.verity, None);
-        assert_eq!(options.fsync_mode, None);
+        assert!(options.fsync_mode.is_none());
         parse_expect_einval(Some("nooverride_creds=x"), FsFlags::empty());
         parse_expect_einval(Some("nonooverride_creds"), FsFlags::empty());
         parse_expect_einval(Some("nooverride_creds,nooverride_creds"), FsFlags::empty());

@@ -136,9 +136,25 @@ impl ErrorRecord {
         }
     }
 
-    /// Reports the latest unobserved error and updates the observer's state.
+    /// Checks for writeback errors that `observer` has not yet observed.
     ///
-    /// Updates the reporting state even when returning an error.
+    /// Leaves both the record and the observer unchanged.
+    /// Repeated checks continue to report the same error
+    /// until the observer is updated or a newer error is recorded.
+    pub(crate) fn check(&self, observer: &ErrorObserver) -> Result<()> {
+        let value = self.value.load(Ordering::Relaxed);
+        if value == observer.0 {
+            return Ok(());
+        }
+
+        let error = Errno::try_from((value & ERROR_MASK) as i32)
+            .expect("error records contain only recorded Errno values");
+        Err(error.into())
+    }
+
+    /// Checks for writeback errors and updates the observer's state.
+    ///
+    /// Updates the observer even when returning an error.
     /// Returns success if no new error was observed.
     /// Concurrent errors may coalesce or be reported by a later check.
     pub(crate) fn check_and_update(&self, observer: &mut ErrorObserver) -> Result<()> {
