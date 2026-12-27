@@ -90,6 +90,10 @@ impl SigQueues {
     ) {
         self.signalfd_pollee.register_poller(poller, mask);
     }
+
+    pub(in crate::process) fn notify_signalfd_pollers(&self) {
+        self.signalfd_pollee.notify(IoEvents::IN);
+    }
 }
 
 impl Default for SigQueues {

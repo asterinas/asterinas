@@ -8,6 +8,7 @@
 #include <sys/wait.h>
 #include <linux/wait.h>
 #include <poll.h>
+#include <sys/epoll.h>
 #include <pthread.h>
 #include "../../common/test.h"
 
@@ -177,6 +178,39 @@ FN_TEST(kill_process_and_thread)
 		 _ret == 2 * sizeof(struct signalfd_siginfo) &&
 			 fdsi[0].ssi_signo == SIGUSR1 &&
 			 fdsi[1].ssi_signo == SIGUSR1);
+}
+END_TEST()
+
+FN_TEST(epoll_mask_update)
+{
+	int epfd, sfd2;
+	struct epoll_event ev = { .events = EPOLLIN };
+	sigset_t mask1, mask2;
+
+	sigemptyset(&mask1);
+	sigaddset(&mask1, SIGUSR1);
+	sigemptyset(&mask2);
+	sigaddset(&mask2, SIGUSR2);
+
+	sfd2 = TEST_SUCC(signalfd(-1, &mask1, SFD_NONBLOCK));
+	epfd = TEST_SUCC(epoll_create1(0));
+	TEST_SUCC(epoll_ctl(epfd, EPOLL_CTL_ADD, sfd2, &ev));
+
+	// The pending signal does not match the current mask.
+	TEST_SUCC(raise(SIGUSR2));
+	TEST_RES(epoll_wait(epfd, &ev, 1, 0), _ret == 0);
+
+	// Updating the mask makes the file readable.
+	TEST_RES(signalfd(sfd2, &mask2, SFD_NONBLOCK), _ret == sfd2);
+	TEST_RES(epoll_wait(epfd, &ev, 1, 0),
+		 _ret == 1 && ev.events == EPOLLIN);
+
+	struct signalfd_siginfo fdsi;
+	TEST_RES(read(sfd2, &fdsi, sizeof(fdsi)),
+		 _ret == sizeof(fdsi) && fdsi.ssi_signo == SIGUSR2);
+
+	TEST_SUCC(close(epfd));
+	TEST_SUCC(close(sfd2));
 }
 END_TEST()
 
