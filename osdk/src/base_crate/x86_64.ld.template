@@ -96,6 +96,7 @@ SECTIONS
     . = LOADADDR(.ap_boot) + SIZEOF(.ap_boot) + KERNEL_VMA;
 
     .text                   : AT(ADDR(.text) - KERNEL_VMA) {
+        __kernel_text_start = .;
         *(.text .text.*)
         PROVIDE(__etext = .);
     } : text
@@ -136,6 +137,12 @@ SECTIONS
         __sensitive_io_ports_end = .;
     } : rodata
 
+    .code_patch_branches ALIGN(4) : AT(ADDR(.code_patch_branches) - KERNEL_VMA) {
+        __code_patch_branches_start = .;
+        KEEP(*(.code_patch_branches))
+        __code_patch_branches_end = .;
+    } : rodata
+
     .rodata                 : AT(ADDR(.rodata) - KERNEL_VMA) {
         *(.rodata .rodata.*)
     } : rodata
@@ -153,6 +160,12 @@ SECTIONS
     } : rodata
 
     . = ALIGN(4096);
+
+    .log_sites            : AT(ADDR(.log_sites) - KERNEL_VMA) {
+        __log_sites_start = .;
+        KEEP(*(SORT(.log_sites)))
+        __log_sites_end = .;
+    } : data
 
     .data                   : AT(ADDR(.data) - KERNEL_VMA) {
         *(.data .data.*)

@@ -379,6 +379,67 @@ Here is the list of supported file systems:
 * Procfs
 * Ramfs
 
+### Dynamic Debug in procfs
+
+Read `/proc/dynamic_debug/control` to list registered `debug!` sites.
+Each row shows a boot-local ID, file and line, Rust module path,
+and flags (`p` enables printing and `=_` means no flags are set).
+Writing requires write permission and `CAP_SYS_ADMIN` in the initial user namespace.
+
+```sh
+control=/proc/dynamic_debug/control
+echo "+p" > "$control"                                        # Enable all sites.
+echo "file kernel/core/src/syscall/chdir.rs -p" > "$control"  # Disable this file.
+echo "-p" > "$control"                                        # Disable all sites.
+```
+
+Asterinas supports a subset of Linux Dynamic Debug commands.
+A command consists of zero or more selectors followed by one action.
+Each selector is a key and a value that restrict which sites the action affects.
+Use each key at most once, in any order.
+A site must match every selector.
+Without selectors, the action affects all sites.
+
+* `module` matches the Rust module path.
+* `file` matches either the path shown in the control file or its basename.
+  For example, `file chdir.rs` matches every file named `chdir.rs`.
+* `line` matches one decimal line number from 1 through 4294967295.
+
+Append `*` to a `module` or `file` value to match the start of the full path.
+For example, `file kernel/core/src/syscall/*` selects the syscall directory.
+
+An action uses `+` to add flags, `-` to remove them, or `=` to replace the set.
+The flag `_` contributes no bits.
+Thus `=_` clears all flags, `+_` and `-_` leave them unchanged,
+and `=_p` has the same effect as `=p`.
+Only `p` is set when the boot level enables Debug.
+Optional fields are the Rust module (`m`), best-effort function name (`f`),
+source path (`s`), line (`l`), thread ID (`t`) and a bounded stack trace (`d`).
+For example, `file chdir.rs =pmsl` enables printing with module and source location.
+Then `file chdir.rs -m` hides the module while keeping the source location.
+
+Only sites registered by `ostd::debug!` appear in the catalog.
+Calls to `log::debug!` do not register sites.
+Relative paths from Rust’s `file!()` appear unchanged.
+For absolute paths, OSDK supplies its project working directory as the source root.
+The catalog strips that directory prefix when present.
+For other absolute paths, including when no root is set,
+it shows only the final path component to avoid exposing build directories.
+
+Interrupts show `<intr>` and tasks without a POSIX ID show `<kernel>`.
+Stack traces are unavailable in interrupts or with local interrupts disabled.
+
+These commands preserve the global log level.
+Setting that level to Off disables every site and prevents enabling sites.
+
+A write accepts up to 4095 bytes.
+Separate commands with newlines or semicolons.
+A `#` at the start of a word introduces a comment up to the next separator.
+Use it on its own line or after an action, as in `+p # enable printing`.
+A `#` inside a word remains part of the value.
+If a command fails, later commands still run.
+The write reports the last error and keeps successful changes.
+
 ## Sockets
 
 Here is the list of supported socket types:

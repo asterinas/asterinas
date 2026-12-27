@@ -21,6 +21,11 @@ use crate::{
 };
 
 pub(super) fn main() {
+    ostd::log::register_thread_id_provider(|| {
+        use crate::process::posix_thread::AsPosixThread;
+        Some(ostd::task::Task::current()?.as_posix_thread()?.tid())
+    });
+
     // Initialize the global states for all CPUs.
     ostd::early_println!("OSTD initialized. Preparing components.");
     component::init_all(InitStage::Bootstrap, component::parse_metadata!()).unwrap();

@@ -14,10 +14,12 @@ linux-bzimage-builder = { path = "../ostd/libs/linux-bzimage/builder", version =
 clap = { version = "4.4.17", features = ["cargo", "derive"] }
 chrono = "0.4.38"
 env_logger = "0.11.0"
+iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder"] }
 inferno = "0.11.21"
 indexmap = "2.2.1"
 indicatif = "0.17.8" # For a commandline progress bar
 log = "0.4.20"
+object = { version = "0.37.3", default-features = false, features = ["read_core", "elf", "std"] }
 quote = "1.0.35"
 regex = "1.10.4"
 rev_buf_reader = "0.3.0"

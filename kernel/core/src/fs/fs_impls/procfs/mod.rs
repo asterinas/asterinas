@@ -11,6 +11,7 @@ use template::{
 use self::{
     cmdline::CmdLineFileOps,
     cpuinfo::CpuInfoFileOps,
+    dynamic_debug::DynamicDebugDirOps,
     loadavg::LoadAvgFileOps,
     meminfo::MemInfoFileOps,
     mounts::MountsSymOps,
@@ -42,6 +43,7 @@ use crate::{
 
 mod cmdline;
 mod cpuinfo;
+mod dynamic_debug;
 mod filesystems;
 mod loadavg;
 mod meminfo;
@@ -157,6 +159,11 @@ impl RootDirOps {
     const STATIC_ENTRIES: &'static [StaticEntry] = &[
         ("cmdline", InodeType::File, CmdLineFileOps::new_inode),
         ("cpuinfo", InodeType::File, CpuInfoFileOps::new_inode),
+        (
+            "dynamic_debug",
+            InodeType::Dir,
+            DynamicDebugDirOps::new_inode,
+        ),
         (
             "filesystems",
             InodeType::File,
