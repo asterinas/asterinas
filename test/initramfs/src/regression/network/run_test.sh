@@ -23,6 +23,7 @@ sleep 0.2
 ./privileged_ports
 ./send_buf_full
 ./sendmmsg
+./scm_rights_cloexec
 ./socketpair
 ./socket_ioctl
 ./sockoption
