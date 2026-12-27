@@ -3,9 +3,12 @@
 use super::SyscallReturn;
 use crate::{
     fs::{
-        file::{Permission, file_table::RawFileDesc},
+        file::{InodeType, Permission, file_table::RawFileDesc},
         utils::PATH_MAX,
-        vfs::path::{AT_FDCWD, EmptyPathStr, FsPath, PerMountFlags},
+        vfs::{
+            file_system::FsFlags,
+            path::{AT_FDCWD, EmptyPathStr, FsPath, PerMountFlags},
+        },
     },
     prelude::*,
 };
@@ -134,6 +137,20 @@ fn do_faccessat(
             EACCES,
             "execution is not allowed on a file system mounted with `noexec`"
         ));
+    }
+
+    // Nobody may write to a file on a read-only mount, even when the mode bits
+    // would allow it. This is checked before the mode bits, as on Linux. Only
+    // these file types are affected.
+    if mode.contains(AccessMode::W_OK)
+        && matches!(
+            inode.type_(),
+            InodeType::File | InodeType::Dir | InodeType::SymLink
+        )
+        && (path.mount_node().flags().contains(PerMountFlags::RDONLY)
+            || path.fs().flags().contains(FsFlags::RDONLY))
+    {
+        return Err(errno!(EROFS, "the mount or file system is read-only"));
     }
 
     // `F_OK` is represented by `AccessMode::empty()`.
