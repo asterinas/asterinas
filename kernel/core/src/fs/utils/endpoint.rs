@@ -233,20 +233,26 @@ impl<T: AsRef<EndpointState>> Endpoint<T> {
 
     /// Activates the local endpoint.
     pub(in crate::fs) fn activate(&self) {
-        self.this_end()
-            .as_ref()
-            .is_shutdown
-            .store(false, Ordering::Relaxed);
-        self.this_end().as_ref().pollee.invalidate();
+        let this_end = self.this_end().as_ref();
+        let peer_end = self.peer_end().as_ref();
+
+        Self::activate_impl(this_end, peer_end);
     }
 
     /// Activates the remote endpoint.
     pub(in crate::fs) fn peer_activate(&self) {
-        self.peer_end()
-            .as_ref()
-            .is_shutdown
-            .store(false, Ordering::Relaxed);
-        self.peer_end().as_ref().pollee.invalidate();
+        let this_end = self.this_end().as_ref();
+        let peer_end = self.peer_end().as_ref();
+
+        Self::activate_impl(peer_end, this_end);
+    }
+
+    fn activate_impl(this_end: &EndpointState, peer_end: &EndpointState) {
+        this_end.is_shutdown.store(false, Ordering::Relaxed);
+        // Both ends may have cached events that report the shutdown, such as `IoEvents::HUP` on
+        // the peer end.
+        peer_end.pollee.invalidate();
+        this_end.pollee.invalidate();
     }
 
     /// Returns whether the local endpoint has shut down.
