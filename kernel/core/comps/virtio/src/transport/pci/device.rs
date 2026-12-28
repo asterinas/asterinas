@@ -56,80 +56,6 @@ impl VirtioTransport for VirtioPciModernTransport {
         self.device_type
     }
 
-    fn set_queue(
-        &mut self,
-        idx: u16,
-        queue_size: u16,
-        descriptor_ptr: &SafePtr<Descriptor, Arc<DmaCoherent>>,
-        avail_ring_ptr: &SafePtr<AvailRing, Arc<DmaCoherent>>,
-        used_ring_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
-    ) -> Result<(), VirtioTransportError> {
-        if idx >= self.num_queues() {
-            return Err(VirtioTransportError::InvalidArgs);
-        }
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
-            .write_once(&idx)
-            .unwrap();
-        debug_assert_eq!(
-            field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
-                .read_once()
-                .unwrap(),
-            idx
-        );
-
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_size)
-            .write_once(&queue_size)
-            .unwrap();
-
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_desc)
-            .write_u64(descriptor_ptr.daddr() as u64)
-            .unwrap();
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_driver)
-            .write_u64(avail_ring_ptr.daddr() as u64)
-            .unwrap();
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_device)
-            .write_u64(used_ring_ptr.daddr() as u64)
-            .unwrap();
-
-        // Enable queue
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_enable)
-            .write_once(&1u16)
-            .unwrap();
-        Ok(())
-    }
-
-    fn notify_config(&self, idx: usize) -> ConfigManager<u32> {
-        debug_assert!(idx < self.num_queues() as usize);
-        let safe_ptr = Some(SafePtr::new(
-            self.notify.io_memory.clone(),
-            (self.notify.offset + self.notify.offset_multiplier * idx as u32) as usize,
-        ));
-
-        ConfigManager::new(safe_ptr, None)
-    }
-
-    fn num_queues(&self) -> u16 {
-        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, num_queues)
-            .read_once()
-            .unwrap()
-    }
-
-    fn device_config_mem(&self) -> Option<IoMem> {
-        let offset = self.device_cfg.offset() as usize;
-        let length = self.device_cfg.length() as usize;
-        let io_mem = self
-            .device_cfg
-            .memory_bar()
-            .unwrap()
-            .slice(offset..offset + length);
-
-        Some(io_mem)
-    }
-
-    fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
-        None
-    }
-
     fn read_device_features(&self) -> u64 {
         // select low
         field_ptr!(&self.common_cfg, VirtioPciCommonCfg, device_feature_select)
@@ -180,6 +106,70 @@ impl VirtioTransport for VirtioPciModernTransport {
         Ok(())
     }
 
+    fn device_config_mem(&self) -> Option<IoMem> {
+        let offset = self.device_cfg.offset() as usize;
+        let length = self.device_cfg.length() as usize;
+        let io_mem = self
+            .device_cfg
+            .memory_bar()
+            .unwrap()
+            .slice(offset..offset + length);
+
+        Some(io_mem)
+    }
+
+    fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
+        None
+    }
+
+    fn num_queues(&self) -> u16 {
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, num_queues)
+            .read_once()
+            .unwrap()
+    }
+
+    fn set_queue(
+        &mut self,
+        idx: u16,
+        queue_size: u16,
+        descriptor_ptr: &SafePtr<Descriptor, Arc<DmaCoherent>>,
+        avail_ring_ptr: &SafePtr<AvailRing, Arc<DmaCoherent>>,
+        used_ring_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
+    ) -> Result<(), VirtioTransportError> {
+        if idx >= self.num_queues() {
+            return Err(VirtioTransportError::InvalidArgs);
+        }
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
+            .write_once(&idx)
+            .unwrap();
+        debug_assert_eq!(
+            field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
+                .read_once()
+                .unwrap(),
+            idx
+        );
+
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_size)
+            .write_once(&queue_size)
+            .unwrap();
+
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_desc)
+            .write_u64(descriptor_ptr.daddr() as u64)
+            .unwrap();
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_driver)
+            .write_u64(avail_ring_ptr.daddr() as u64)
+            .unwrap();
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_device)
+            .write_u64(used_ring_ptr.daddr() as u64)
+            .unwrap();
+
+        // Enable queue
+        field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_enable)
+            .write_once(&1u16)
+            .unwrap();
+        Ok(())
+    }
+
     fn max_queue_size(&self, idx: u16) -> Result<u16, VirtioTransportError> {
         field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_select)
             .write_once(&idx)
@@ -194,6 +184,21 @@ impl VirtioTransport for VirtioPciModernTransport {
         Ok(field_ptr!(&self.common_cfg, VirtioPciCommonCfg, queue_size)
             .read_once()
             .unwrap())
+    }
+
+    fn notify_config(&self, idx: usize) -> ConfigManager<u32> {
+        debug_assert!(idx < self.num_queues() as usize);
+        let safe_ptr = Some(SafePtr::new(
+            self.notify.io_memory.clone(),
+            (self.notify.offset + self.notify.offset_multiplier * idx as u32) as usize,
+        ));
+
+        ConfigManager::new(safe_ptr, None)
+    }
+
+    fn is_legacy_version(&self) -> bool {
+        // TODO: Support legacy version
+        false
     }
 
     fn register_queue_callback(
@@ -241,11 +246,6 @@ impl VirtioTransport for VirtioPciModernTransport {
         let (_, irq) = self.msix_manager.config_msix_irq();
         irq.on_active(func);
         Ok(())
-    }
-
-    fn is_legacy_version(&self) -> bool {
-        // TODO: Support legacy version
-        false
     }
 }
 
