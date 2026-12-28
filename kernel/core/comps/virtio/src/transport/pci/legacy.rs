@@ -137,62 +137,6 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         self.device_type
     }
 
-    fn set_queue(
-        &mut self,
-        idx: u16,
-        _queue_size: u16,
-        descriptor_ptr: &SafePtr<Descriptor, Arc<DmaCoherent>>,
-        _avail_ring_ptr: &SafePtr<AvailRing, Arc<DmaCoherent>>,
-        _used_ring_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
-    ) -> Result<(), VirtioTransportError> {
-        // When using the legacy interface, there was no mechanism to negotiate
-        // the queue size! The transitional driver MUST retrieve the `Queue Size`
-        // field from the device and MUST allocate the total number of bytes
-        // (including descriptor, avail_ring and used_ring) for the virtqueue
-        // according to the specific formula, see `calc_virtqueue_size_aligned`.
-        let queue_addr = descriptor_ptr.daddr();
-        let page_frame_number = (queue_addr / PAGE_SIZE) as u32;
-
-        self.config_bar
-            .write_once(QUEUE_SELECT_OFFSET, idx)
-            .unwrap();
-        debug_assert_eq!(
-            self.config_bar
-                .read_once::<u16>(QUEUE_SELECT_OFFSET)
-                .unwrap(),
-            idx
-        );
-        self.config_bar
-            .write_once(QUEUE_ADDR_PFN_OFFSET, page_frame_number)
-            .unwrap();
-        Ok(())
-    }
-
-    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
-        let bar_space = Some((self.config_bar.clone(), QUEUE_NOTIFY_OFFSET));
-
-        ConfigManager::new(None, bar_space)
-    }
-
-    fn num_queues(&self) -> u16 {
-        self.num_queues
-    }
-
-    fn device_config_mem(&self) -> Option<IoMem> {
-        None
-    }
-
-    fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
-        let bar = self.config_bar.clone();
-        let base = if self.msix_manager.is_enabled() {
-            DEVICE_CONFIG_OFFSET_WITH_MSIX
-        } else {
-            DEVICE_CONFIG_OFFSET
-        };
-
-        Some((bar, base))
-    }
-
     fn read_device_features(&self) -> u64 {
         // Only Feature Bits 0 to 31 are accessible through the Legacy Interface.
         let features = self
@@ -227,6 +171,56 @@ impl VirtioTransport for VirtioPciLegacyTransport {
         Ok(())
     }
 
+    fn device_config_mem(&self) -> Option<IoMem> {
+        None
+    }
+
+    fn device_config_bar(&self) -> Option<(BarAccess, usize)> {
+        let bar = self.config_bar.clone();
+        let base = if self.msix_manager.is_enabled() {
+            DEVICE_CONFIG_OFFSET_WITH_MSIX
+        } else {
+            DEVICE_CONFIG_OFFSET
+        };
+
+        Some((bar, base))
+    }
+
+    fn num_queues(&self) -> u16 {
+        self.num_queues
+    }
+
+    fn set_queue(
+        &mut self,
+        idx: u16,
+        _queue_size: u16,
+        descriptor_ptr: &SafePtr<Descriptor, Arc<DmaCoherent>>,
+        _avail_ring_ptr: &SafePtr<AvailRing, Arc<DmaCoherent>>,
+        _used_ring_ptr: &SafePtr<UsedRing, Arc<DmaCoherent>>,
+    ) -> Result<(), VirtioTransportError> {
+        // When using the legacy interface, there was no mechanism to negotiate
+        // the queue size! The transitional driver MUST retrieve the `Queue Size`
+        // field from the device and MUST allocate the total number of bytes
+        // (including descriptor, avail_ring and used_ring) for the virtqueue
+        // according to the specific formula, see `calc_virtqueue_size_aligned`.
+        let queue_addr = descriptor_ptr.daddr();
+        let page_frame_number = (queue_addr / PAGE_SIZE) as u32;
+
+        self.config_bar
+            .write_once(QUEUE_SELECT_OFFSET, idx)
+            .unwrap();
+        debug_assert_eq!(
+            self.config_bar
+                .read_once::<u16>(QUEUE_SELECT_OFFSET)
+                .unwrap(),
+            idx
+        );
+        self.config_bar
+            .write_once(QUEUE_ADDR_PFN_OFFSET, page_frame_number)
+            .unwrap();
+        Ok(())
+    }
+
     fn max_queue_size(&self, idx: u16) -> Result<u16, VirtioTransportError> {
         self.config_bar
             .write_once(QUEUE_SELECT_OFFSET, idx)
@@ -238,6 +232,16 @@ impl VirtioTransport for VirtioPciLegacyTransport {
             idx
         );
         Ok(self.config_bar.read_once(QUEUE_SIZE_OFFSET).unwrap())
+    }
+
+    fn notify_config(&self, _idx: usize) -> ConfigManager<u32> {
+        let bar_space = Some((self.config_bar.clone(), QUEUE_NOTIFY_OFFSET));
+
+        ConfigManager::new(None, bar_space)
+    }
+
+    fn is_legacy_version(&self) -> bool {
+        true
     }
 
     fn register_queue_callback(
@@ -290,10 +294,6 @@ impl VirtioTransport for VirtioPciLegacyTransport {
             .write_once(CONFIG_MSIX_VECTOR_OFFSET, vector)
             .unwrap();
         Ok(())
-    }
-
-    fn is_legacy_version(&self) -> bool {
-        true
     }
 }
 
