@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 use int_to_c_enum::TryFromInt;
 use ostd::{
     cpu::num_cpus,
@@ -78,6 +80,7 @@ pub(crate) fn futex_wait_bitset(
     let futex_key = FutexKey::new(futex_addr, bitset, &user_space, visibility)?;
     let (_, futex_bucket_ref) = get_futex_bucket(&futex_key);
     let (futex_item, waiter) = FutexItem::create(futex_key);
+    let in_bucket = futex_item.in_bucket.clone();
 
     let (mut futex_bucket, val) = loop {
         // Lock the futex bucket first to avoid race conditions.
@@ -117,6 +120,8 @@ pub(crate) fn futex_wait_bitset(
     drop(futex_bucket);
 
     let has_timeout = timeout.is_some();
+    // FIXME: Ideally, `pause_timeout` should return `Ok(())` when a futex wake wins the race, but
+    // it currently may return errors due to race conditions.
     let result = waiter
         .pause_timeout(&timeout.into())
         .map_err(|err| match err.error() {
@@ -124,21 +129,37 @@ pub(crate) fn futex_wait_bitset(
             _ => err,
         });
 
-    // If the futex wait operation was interrupted by a signal or timed out, the
-    // `FutexItem` must be dequeued and dropped. Otherwise, malicious user programs
-    // could repeatedly issue futex wait operations to exhaust kernel memory.
-    let item = futex_bucket_ref.lock().remove_by_waker(&waiter.waker());
-    if item.is_none() {
-        // The futex item will be removed asynchronously if and only if it has been woken up. In
-        // that case, we should report success to the user.
-        // FIXME: `pause_timeout` should return `Ok(())` in this case, but it currently may return
-        // errors due to race conditions.
-        Ok(())
-    } else if let Err(err) = result {
-        Err(err)
-    } else {
+    // Ensure that the `FutexItem` is removed from the bucket:
+    // - If the item has already been removed, that means a futex wake has won the race, so we
+    //   report success to the user.
+    // - Otherwise, we remove the item and return an error according to the wait result.
+    loop {
+        let bucket_index = in_bucket.load(Ordering::Relaxed);
+        if bucket_index == IN_BUCKET_REMOVED {
+            return Ok(());
+        }
+        debug_assert_ne!(bucket_index, IN_BUCKET_UNQUEUED);
+
+        let mut futex_bucket = FUTEX_BUCKETS
+            .get()
+            .unwrap()
+            .get_bucket_by_index(bucket_index)
+            .lock();
+        // Re-check that the waiter is still in the bucket.
+        if in_bucket.load(Ordering::Relaxed) != bucket_index {
+            continue;
+        }
+
+        futex_bucket
+            .remove_by_waker(&waiter.waker())
+            .expect("item should be in bucket `in_bucket`");
+        break;
+    }
+
+    match result {
+        Err(err) => Err(err),
         // Spurious wakeups. Return `EINTR` anyway.
-        Err(errno!(EINTR, "a spurious wakeup occurs on the futex"))
+        Ok(()) => Err(errno!(EINTR, "a spurious wakeup occurs on the futex")),
     }
 }
 
@@ -457,6 +478,10 @@ impl FutexBucketVec {
         (index, &self.vec[index])
     }
 
+    pub(self) fn get_bucket_by_index(&self, index: usize) -> &SpinLock<FutexBucket> {
+        &self.vec[index]
+    }
+
     pub(self) fn size(&self) -> usize {
         self.vec.len()
     }
@@ -474,6 +499,8 @@ impl FutexBucket {
     }
 
     pub(self) fn add_item(&mut self, item: FutexItem) {
+        item.in_bucket
+            .store(get_futex_bucket(&item.key).0, Ordering::Relaxed);
         self.items.push(item);
     }
 
@@ -482,7 +509,9 @@ impl FutexBucket {
             .items
             .iter()
             .position(|item| Arc::ptr_eq(&item.waker, waker))?;
-        Some(self.items.swap_remove(idx))
+        let item = self.items.swap_remove(idx);
+        item.in_bucket.store(IN_BUCKET_REMOVED, Ordering::Relaxed);
+        Some(item)
     }
 
     pub(self) fn remove_and_wake_items(&mut self, key: &FutexKey, max_count: usize) -> usize {
@@ -491,6 +520,7 @@ impl FutexBucket {
         self.items.retain(|item| {
             if item.key.match_up(key) && count < max_count && item.wake() {
                 count += 1;
+                item.in_bucket.store(IN_BUCKET_REMOVED, Ordering::Relaxed);
                 false
             } else {
                 true
@@ -558,15 +588,27 @@ impl FutexBucket {
     }
 }
 
+const IN_BUCKET_UNQUEUED: usize = usize::MAX;
+const IN_BUCKET_REMOVED: usize = usize::MAX - 1;
+
 struct FutexItem {
     key: FutexKey,
     waker: Arc<Waker>,
+    /// The index of the bucket this item is in.
+    ///
+    /// Must be updated while holding the lock of that bucket so that the lock owner can be certain
+    /// that the item is still in the bucket.
+    in_bucket: Arc<AtomicUsize>,
 }
 
 impl FutexItem {
     pub(self) fn create(key: FutexKey) -> (Self, Waiter) {
         let (waiter, waker) = Waiter::new_pair();
-        let futex_item = FutexItem { key, waker };
+        let futex_item = FutexItem {
+            key,
+            waker,
+            in_bucket: Arc::new(AtomicUsize::new(IN_BUCKET_UNQUEUED)),
+        };
 
         (futex_item, waiter)
     }
