@@ -4,11 +4,13 @@ OpenTest.AtAbsPath
 OpenTest.AtRelPath
 OpenTest.CanTruncateReadOnlyNoWritePermission
 OpenTest.CanTruncateWriteOnlyNoReadPermission
+OpenTest.CanTruncateWithStrangePermissions
 OpenTest.CreateWithAppend
 OpenTest.DirectoryWritableFails
 OpenTest.DotsFromRoot
 OpenTest.Fault
 OpenTest.OPathWithODirectory
+OpenTest.OpenNoFollowStillFollowsLinksInPath
 OpenTest.OpenNoFollowSymlink
 OpenTest.OpenWithOpath
 OpenTest.OTruncAndReadOnlyFile
@@ -16,5 +18,6 @@ OpenTest.ReadOnly
 OpenTest.ReadWrite
 OpenTest.RelPath
 OpenTest.SymlinkDirectory
+OpenTest.SymlinkRecurse
 OpenTest.TruncateSizeChangeUpdatesTimestamps
 OpenTest.WriteOnly
