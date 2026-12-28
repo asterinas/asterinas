@@ -206,6 +206,48 @@ FN_TEST(disable_reuse_after_bound)
 }
 END_TEST()
 
+FN_TEST(rebind_after_accepted_active_close)
+{
+	int listener = TEST_SUCC(socket(AF_INET, SOCK_STREAM, 0));
+	int client = TEST_SUCC(socket(AF_INET, SOCK_STREAM, 0));
+	int rebound = TEST_SUCC(socket(AF_INET, SOCK_STREAM, 0));
+	int option = 1;
+	socklen_t option_len = sizeof(option);
+
+	TEST_SUCC(setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &option,
+			     option_len));
+	addr.sin_port = 0;
+	TEST_SUCC(bind(listener, (struct sockaddr *)&addr, addrlen));
+	TEST_SUCC(listen(listener, 1));
+	TEST_SUCC(getsockname(listener, (struct sockaddr *)&addr, &addrlen));
+
+	TEST_SUCC(connect(client, (struct sockaddr *)&addr, addrlen));
+	int accepted = TEST_SUCC(accept(listener, NULL, NULL));
+
+	option = 0;
+	TEST_RES(getsockopt(accepted, SOL_SOCKET, SO_REUSEADDR, &option,
+			    &option_len),
+		 option == 1 && option_len == sizeof(option));
+
+	// Server performs active close so the accepted socket enters TIME_WAIT.
+	TEST_SUCC(close(accepted));
+	char buf[16];
+	TEST_RES(read(client, buf, sizeof(buf)), _ret == 0);
+	TEST_SUCC(close(client));
+	TEST_SUCC(close(listener));
+
+	TEST_ERRNO(bind(rebound, (struct sockaddr *)&addr, addrlen),
+		   EADDRINUSE);
+
+	option = 1;
+	TEST_SUCC(setsockopt(rebound, SOL_SOCKET, SO_REUSEADDR, &option,
+			     option_len));
+	TEST_SUCC(bind(rebound, (struct sockaddr *)&addr, addrlen));
+	TEST_SUCC(listen(rebound, 1));
+	TEST_SUCC(close(rebound));
+}
+END_TEST()
+
 FN_SETUP(cleanup)
 {
 	CHECK(close(sock1));

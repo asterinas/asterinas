@@ -151,6 +151,10 @@ impl StreamSocket {
                 options.tcp.set_no_delay(true);
             }
 
+            options
+                .socket
+                .set_reuse_addr(connected_stream.bound_port().can_reuse());
+
             // TODO: Update other options for a newly-accepted socket
 
             options

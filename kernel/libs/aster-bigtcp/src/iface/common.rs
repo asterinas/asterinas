@@ -387,6 +387,11 @@ impl<E: Ext> BoundPort<E> {
         IpEndpoint::new(self.addr, self.port)
     }
 
+    /// Returns whether the port can be reused.
+    pub fn can_reuse(&self) -> bool {
+        self.can_reuse.load(Ordering::Relaxed)
+    }
+
     /// Sets whether the port can be reused.
     pub fn set_can_reuse(&self, can_reuse: bool) {
         let iface_common = self.iface.common();
