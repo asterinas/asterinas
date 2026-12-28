@@ -15,6 +15,8 @@
 #define DIRECTORY_SYMLINK TEST_DIR "/dir_link"
 #define REGULAR_SYMLINK TEST_DIR "/file_link"
 
+#define OLD_ATIME 946684800
+
 FN_SETUP(prepare)
 {
 	int fd = -1;
@@ -54,6 +56,22 @@ FN_TEST(open_creat_excl_nofollow_symlink)
 	TEST_ERRNO(open(DIRECTORY_SYMLINK,
 			O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0644),
 		   EEXIST);
+}
+END_TEST()
+
+FN_TEST(readlink_updates_atime)
+{
+	struct timespec times[2] = {
+		{ .tv_sec = OLD_ATIME },
+		{ .tv_nsec = UTIME_OMIT },
+	};
+	struct stat st;
+	char target[16];
+
+	TEST_SUCC(utimensat(AT_FDCWD, REGULAR_SYMLINK, times,
+			    AT_SYMLINK_NOFOLLOW));
+	TEST_RES(readlink(REGULAR_SYMLINK, target, sizeof(target)), _ret == 4);
+	TEST_RES(lstat(REGULAR_SYMLINK, &st), st.st_atime != OLD_ATIME);
 }
 END_TEST()
 

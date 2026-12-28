@@ -8,7 +8,10 @@
 #![short_vis_path::add(ext4)]
 
 use super::{super::Ext4, Inode, InodeInner, RawInode};
-use crate::fs::ext4::{prelude::*, utils};
+use crate::fs::{
+    ext4::{prelude::*, utils},
+    utils::InodeTimes,
+};
 
 impl Inode {
     /// Writes inode-owned dirty data and stages its descriptor for writeback.
@@ -31,7 +34,7 @@ impl Inode {
         let fs = self.fs()?;
         let mut inner = self.inner.write();
         inner.sync_data_pages()?;
-        inner.write_back_inode_desc(&fs, self.ino)
+        inner.write_back_inode_desc(&fs, self.ino, &self.times)
     }
 
     /// Attempts final reclaim for a deleted inode.
@@ -65,7 +68,7 @@ impl Inode {
         if let Some(block_manager) = block_manager {
             block_manager.truncate_to_byte_len(0)?;
         }
-        inner.write_back_inode_desc(&fs, self.ino)?;
+        inner.write_back_inode_desc(&fs, self.ino, &self.times)?;
 
         fs.free_inode(self.ino, self.type_)?;
         Ok(true)
@@ -79,7 +82,17 @@ impl InodeInner {
     /// clean. A mapping writeback error leaves the descriptor unstaged and dirty
     /// state available for retry. Successful staging clears inode-local dirty
     /// flags; the block group remains responsible for flushing the inode table.
-    pub(super) fn write_back_inode_desc(&mut self, fs: &Ext4, ino: Ext4Ino) -> Result<()> {
+    pub(super) fn write_back_inode_desc(
+        &mut self,
+        fs: &Ext4,
+        ino: Ext4Ino,
+        times: &InodeTimes,
+    ) -> Result<()> {
+        if times.take_dirty() {
+            self.desc.atime = times.atime();
+            self.desc.mtime = times.mtime();
+            self.desc.ctime = times.ctime();
+        }
         if !self.is_dirty() {
             return Ok(());
         }
@@ -152,7 +165,7 @@ mod tests {
         assert!(
             file.inner
                 .write()
-                .write_back_inode_desc(&f.fs, ino)
+                .write_back_inode_desc(&f.fs, ino, &file.times)
                 .is_err()
         );
         assert!(mapping.has_dirty_metadata());
@@ -165,7 +178,7 @@ mod tests {
         f.disk.fail_write_block(None);
         file.inner
             .write()
-            .write_back_inode_desc(&f.fs, ino)
+            .write_back_inode_desc(&f.fs, ino, &file.times)
             .unwrap();
         assert_eq!(
             group.read_inode_desc((ino - 1) as u16).unwrap().block_ptrs,

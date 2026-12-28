@@ -472,6 +472,14 @@ impl Inode for OverlayInode {
         self.set_atime_impl(self_dentry, time)
     }
 
+    fn update_atime(&self, _self_dentry: &Dentry, now: Duration) {
+        self.update_atime_impl(now)
+    }
+
+    fn time_granularity(&self) -> Duration {
+        self.real_object().real_inode().time_granularity()
+    }
+
     fn set_mtime(&self, self_dentry: &Dentry, time: Duration) {
         self.set_mtime_impl(self_dentry, time)
     }

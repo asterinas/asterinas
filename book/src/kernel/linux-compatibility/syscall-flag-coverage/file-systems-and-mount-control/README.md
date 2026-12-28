@@ -24,13 +24,9 @@ Partially supported mount flags:
 * `MS_DIRSYNC` can be set but have no actual effect.
 * `MS_LAZYTIME` can be set but have no actual effect.
 * `MS_MANDLOCK` can be set but have no actual effect.
-* `MS_NOATIME` can be set but have no actual effect.
-* `MS_NODIRATIME` can be set but have no actual effect.
 * `MS_NOSUID` can be set but have no actual effect.
 * `MS_RDONLY` can be set but have no actual effect.
-* `MS_RELATIME` can be set but have no actual effect.
 * `MS_SILENT` can be set but have no actual effect.
-* `MS_STRICTATIME` can be set but have no actual effect.
 * `MS_SYNCHRONOUS` can be set but have no actual effect.
 
 For more information,
@@ -79,12 +75,6 @@ Supported functionality in SCML:
 ```c
 {{#include fsmount.scml}}
 ```
-
-Silently-ignored mount attributes:
-* `MOUNT_ATTR_NOATIME`
-* `MOUNT_ATTR_NODIRATIME`
-* `MOUNT_ATTR_RELATIME`
-* `MOUNT_ATTR_STRICTATIME`
 
 For more information,
 see [the man page](https://man7.org/linux/man-pages/man2/fsmount.2.html).

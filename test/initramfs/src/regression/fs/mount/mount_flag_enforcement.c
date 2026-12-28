@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -10,6 +11,7 @@
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../common/test.h"
@@ -19,6 +21,11 @@
 #define NX_DIR "/tmp/mf_noexec"
 #define ND_DIR "/tmp/mf_nodev"
 #define NSF_DIR "/tmp/mf_nosymfollow"
+#define RA_DIR "/tmp/mf_relatime"
+#define NDA_DIR "/tmp/mf_nodiratime"
+#define SA_DIR "/tmp/mf_strictatime"
+
+#define OLD_ATIME 946684800
 
 static void copy_file(const char *src, const char *dst)
 {
@@ -33,6 +40,30 @@ static void copy_file(const char *src, const char *dst)
 
 	CHECK(close(src_fd));
 	CHECK(close(dst_fd));
+}
+
+static void set_atime(const char *path, time_t atime)
+{
+	struct timespec times[2] = {
+		{ .tv_sec = atime },
+		{ .tv_nsec = UTIME_OMIT },
+	};
+	CHECK(utimensat(AT_FDCWD, path, times, 0));
+}
+
+static void create_file(const char *path)
+{
+	int fd = CHECK(open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644));
+	CHECK_WITH(write(fd, "x", 1), _ret == 1);
+	CHECK(close(fd));
+}
+
+static void read_file(const char *path)
+{
+	char buf[1];
+	int fd = CHECK(open(path, O_RDONLY));
+	CHECK(read(fd, buf, sizeof(buf)));
+	CHECK(close(fd));
 }
 
 // Checks the child's exec result against the expected errno.
@@ -59,10 +90,16 @@ FN_SETUP(mount_fixtures)
 	CHECK_WITH(mkdir(NX_DIR, 0755), _ret == 0 || errno == EEXIST);
 	CHECK_WITH(mkdir(ND_DIR, 0755), _ret == 0 || errno == EEXIST);
 	CHECK_WITH(mkdir(NSF_DIR, 0755), _ret == 0 || errno == EEXIST);
+	CHECK_WITH(mkdir(RA_DIR, 0755), _ret == 0 || errno == EEXIST);
+	CHECK_WITH(mkdir(NDA_DIR, 0755), _ret == 0 || errno == EEXIST);
+	CHECK_WITH(mkdir(SA_DIR, 0755), _ret == 0 || errno == EEXIST);
 
 	CHECK(mount("tmpfs", NX_DIR, "tmpfs", MS_NOEXEC, NULL));
 	CHECK(mount("tmpfs", ND_DIR, "tmpfs", MS_NODEV, NULL));
 	CHECK(mount("tmpfs", NSF_DIR, "tmpfs", MS_NOSYMFOLLOW, NULL));
+	CHECK(mount("tmpfs", RA_DIR, "tmpfs", MS_RELATIME, NULL));
+	CHECK(mount("tmpfs", NDA_DIR, "tmpfs", MS_NODIRATIME, NULL));
+	CHECK(mount("tmpfs", SA_DIR, "tmpfs", MS_STRICTATIME, NULL));
 
 	CHECK_WITH(unlink("/tmp/mf_link_plain"), _ret == 0 || errno == ENOENT);
 }
@@ -178,6 +215,53 @@ FN_TEST(noexec_blocks_exec_access)
 }
 END_TEST()
 
+FN_TEST(relatime_skips_fresh_atime_update)
+{
+	struct stat st;
+	time_t future = time(NULL) + 3600;
+
+	create_file(RA_DIR "/file");
+	set_atime(RA_DIR "/file", future);
+	read_file(RA_DIR "/file");
+	TEST_RES(stat(RA_DIR "/file", &st), st.st_atime == future);
+
+	set_atime(RA_DIR "/file", OLD_ATIME);
+	read_file(RA_DIR "/file");
+	TEST_RES(stat(RA_DIR "/file", &st), st.st_atime != OLD_ATIME);
+}
+END_TEST()
+
+FN_TEST(nodiratime_skips_dir_atime)
+{
+	struct stat st;
+
+	create_file(NDA_DIR "/file");
+	set_atime(NDA_DIR, OLD_ATIME);
+	set_atime(NDA_DIR "/file", OLD_ATIME);
+
+	DIR *dir = TEST_RES(opendir(NDA_DIR), _ret != NULL);
+	while (readdir(dir) != NULL)
+		;
+	TEST_SUCC(closedir(dir));
+	TEST_RES(stat(NDA_DIR, &st), st.st_atime == OLD_ATIME);
+
+	read_file(NDA_DIR "/file");
+	TEST_RES(stat(NDA_DIR "/file", &st), st.st_atime != OLD_ATIME);
+}
+END_TEST()
+
+FN_TEST(strictatime_updates_future_atime)
+{
+	struct stat st;
+	time_t future = time(NULL) + 3600;
+
+	create_file(SA_DIR "/file");
+	set_atime(SA_DIR "/file", future);
+	read_file(SA_DIR "/file");
+	TEST_RES(stat(SA_DIR "/file", &st), st.st_atime != future);
+}
+END_TEST()
+
 FN_SETUP(remove_fixtures)
 {
 	CHECK_WITH(unlink("/tmp/mf_link_plain"), _ret == 0 || errno == ENOENT);
@@ -185,9 +269,15 @@ FN_SETUP(remove_fixtures)
 	CHECK_WITH(umount2(NX_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
 	CHECK_WITH(umount2(ND_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
 	CHECK_WITH(umount2(NSF_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
+	CHECK_WITH(umount2(RA_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
+	CHECK_WITH(umount2(NDA_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
+	CHECK_WITH(umount2(SA_DIR, MNT_DETACH), _ret == 0 || errno == EINVAL);
 
 	CHECK_WITH(rmdir(NX_DIR), _ret == 0 || errno == ENOENT);
 	CHECK_WITH(rmdir(ND_DIR), _ret == 0 || errno == ENOENT);
 	CHECK_WITH(rmdir(NSF_DIR), _ret == 0 || errno == ENOENT);
+	CHECK_WITH(rmdir(RA_DIR), _ret == 0 || errno == ENOENT);
+	CHECK_WITH(rmdir(NDA_DIR), _ret == 0 || errno == ENOENT);
+	CHECK_WITH(rmdir(SA_DIR), _ret == 0 || errno == ENOENT);
 }
 END_SETUP()

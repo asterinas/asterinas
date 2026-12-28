@@ -14,7 +14,6 @@ MountTest.MountInfo
 MountTest.MountMoveSharedParent
 MountTest.MountNamespaceSetns
 MountTest.MountNamespaceSlavesNewUserNamespace
-MountTest.MountNoAtime
 MountTest.MountOverBusy
 MountTest.MountPermDenied
 MountTest.MountReadonly

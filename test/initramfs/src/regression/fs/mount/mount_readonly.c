@@ -18,6 +18,7 @@
 #define CONTENT "ORIGINAL"
 #define XATTR_NAME "user.test"
 #define XATTR_VALUE "old"
+#define OLD_ATIME 946684800
 
 FN_SETUP(mount_fixtures)
 {
@@ -150,6 +151,30 @@ FN_TEST(readonly_rejects_xattr_changes)
 		 _ret == 0);
 
 	TEST_SUCC(close(fd));
+}
+END_TEST()
+
+FN_TEST(readonly_skips_atime_update)
+{
+	struct timespec times[2] = {
+		{ .tv_sec = OLD_ATIME },
+		{ .tv_nsec = UTIME_OMIT },
+	};
+	struct stat st;
+	char buf[1];
+	int fd;
+
+	TEST_SUCC(utimensat(AT_FDCWD, SOURCE "/file", times, 0));
+
+	fd = TEST_SUCC(open(ALIAS "/file", O_RDONLY));
+	TEST_RES(read(fd, buf, sizeof(buf)), _ret == 1);
+	TEST_SUCC(close(fd));
+	TEST_RES(stat(SOURCE "/file", &st), st.st_atime == OLD_ATIME);
+
+	fd = TEST_SUCC(open(SOURCE "/file", O_RDONLY));
+	TEST_RES(read(fd, buf, sizeof(buf)), _ret == 1);
+	TEST_SUCC(close(fd));
+	TEST_RES(stat(SOURCE "/file", &st), st.st_atime != OLD_ATIME);
 }
 END_TEST()
 

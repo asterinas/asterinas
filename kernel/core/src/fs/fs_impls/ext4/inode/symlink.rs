@@ -75,7 +75,7 @@ impl Inode {
         self.create_initialized_child(name, InodeType::SymLink, perm, |fs, child| {
             let mut child_inner = child.inner.write();
             child_inner.write_symlink_target(fs, target)?;
-            child_inner.set_mtime_ctime(utils::now());
+            child.times.set_mtime_ctime(utils::now());
             Ok(())
         })
     }

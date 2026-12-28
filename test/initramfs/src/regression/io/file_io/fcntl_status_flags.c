@@ -5,8 +5,10 @@
 #include <sys/eventfd.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/timerfd.h>
 #include <errno.h>
@@ -15,6 +17,8 @@
 #include <unistd.h>
 
 #include "../../common/test.h"
+
+#define OLD_ATIME 946684800
 
 enum fd_index {
 	/* Objects opened through filesystem paths. */
@@ -128,6 +132,42 @@ FN_TEST(set_noatime_on_file_types)
 	for (size_t i = 0; i < FD_COUNT; i++)
 		TEST_RES(set_flag_and_get_flags(fds[i], O_NOATIME),
 			 (_ret & O_NOATIME) != 0);
+}
+END_TEST()
+
+FN_TEST(noatime_skips_atime_update)
+{
+	struct timespec times[2] = {
+		{ .tv_sec = OLD_ATIME },
+		{ .tv_nsec = UTIME_OMIT },
+	};
+	struct stat st;
+	char buf[1];
+	int fd = fds[REGULAR_FILE_FD];
+
+	TEST_RES(set_flag_and_get_flags(fd, O_NOATIME),
+		 (_ret & O_NOATIME) != 0);
+	TEST_SUCC(futimens(fd, times));
+	TEST_SUCC(pread(fd, buf, sizeof(buf), 0));
+	TEST_RES(fstat(fd, &st), st.st_atime == OLD_ATIME);
+
+	TEST_SUCC(fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NOATIME));
+	TEST_SUCC(pread(fd, buf, sizeof(buf), 0));
+	TEST_RES(fstat(fd, &st), st.st_atime != OLD_ATIME);
+
+	TEST_RES(set_flag_and_get_flags(fd, O_NOATIME),
+		 (_ret & O_NOATIME) != 0);
+	TEST_SUCC(futimens(fd, times));
+	void *addr = TEST_RES(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0),
+			      _ret != MAP_FAILED);
+	TEST_SUCC(munmap(addr, 4096));
+	TEST_RES(fstat(fd, &st), st.st_atime == OLD_ATIME);
+
+	TEST_SUCC(fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NOATIME));
+	addr = TEST_RES(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0),
+			_ret != MAP_FAILED);
+	TEST_SUCC(munmap(addr, 4096));
+	TEST_RES(fstat(fd, &st), st.st_atime != OLD_ATIME);
 }
 END_TEST()
 

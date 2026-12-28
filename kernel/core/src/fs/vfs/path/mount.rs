@@ -1006,7 +1006,7 @@ impl Default for PerMountFlags {
 
 impl PerMountFlags {
     /// Gets the atime policy.
-    fn atime_policy(&self) -> AtimePolicy {
+    pub(super) fn atime_policy(&self) -> AtimePolicy {
         if self.contains(PerMountFlags::STRICTATIME) {
             AtimePolicy::Strictatime
         } else if self.contains(PerMountFlags::NOATIME) {
@@ -1021,7 +1021,7 @@ impl PerMountFlags {
 ///
 /// A Mount can only have one of the following atime policies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum AtimePolicy {
+pub(super) enum AtimePolicy {
     Relatime,
     Noatime,
     Strictatime,

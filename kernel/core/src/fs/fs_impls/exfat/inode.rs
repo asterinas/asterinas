@@ -31,7 +31,7 @@ use crate::{
             upcase_table::ExfatUpcaseTable,
         },
         file::{InodeMode, InodeType, StatusFlags, SyncMode, mkmod},
-        utils::DirentVisitor,
+        utils::{DirentVisitor, InodeTimes},
         vfs::{
             file_system::FileSystem,
             inode::{Extension, FileOps, Inode, Metadata, MknodType, RenameMode, SymbolicLink},
@@ -83,6 +83,7 @@ impl FatAttr {
 #[derive(Debug)]
 pub(crate) struct ExfatInode {
     inner: RwMutex<ExfatInodeInner>,
+    times: InodeTimes,
     local_error_record: Arc<ErrorRecord>,
     fs_error_record: Arc<ErrorRecord>,
     extension: Extension,
@@ -112,12 +113,6 @@ struct ExfatInodeInner {
     /// Allocated size, for directory, size is always equal to size_allocated.
     size_allocated: usize,
 
-    /// Access time, updated after reading.
-    atime: DosTimestamp,
-    /// Modification time, updated only on write.
-    mtime: DosTimestamp,
-    /// Metadata change time.
-    ctime: DosTimestamp,
     /// Creation time.
     crtime: DosTimestamp,
 
@@ -327,7 +322,7 @@ impl ExfatInodeInner {
 
     /// Update inode information back to the disk to sync this inode.
     /// Should lock the file system before calling this function.
-    fn write_inode(&self, sync: bool, fs_guard: &MutexGuard<()>) -> Result<()> {
+    fn write_inode(&self, times: &InodeTimes, sync: bool, fs_guard: &MutexGuard<()>) -> Result<()> {
         // Root dir should not be updated.
         if self.ino == EXFAT_ROOT_INO {
             return Ok(());
@@ -358,14 +353,16 @@ impl ExfatInodeInner {
         file_dentry.create_time = self.crtime.time;
         file_dentry.create_time_cs = self.crtime.increment_10ms;
 
-        file_dentry.modify_utc_offset = self.mtime.utc_offset;
-        file_dentry.modify_date = self.mtime.date;
-        file_dentry.modify_time = self.mtime.time;
-        file_dentry.modify_time_cs = self.mtime.increment_10ms;
+        let mtime = DosTimestamp::from_duration(times.mtime())?;
+        file_dentry.modify_utc_offset = mtime.utc_offset;
+        file_dentry.modify_date = mtime.date;
+        file_dentry.modify_time = mtime.time;
+        file_dentry.modify_time_cs = mtime.increment_10ms;
 
-        file_dentry.access_utc_offset = self.atime.utc_offset;
-        file_dentry.access_date = self.atime.date;
-        file_dentry.access_time = self.atime.time;
+        let atime = DosTimestamp::from_duration(times.atime())?;
+        file_dentry.access_utc_offset = atime.utc_offset;
+        file_dentry.access_date = atime.date;
+        file_dentry.access_time = atime.time;
 
         stream_dentry.valid_size = self.size as u64;
         stream_dentry.size = self.size_allocated as u64;
@@ -610,9 +607,9 @@ impl ExfatInodeInner {
             .remove_clusters_from_tail(num_clusters, self.is_sync())
     }
 
-    fn sync_metadata(&self, fs_guard: &MutexGuard<()>) -> Result<()> {
+    fn sync_metadata(&self, times: &InodeTimes, fs_guard: &MutexGuard<()>) -> Result<()> {
         self.fs().bitmap().lock().sync()?;
-        self.write_inode(true, fs_guard)?;
+        self.write_inode(times, true, fs_guard)?;
         Ok(())
     }
 
@@ -621,8 +618,8 @@ impl ExfatInodeInner {
         Ok(())
     }
 
-    fn sync_all(&self, fs_guard: &MutexGuard<()>) -> Result<()> {
-        self.sync_metadata(fs_guard)?;
+    fn sync_all(&self, times: &InodeTimes, fs_guard: &MutexGuard<()>) -> Result<()> {
+        self.sync_metadata(times, fs_guard)?;
         self.sync_data(fs_guard)?;
         Ok(())
     }
@@ -635,29 +632,23 @@ impl ExfatInodeInner {
             self.num_sub_dirs -= 1;
         }
     }
-
-    fn update_atime(&mut self) -> Result<()> {
-        self.atime = DosTimestamp::now()?;
-        Ok(())
-    }
-
-    fn update_atime_mtime_and_ctime(&mut self) -> Result<()> {
-        let now = DosTimestamp::now()?;
-        self.atime = now;
-        self.mtime = now;
-        self.ctime = now;
-        Ok(())
-    }
 }
 
 impl ExfatInode {
+    fn update_atime_mtime_and_ctime(&self) -> Result<()> {
+        let now = now()?;
+        self.times.set_atime(now);
+        self.times.set_mtime_ctime(now);
+        Ok(())
+    }
+
     fn read_at(
         &self,
         offset: usize,
         writer: &mut VmWriter,
         readahead: Option<&Readahead>,
     ) -> Result<usize> {
-        let inner = self.inner.upread();
+        let inner = self.inner.read();
         if inner.inode_type.is_directory() {
             return Err(errno!(EISDIR));
         }
@@ -671,13 +662,12 @@ impl ExfatInode {
             .page_cache
             .read_buffered_with_len(read_off, writer, read_len, readahead)?;
 
-        inner.upgrade().update_atime()?;
         Ok(read_len)
     }
 
     // The offset and the length of buffer must be multiples of the block size.
     fn read_direct_at(&self, offset: usize, writer: &mut VmWriter) -> Result<usize> {
-        let inner = self.inner.upread();
+        let inner = self.inner.read();
         if inner.inode_type.is_directory() {
             return Err(errno!(EISDIR));
         }
@@ -722,7 +712,6 @@ impl ExfatInode {
             }
         }
 
-        inner.upgrade().update_atime()?;
         Ok(read_len)
     }
 
@@ -761,7 +750,7 @@ impl ExfatInode {
         {
             let mut inner = inner.upgrade();
 
-            inner.update_atime_mtime_and_ctime()?;
+            self.update_atime_mtime_and_ctime()?;
             inner.size = new_size;
         }
 
@@ -771,7 +760,7 @@ impl ExfatInode {
         if inner.is_sync() {
             let fs = inner.fs();
             let fs_guard = fs.lock();
-            inner.sync_all(&fs_guard)?;
+            inner.sync_all(&self.times, &fs_guard)?;
         }
 
         Ok(write_len)
@@ -844,7 +833,7 @@ impl ExfatInode {
 
         {
             let mut inner = inner.upgrade();
-            inner.update_atime_mtime_and_ctime()?;
+            self.update_atime_mtime_and_ctime()?;
             inner.size = new_size;
 
             // Evict pages that may have been brought in by concurrent readahead.
@@ -859,7 +848,7 @@ impl ExfatInode {
         if inner.is_sync() {
             let fs = inner.fs();
             let fs_guard = fs.lock();
-            inner.sync_metadata(&fs_guard)?;
+            inner.sync_metadata(&self.times, &fs_guard)?;
         }
 
         Ok(write_len)
@@ -901,6 +890,7 @@ impl ExfatInode {
         let inode_type = InodeType::Dir;
 
         let timestamp = DosTimestamp::now()?;
+        let now = timestamp.as_duration().unwrap_or_default();
 
         let size = root_chain.num_clusters() as usize * sb.cluster_size as usize;
 
@@ -916,9 +906,6 @@ impl ExfatInode {
                 start_chain: root_chain,
                 size,
                 size_allocated: size,
-                atime: timestamp,
-                mtime: timestamp,
-                ctime: timestamp,
                 crtime: timestamp,
                 num_sub_inodes: 0,
                 num_sub_dirs: 0,
@@ -928,6 +915,7 @@ impl ExfatInode {
                 fs: fs_weak,
                 page_cache: PageCache::new_with_backend(size, weak_self.clone() as _).unwrap(),
             }),
+            times: InodeTimes::new(now, now, now),
             local_error_record: Arc::new(ErrorRecord::default()),
             fs_error_record: fs.fs_error_record().clone(),
             extension: Extension::new(),
@@ -987,13 +975,17 @@ impl ExfatInode {
             file.modify_date,
             file.modify_time_cs,
             file.modify_utc_offset,
-        )?;
+        )?
+        .as_duration()
+        .unwrap_or_default();
         let atime = DosTimestamp::new(
             file.access_time,
             file.access_date,
             0,
             file.access_utc_offset,
-        )?;
+        )?
+        .as_duration()
+        .unwrap_or_default();
 
         let stream = dentry_set.get_stream_dentry();
         let size = stream.valid_size as usize;
@@ -1029,9 +1021,6 @@ impl ExfatInode {
                 start_chain,
                 size,
                 size_allocated,
-                atime,
-                mtime,
-                ctime: mtime,
                 crtime,
                 num_sub_inodes: 0,
                 num_sub_dirs: 0,
@@ -1041,6 +1030,7 @@ impl ExfatInode {
                 fs: fs_weak,
                 page_cache: PageCache::new_with_backend(size, weak_self.clone() as _).unwrap(),
             }),
+            times: InodeTimes::new(atime, mtime, mtime),
             local_error_record: Arc::new(ErrorRecord::default()),
             fs_error_record: fs.fs_error_record().clone(),
             extension: Extension::new(),
@@ -1270,10 +1260,10 @@ impl ExfatInode {
         self_inner.dentry_set_position = other_inner.dentry_set_position.clone();
         self_inner.dentry_set_size = other_inner.dentry_set_size;
         self_inner.dentry_entry = other_inner.dentry_entry;
-        self_inner.ctime = other_inner.ctime;
         self_inner.name = other_inner.name.clone();
         self_inner.is_deleted = other_inner.is_deleted;
         self_inner.parent_hash = other_inner.parent_hash;
+        self.times.set_ctime(inode.times.ctime());
     }
 
     fn update_subdir_parent_hash(&self, fs_guard: &MutexGuard<()>) -> Result<()> {
@@ -1349,6 +1339,19 @@ impl DirentVisitor for EmptyVisitor {
         Ok(())
     }
 }
+
+/// Returns the current time at the precision of an exFAT timestamp.
+fn now() -> Result<Duration> {
+    DosTimestamp::now()?.as_duration()
+}
+
+/// Truncates `time` to the precision of an exFAT timestamp.
+fn truncate_time(time: Duration) -> Duration {
+    DosTimestamp::from_duration(time)
+        .and_then(|time| time.as_duration())
+        .unwrap_or_default()
+}
+
 fn is_block_aligned(off: usize) -> bool {
     off.is_multiple_of(PAGE_SIZE)
 }
@@ -1412,7 +1415,7 @@ impl FileOps for ExfatInode {
     }
 
     fn readdir_at(&self, dir_cnt: usize, visitor: &mut dyn DirentVisitor) -> Result<usize> {
-        let inner = self.inner.upread();
+        let inner = self.inner.read();
 
         if dir_cnt >= (inner.num_sub_inodes + 2) as usize {
             return Ok(0);
@@ -1462,8 +1465,6 @@ impl FileOps for ExfatInode {
             dir_read
         };
 
-        inner.upgrade().update_atime()?;
-
         Ok(dir_read)
     }
 }
@@ -1500,7 +1501,7 @@ impl Inode for ExfatInode {
 
         // Sync this inode since size has changed.
         if inner.is_sync() {
-            inner.sync_metadata(&fs_guard)?;
+            inner.sync_metadata(&self.times, &fs_guard)?;
         }
 
         Ok(())
@@ -1522,9 +1523,9 @@ impl Inode for ExfatInode {
             size: inner.size,
             optimal_block_size: blk_size,
             nr_sectors_allocated: inner.nr_sectors_allocated(),
-            last_access_at: inner.atime.as_duration().unwrap_or_default(),
-            last_modify_at: inner.mtime.as_duration().unwrap_or_default(),
-            last_meta_change_at: inner.ctime.as_duration().unwrap_or_default(),
+            last_access_at: self.times.atime(),
+            last_modify_at: self.times.mtime(),
+            last_meta_change_at: self.times.ctime(),
             type_: inner.inode_type,
             mode: inner.make_mode(),
             nr_hard_links: nlinks,
@@ -1550,27 +1551,31 @@ impl Inode for ExfatInode {
     }
 
     fn atime(&self) -> Duration {
-        self.inner.read().atime.as_duration().unwrap_or_default()
+        self.times.atime()
     }
 
     fn set_atime(&self, _self_dentry: &Dentry, time: Duration) {
-        self.inner.write().atime = DosTimestamp::from_duration(time).unwrap_or_default();
+        self.times.set_atime(truncate_time(time));
     }
 
     fn mtime(&self) -> Duration {
-        self.inner.read().mtime.as_duration().unwrap_or_default()
+        self.times.mtime()
     }
 
     fn set_mtime(&self, _self_dentry: &Dentry, time: Duration) {
-        self.inner.write().mtime = DosTimestamp::from_duration(time).unwrap_or_default();
+        self.times.set_mtime(truncate_time(time));
     }
 
     fn ctime(&self) -> Duration {
-        self.inner.read().ctime.as_duration().unwrap_or_default()
+        self.times.ctime()
     }
 
     fn set_ctime(&self, _self_dentry: &Dentry, time: Duration) {
-        self.inner.write().ctime = DosTimestamp::from_duration(time).unwrap_or_default();
+        self.times.set_ctime(truncate_time(time));
+    }
+
+    fn time_granularity(&self) -> Duration {
+        DosTimestamp::GRANULARITY
     }
 
     fn owner(&self) -> Result<Uid> {
@@ -1626,12 +1631,12 @@ impl Inode for ExfatInode {
         let result = self.add_entry(name, type_, mode, &fs_guard)?;
         let _ = fs.insert_inode(result.clone());
 
-        self.inner.write().update_atime_mtime_and_ctime()?;
+        self.update_atime_mtime_and_ctime()?;
 
         let inner = self.inner.read();
 
         if inner.is_sync() {
-            inner.sync_all(&fs_guard)?;
+            inner.sync_all(&self.times, &fs_guard)?;
         }
 
         Ok(result)
@@ -1672,11 +1677,11 @@ impl Inode for ExfatInode {
             return Err(errno!(EISDIR));
         }
         self.delete_inode(inode, true, &fs_guard)?;
-        self.inner.write().update_atime_mtime_and_ctime()?;
+        self.update_atime_mtime_and_ctime()?;
 
         let inner = self.inner.read();
         if inner.is_sync() {
-            inner.sync_all(&fs_guard)?;
+            inner.sync_all(&self.times, &fs_guard)?;
         }
 
         Ok(())
@@ -1695,20 +1700,19 @@ impl Inode for ExfatInode {
             return Err(errno!(ENOTEMPTY));
         }
         self.delete_inode(inode, true, &fs_guard)?;
-        self.inner.write().update_atime_mtime_and_ctime()?;
+        self.update_atime_mtime_and_ctime()?;
 
         let inner = self.inner.read();
         // Sync this inode since size has changed.
         if inner.is_sync() {
-            inner.sync_all(&fs_guard)?;
+            inner.sync_all(&self.times, &fs_guard)?;
         }
 
         Ok(())
     }
 
     fn lookup(&self, name: &str) -> Result<Arc<dyn Inode>> {
-        // FIXME: Readdir should be immutable instead of mutable, but there will be no performance issues due to the global fs lock.
-        let inner = self.inner.upread();
+        let inner = self.inner.read();
         if !inner.inode_type.is_directory() {
             return Err(errno!(ENOTDIR));
         }
@@ -1718,8 +1722,6 @@ impl Inode for ExfatInode {
             let fs_guard = fs.lock();
             inner.lookup_by_name(name, true, &fs_guard)?
         };
-
-        inner.upgrade().update_atime()?;
 
         Ok(inode)
     }
@@ -1787,14 +1789,20 @@ impl Inode for ExfatInode {
             new_dir_inode.delete_inode(&exist_inode, true, &fs_guard)?;
         }
         // Update the times.
-        self.inner.write().update_atime_mtime_and_ctime()?;
-        new_dir_inode.inner.write().update_atime_mtime_and_ctime()?;
+        self.update_atime_mtime_and_ctime()?;
+        new_dir_inode.update_atime_mtime_and_ctime()?;
         // Sync
         if self.inner.read().is_sync() || new_dir_inode.inner.read().is_sync() {
             // TODO: what if fs crashed between syncing?
-            old_inode.inner.read().sync_all(&fs_guard)?;
-            new_dir_inode.inner.read().sync_all(&fs_guard)?;
-            self.inner.read().sync_all(&fs_guard)?;
+            old_inode
+                .inner
+                .read()
+                .sync_all(&old_inode.times, &fs_guard)?;
+            new_dir_inode
+                .inner
+                .read()
+                .sync_all(&new_dir_inode.times, &fs_guard)?;
+            self.inner.read().sync_all(&self.times, &fs_guard)?;
         }
         Ok(())
     }
@@ -1809,7 +1817,7 @@ impl Inode for ExfatInode {
         let fs_guard = fs.lock();
         match mode {
             SyncMode::Data => inner.sync_data(&fs_guard)?,
-            SyncMode::Full => inner.sync_all(&fs_guard)?,
+            SyncMode::Full => inner.sync_all(&self.times, &fs_guard)?,
         }
 
         fs.block_device().sync()?;

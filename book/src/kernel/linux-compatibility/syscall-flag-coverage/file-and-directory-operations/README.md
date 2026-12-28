@@ -22,10 +22,10 @@ Silently-ignored flags:
 * `O_DSYNC`
 * `O_SYNC`
 * `O_LARGEFILE`
-* `O_NOATIME`
 * `O_NOCTTY`
 
 Partially-supported flags:
+* `O_NOATIME` (the owner-or-`CAP_FOWNER` authorization check is not enforced)
 * `O_PATH`
 * `O_TMPFILE` (only on file systems that support unnamed temporary files, e.g. ramfs)
 

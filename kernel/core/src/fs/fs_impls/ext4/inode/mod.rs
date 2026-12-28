@@ -50,7 +50,7 @@ use self::{
 };
 use super::{fs::Ext4, prelude::*, xattr::Xattr};
 use crate::{
-    fs::{ext4::utils, file::InodeMode, pipe::Pipe, vfs::inode::Extension},
+    fs::{ext4::utils, file::InodeMode, pipe::Pipe, utils::InodeTimes, vfs::inode::Extension},
     vm::page_cache::VmoHandle,
 };
 
@@ -90,6 +90,7 @@ pub(in ext4) struct Inode {
     ino: Ext4Ino,
     type_: InodeType,
     inner: RwMutex<InodeInner>,
+    times: InodeTimes,
     block_group_idx: usize,
     fs: Weak<Ext4>,
     xattr: Option<Xattr>,
@@ -120,10 +121,23 @@ impl Inode {
                 InodeType::NamedPipe => Some(Pipe::new()),
                 _ => None,
             };
+            // Legacy 128-byte inodes store timestamps in whole seconds.
+            let time_granularity = if inode_size == 128 {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_nanos(1)
+            };
+            let times = InodeTimes::with_granularity(
+                inode_desc.atime,
+                inode_desc.mtime,
+                inode_desc.ctime,
+                time_granularity,
+            );
             Self {
                 ino,
                 type_,
-                inner: RwMutex::new(InodeInner::new(inode_desc, inode_size, fs.clone())),
+                inner: RwMutex::new(InodeInner::new(inode_desc, fs.clone())),
+                times,
                 block_group_idx,
                 fs,
                 xattr,
@@ -198,6 +212,7 @@ pub(super) struct InodeDesc {
     uid: u32,
     gid: u32,
     size: u64,
+    // Synced from `Inode::times` before writeback; live times live in `Inode::times`.
     atime: Duration,
     ctime: Duration,
     mtime: Duration,
@@ -414,8 +429,6 @@ const_assert!(size_of::<RawInode>() == 256);
 struct InodeInner {
     /// Full persistence mirror of the on-disk inode.
     desc: Dirty<InodeDesc>,
-    /// Legacy 128-byte inodes store timestamps in whole seconds.
-    seconds_only: bool,
     /// Type-specific payload stored in ext2's overloaded `i_block` area.
     payload: InodePayload,
 }
@@ -437,19 +450,12 @@ enum InodePayload {
 }
 
 impl InodeInner {
-    fn new(mut inode_desc: InodeDesc, inode_size: usize, fs: Weak<Ext4>) -> Self {
-        let seconds_only = inode_size == 128;
-        if seconds_only {
-            inode_desc.atime = Duration::from_secs(inode_desc.atime.as_secs());
-            inode_desc.mtime = Duration::from_secs(inode_desc.mtime.as_secs());
-            inode_desc.ctime = Duration::from_secs(inode_desc.ctime.as_secs());
-        }
+    fn new(inode_desc: InodeDesc, fs: Weak<Ext4>) -> Self {
         let inode_desc = Dirty::new(inode_desc);
         let payload = InodePayload::new(&inode_desc, fs);
 
         Self {
             desc: inode_desc,
-            seconds_only,
             payload,
         }
     }
@@ -541,43 +547,6 @@ impl InodeInner {
 
     fn set_file_size(&mut self, new_size: usize) {
         self.desc.size = new_size as u64;
-    }
-
-    fn truncate_time(&self, time: Duration) -> Duration {
-        if self.seconds_only {
-            Duration::from_secs(time.as_secs())
-        } else {
-            time
-        }
-    }
-
-    fn atime(&self) -> Duration {
-        self.desc.atime
-    }
-
-    fn set_atime(&mut self, time: Duration) {
-        self.desc.atime = self.truncate_time(time);
-    }
-
-    fn mtime(&self) -> Duration {
-        self.desc.mtime
-    }
-
-    fn set_mtime(&mut self, time: Duration) {
-        self.desc.mtime = self.truncate_time(time);
-    }
-
-    fn ctime(&self) -> Duration {
-        self.desc.ctime
-    }
-
-    fn set_ctime(&mut self, time: Duration) {
-        self.desc.ctime = self.truncate_time(time);
-    }
-
-    fn set_mtime_ctime(&mut self, time: Duration) {
-        self.set_mtime(time);
-        self.set_ctime(time);
     }
 
     fn set_dtime(&mut self, time: Duration) {
