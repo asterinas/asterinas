@@ -14,3 +14,12 @@ fn dmsetup_version(nixos_shell: &mut Session) -> Result<(), Error> {
     )?;
     Ok(())
 }
+
+#[nixos_test]
+fn dmsetup_create_notable(nixos_shell: &mut Session) -> Result<(), Error> {
+    nixos_shell.run_cmd_and_expect(
+        "dmsetup create dm_create_test --notable && echo CREATE_OK",
+        "CREATE_OK",
+    )?;
+    Ok(())
+}

@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 aster-block.workspace = true
 component.workspace = true
+device-id.workspace = true
+id-alloc.workspace = true
 ostd.workspace = true
 spin.workspace = true
 

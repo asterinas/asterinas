@@ -143,6 +143,7 @@ dependencies = [
  "aster-cmdline",
  "aster-console",
  "aster-device",
+ "aster-dm",
  "aster-framebuffer",
  "aster-fuse",
  "aster-input",
@@ -218,6 +219,8 @@ version = "0.1.0"
 dependencies = [
  "aster-block",
  "component",
+ "device-id",
+ "id-alloc",
  "ostd",
  "spin",
 ]

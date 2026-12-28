@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod commands;
+mod device;
 mod ioctl;
 
 /// The misc minor of `/dev/mapper/control`.
