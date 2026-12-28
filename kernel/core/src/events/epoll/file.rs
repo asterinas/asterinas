@@ -25,6 +25,17 @@ use crate::{
     util::ioctl::RawIoctl,
 };
 
+/// A lock that serializes the insertions of new epoll entries whose files are epoll files.
+///
+/// Such an insertion adds an edge to the graph of epoll files, where an edge points from a watcher
+/// to the watched file. Readiness notifications travel in the opposite direction and can re-enter
+/// `ReadySet::push` if the graph has a loop (see [`EpollFile::would_form_loop`]). So the loop check
+/// and the insertion must happen atomically with respect to other insertions; otherwise, two
+/// concurrent insertions could form a loop behind each other's back.
+///
+/// Lock order: `EPOLL_GRAPH_LOCK` before any [`EpollFile::interest`] lock.
+static EPOLL_GRAPH_LOCK: Mutex<()> = Mutex::new(());
+
 /// A file-like object that provides epoll API.
 ///
 /// Conceptually, we maintain two lists: one consists of all interesting files,
@@ -75,9 +86,8 @@ impl EpollFile {
         drop(file_table);
 
         // A deadlock can occur if an epoll file becomes ready, wakes up other epoll files, and then
-        // loops back to itself. So we must reject all such loops in advance.
-        //
-        // FIXME: A complete loop detection mechanism needs to be implemented here.
+        // loops back to itself. So we must reject all such loops in advance. Watching the epoll file
+        // itself is rejected here; longer loops are rejected in the `Add` arm below.
         if core::ptr::addr_eq(self, file.as_ref()) {
             return Err(errno!(
                 EINVAL,
@@ -87,6 +97,26 @@ impl EpollFile {
 
         match *cmd {
             EpollCtl::Add(fd, ep_event, ep_flags) => {
+                // Adding an entry whose file is an epoll file adds an edge to the graph of epoll
+                // files. Readiness notifications travel along this graph in the reverse direction,
+                // so a loop in the graph would bounce between the looped `ReadySet`s and re-enter
+                // `ReadySet::push` while its `entries` lock is held (see `ReadySet::push`). Reject
+                // such additions with `ELOOP`, just like Linux does.
+                //
+                // The graph lock makes the loop check and the insertion atomic with respect to other
+                // insertions; otherwise two concurrent insertions could form a loop behind each
+                // other's back. Deletions do not take the lock: they can only remove edges.
+                let _graph_guard = file
+                    .downcast_ref::<EpollFile>()
+                    .map(|_| EPOLL_GRAPH_LOCK.lock());
+
+                if self.would_form_loop(&file) {
+                    return Err(errno!(
+                        ELOOP,
+                        "the new entry would create a loop of epoll files"
+                    ));
+                }
+
                 self.add_interest(fd, file, ep_event, ep_flags)
             }
             EpollCtl::Del(fd) => self.del_interest(fd, Arc::downgrade(&file).into()),
@@ -94,6 +124,54 @@ impl EpollFile {
                 self.mod_interest(fd, file, ep_event, ep_flags)
             }
         }
+    }
+
+    /// Returns `true` if watching `target` would create a loop of epoll files.
+    ///
+    /// Adding `target` to the interest list of `self` creates an edge from `self` to `target` in the
+    /// graph of epoll files. Readiness notifications travel along the edges of this graph in the
+    /// reverse direction (see [`ReadySet::push`]), so a loop in this graph would bounce between the
+    /// looped ready sets and re-enter `ReadySet::push` while its `entries` lock is held.
+    ///
+    /// Such a loop exists if and only if `self` can be reached from `target` by following the
+    /// interest lists of the visited epoll files.
+    fn would_form_loop(&self, target: &Arc<dyn FileLike>) -> bool {
+        // Only epoll files can watch other files, so a non-epoll target cannot form a loop.
+        if target.downcast_ref::<EpollFile>().is_none() {
+            return false;
+        }
+
+        // Perform a depth-first search from `target`. The visited files are kept alive so that
+        // their addresses stay unique for the duration of the search; otherwise a dropped file
+        // could be replaced by a new one at the same address and be wrongly considered visited.
+        let mut visited: BTreeMap<usize, Arc<dyn FileLike>> = BTreeMap::new();
+        let mut pending = vec![target.clone()];
+
+        while let Some(file) = pending.pop() {
+            let Some(epoll_file) = file.downcast_ref::<EpollFile>() else {
+                // Only epoll files can watch other files, so the search stops here.
+                continue;
+            };
+
+            if core::ptr::addr_eq(epoll_file, self) {
+                return true;
+            }
+
+            let addr = epoll_file as *const EpollFile as usize;
+            if visited.insert(addr, file.clone()).is_some() {
+                continue;
+            }
+
+            for entry in epoll_file.interest.lock().iter() {
+                if let Some(watched) = entry.0.file()
+                    && watched.downcast_ref::<EpollFile>().is_some()
+                {
+                    pending.push(watched);
+                }
+            }
+        }
+
+        false
     }
 
     fn add_interest(
