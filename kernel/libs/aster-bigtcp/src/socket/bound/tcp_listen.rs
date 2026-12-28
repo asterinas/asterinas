@@ -90,7 +90,17 @@ impl<E: Ext> TcpListener<E> {
 
             option.apply(&mut socket);
 
-            if let Err(err) = socket.listen(local_endpoint) {
+            // A wildcard bind (INADDR_ANY) must listen on every local address.
+            // smoltcp represents that as a listen endpoint with no address;
+            // passing the unspecified address through would make its accepts()
+            // only match packets addressed to 0.0.0.0 itself, and every SYN would
+            // be answered with RST. Listen by port only in that case.
+            let listen_result = if local_endpoint.addr.is_unspecified() {
+                socket.listen(local_endpoint.port)
+            } else {
+                socket.listen(local_endpoint)
+            };
+            if let Err(err) = listen_result {
                 return Err((bound, err.into()));
             }
 

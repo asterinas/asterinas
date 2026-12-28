@@ -209,6 +209,38 @@ pub(super) fn lookup_iface(dst: IpAddress) -> Result<Arc<Iface>> {
 
 /// Looks up the interface that owns a local IP address.
 pub(super) fn lookup_local_iface(address: IpAddress) -> Result<Arc<Iface>> {
+    // Binding to INADDR_ANY / in6addr_any succeeds on Linux: the socket then
+    // receives on every local address of the family. Asterinas binds a port to a
+    // single iface, so approximate the wildcard with the first non-loopback
+    // iface that owns an address of the family, falling back to any iface with
+    // such an address (e.g. loopback-only setups) instead of failing the bind
+    // with EADDRNOTAVAIL.
+    //
+    // TODO: register the bound port on every iface of the family so a wildcard
+    // socket really receives everywhere.
+    if address.is_unspecified() {
+        let has_family_addr = |iface: &Arc<Iface>| match address {
+            IpAddress::Ipv4(_) => iface.ipv4_cidr().is_some(),
+            IpAddress::Ipv6(_) => iface.ipv6_cidr().is_some(),
+        };
+        let mut fallback = None;
+        for iface in iface::iter_all_ifaces() {
+            if !has_family_addr(iface) {
+                continue;
+            }
+            if iface.type_() != InterfaceType::LOOPBACK {
+                return Ok(iface.clone());
+            }
+            fallback = Some(iface.clone());
+        }
+        return fallback.ok_or_else(|| {
+            errno!(
+                EADDRNOTAVAIL,
+                "no interface has an address of the requested family"
+            )
+        });
+    }
+
     let (type_, iface) = match address {
         IpAddress::Ipv4(address) => {
             let entry = IPV4_ROUTE_MANAGER
