@@ -13,7 +13,7 @@
 #include "../common/test.h"
 
 #define TEST_FILE "/ext2/page_cache_reclaim"
-#define READ_SIZE (1024 * 1024)
+#define READ_SIZE (256 * 1024)
 #define MAX_RECLAIM_WAITS 1000
 
 static const char zeros[READ_SIZE];
@@ -44,7 +44,6 @@ static void *read_file(void *arg)
 	CHECK_WITH(pthread_barrier_wait(&ready),
 		   _ret == 0 || _ret == PTHREAD_BARRIER_SERIAL_THREAD);
 
-	int reclaim_waits = 0;
 	for (size_t offset = index * READ_SIZE; offset < file_bytes;
 	     offset += num_workers * READ_SIZE) {
 		CHECK_WITH(pread(fd, buffer, READ_SIZE, offset),
@@ -52,15 +51,19 @@ static void *read_file(void *arg)
 				   memcmp(buffer, zeros, READ_SIZE) == 0);
 
 		/*
-		 * Give background reclaim time to catch up. Bound the total
-		 * wait to ten seconds so kernels without reclaim eventually
-		 * reach an allocation failure instead of hanging here.
+		 * Pause at the reclaim worker's 10% low watermark. Give
+		 * reclaim up to ten seconds to catch up each time.
 		 */
+		int reclaim_waits = 0;
 		struct sysinfo info;
 		CHECK(sysinfo(&info));
 		while ((size_t)info.freeram * info.mem_unit <
-			       total_bytes / 16 &&
-		       reclaim_waits < MAX_RECLAIM_WAITS) {
+		       total_bytes / 10) {
+			if (reclaim_waits == MAX_RECLAIM_WAITS) {
+				fprintf(stderr,
+					"Timed out waiting for page cache reclaim\n");
+				exit(EXIT_FAILURE);
+			}
 			struct timespec pause = { .tv_nsec = 10000000 };
 			CHECK(nanosleep(&pause, NULL));
 			reclaim_waits++;
@@ -91,11 +94,11 @@ FN_TEST(read_file_under_memory_pressure)
 	size_t cpu_count = CPU_COUNT(&allowed_cpus);
 
 	/*
-	 * Reserve one buffer's worth of space per reader for thread overhead.
+	 * Reserve 1 MiB per reader for thread overhead.
 	 * Limit readers to half of free RAM. They check memory pressure only
 	 * after the first read, so that batch must fit in half the cache budget.
 	 */
-	const size_t worker_bytes = 2 * READ_SIZE;
+	const size_t worker_bytes = 1024 * 1024 + READ_SIZE;
 	size_t cache_bytes = total_bytes / 8;
 	size_t worker_budget = MIN(cache_bytes, free_bytes / 2);
 	num_workers = MIN(cpu_count, worker_budget / worker_bytes);
@@ -130,7 +133,7 @@ FN_TEST(read_file_under_memory_pressure)
 		CPU_ZERO(&affinity);
 		CPU_SET(cpu, &affinity);
 
-		/* New threads inherit affinity; existing threads need not migrate. */
+		/* Request one CPU per reader on kernels that inherit affinity. */
 		TEST_SUCC(sched_setaffinity(0, sizeof(affinity), &affinity));
 		workers[index].index = index;
 		TEST_SUCC(pthread_create(&workers[index].thread, NULL,
