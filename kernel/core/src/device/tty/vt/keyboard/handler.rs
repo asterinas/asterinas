@@ -4,8 +4,9 @@ use alloc::sync::Arc;
 
 use aster_framebuffer::mode::{KeyboardMode, KeyboardModeFlags};
 use aster_input::{
+    class::InputClassDevice,
     event_type_codes::{KeyCode, KeyStatus},
-    input_dev::{InputDevice, InputEvent},
+    input_dev::InputEvent,
     input_handler::{ConnectError, InputHandler, InputHandlerClass, RegisteredInputHandlerClass},
 };
 use spin::Once;
@@ -31,22 +32,22 @@ impl InputHandlerClass for VtKeyboardHandlerClass {
         "vt_keyboard"
     }
 
-    fn connect(&self, dev: Arc<dyn InputDevice>) -> Result<Arc<dyn InputHandler>, ConnectError> {
-        let capability = dev.capability();
+    fn connect(&self, dev: &Arc<InputClassDevice>) -> Result<Arc<dyn InputHandler>, ConnectError> {
+        let capability = dev.backend().capability();
         if !capability.look_like_keyboard() {
             return Err(ConnectError::IncompatibleDevice);
         }
         ostd::info!(
             "Virtual terminal keyboard handler connected to device: {}",
-            dev.name()
+            dev.backend().name()
         );
         Ok(Arc::new(VtKeyboardHandler))
     }
 
-    fn disconnect(&self, dev: &Arc<dyn InputDevice>) {
+    fn disconnect(&self, dev: &Arc<InputClassDevice>) {
         ostd::info!(
             "Virtual terminal keyboard handler disconnected from device: {}",
-            dev.name()
+            dev.backend().name()
         );
     }
 }

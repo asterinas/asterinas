@@ -6,9 +6,10 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
-use core::fmt::Debug;
+use core::{any::Any, fmt::Debug};
 
 use aster_input::{
+    class::InputClassDevice,
     event_type_codes::{EventTypes, KeyCode, KeyStatus, RelCode, SynEvent},
     input_dev::{
         InputCapability, InputDevice as InputDeviceTrait, InputEvent, InputId,
@@ -28,7 +29,8 @@ use ostd_pod::IntoBytes;
 
 use super::{InputConfigSelect, QUEUE_EVENT, QUEUE_STATUS, VirtioInputConfig, VirtioInputEvent};
 use crate::{
-    device::VirtioDeviceError, dma_buf::DmaBuf, queue::VirtQueue, transport::DeviceTransport,
+    bus::VirtioDevice, device::VirtioDeviceError, dma_buf::DmaBuf, queue::VirtQueue,
+    transport::DeviceStatus,
 };
 
 bitflags! {
@@ -66,7 +68,6 @@ pub struct InputDevice {
     event_queue: SpinLock<VirtQueue>,
     status_queue: VirtQueue,
     event_table: EventTable,
-    transport: SpinLock<DeviceTransport>,
     device_name: String,
     device_phys: String,
     device_uniq: String,
@@ -75,13 +76,17 @@ pub struct InputDevice {
 }
 
 impl InputDevice {
-    /// Create a new VirtIO-Input driver.
-    /// msix_vector_left should at least have one element or n elements where n is the virtqueue amount
-    pub(crate) fn init(mut device_transport: DeviceTransport) -> Result<(), VirtioDeviceError> {
-        let mut event_queue = VirtQueue::new(QUEUE_EVENT, QUEUE_SIZE, device_transport.as_mut())?;
-        let status_queue = VirtQueue::new(QUEUE_STATUS, QUEUE_SIZE, device_transport.as_mut())?;
-
+    /// Initializes a VirtIO input device and registers it with the input subsystem.
+    pub(crate) fn init(
+        virtio_device: Arc<VirtioDevice>,
+        _negotiated_features: u64,
+    ) -> Result<(), VirtioDeviceError> {
+        let transport = virtio_device.payload().as_ref();
         let event_table = EventTable::new(QUEUE_SIZE as usize)?;
+        let mut event_queue = VirtQueue::new(QUEUE_EVENT, QUEUE_SIZE, transport)?;
+        let status_queue = VirtQueue::new(QUEUE_STATUS, QUEUE_SIZE, transport)
+            .inspect_err(|_| transport.reset())?;
+
         for i in 0..event_table.num_events() {
             let event_buf = event_table.get(i);
             let token = event_queue.add_output_bufs(&[&event_buf]).unwrap();
@@ -90,11 +95,10 @@ impl InputDevice {
 
         let device = {
             let mut device = Self {
-                config: VirtioInputConfig::new(device_transport.as_ref()),
+                config: VirtioInputConfig::new(transport),
                 event_queue: SpinLock::new(event_queue),
                 status_queue,
                 event_table,
-                transport: SpinLock::new(device_transport),
                 // Default name, will be updated with actual device name from config.
                 device_name: "virtio_input".to_string(),
                 // Physical path for virtio devices.
@@ -118,7 +122,7 @@ impl InputDevice {
             // Query and set device capabilities.
             device.query_and_set_capabilities();
 
-            Arc::new(device)
+            Box::new(device)
         };
 
         let input_prop = device.query_config_prop_bits();
@@ -128,27 +132,29 @@ impl InputDevice {
             debug!("input device has no properties or the properties is not defined");
         }
 
-        let mut transport = device.transport.lock();
         fn config_space_change(_: &TrapFrame) {
             debug!("input device config space change");
         }
         transport.register_cfg_callback(Box::new(config_space_change))?;
-        drop(transport);
 
         // Register with the input subsystem.
-        let registered_device = aster_input::register_device(device.clone());
+        let registered_device = aster_input::register_device(virtio_device.clone(), device)
+            .map_err(VirtioDeviceError::DeviceModel)?;
+        let source = registered_device.device().clone();
 
-        let mut transport = device.transport.lock();
-        let handle_input = {
-            // FIXME: This callback captures a strong `Arc`, creating a reference cycle.
-            let device = device.clone();
-            move |_: &TrapFrame| device.handle_irq(&registered_device)
+        // FIXME: This callback captures a strong `Arc`, creating a reference cycle.
+        let handle_input = move |_: &TrapFrame| {
+            let device = Self::from_source(registered_device.device());
+            device.handle_irq(&registered_device);
         };
         transport.register_queue_callback(QUEUE_EVENT, Box::new(handle_input), false)?;
-        transport.finish_init();
-        drop(transport);
+
+        transport
+            .add_device_status(DeviceStatus::DRIVER_OK)
+            .inspect_err(|_| transport.reset())?;
 
         {
+            let device = Self::from_source(&source);
             let mut event_queue = device.event_queue.disable_irq().lock();
             if event_queue.should_notify() {
                 event_queue.notify();
@@ -156,6 +162,11 @@ impl InputDevice {
         }
 
         Ok(())
+    }
+
+    fn from_source(source: &InputClassDevice) -> &Self {
+        let backend: &dyn Any = source.backend();
+        backend.downcast_ref().unwrap()
     }
 
     /// Pop the pending event.
@@ -562,7 +573,6 @@ impl Debug for InputDevice {
             .field("event_queue", &self.event_queue)
             .field("status_queue", &self.status_queue)
             .field("event_buf", &self.event_table)
-            .field("transport", &self.transport)
             .finish()
     }
 }

@@ -6,7 +6,7 @@ use core::fmt::Debug;
 use ostd::sync::{RwLock, WriteIrqDisabled};
 
 use crate::{
-    InputDevice,
+    class::InputClassDevice,
     input_dev::RegisteredInputDevice,
     input_handler::{BoundInputHandler, InputHandlerClass},
 };
@@ -17,7 +17,7 @@ use crate::{
 #[derive(Debug)]
 struct InputDeviceRegistry {
     /// The input device.
-    device: Arc<dyn InputDevice>,
+    device: Arc<InputClassDevice>,
     /// Handlers connected to this device.
     handlers: Arc<RwLock<Vec<BoundInputHandler>, WriteIrqDisabled>>,
 }
@@ -48,7 +48,7 @@ impl InputCore {
     pub(crate) fn register_handler_class(&mut self, handler_class: Arc<dyn InputHandlerClass>) {
         // Connect to all existing devices
         for device_registry in self.devices.iter() {
-            match handler_class.connect(device_registry.device.clone()) {
+            match handler_class.connect(&device_registry.device) {
                 Ok(handler) => {
                     device_registry.handlers.write().push(BoundInputHandler {
                         handler,
@@ -57,14 +57,14 @@ impl InputCore {
                     ostd::info!(
                         "successfully connected handler class {} to device {}",
                         handler_class.name(),
-                        device_registry.device.name()
+                        device_registry.device.backend().name()
                     );
                 }
                 Err(e) => {
                     ostd::info!(
                         "failed to connect handler class {} to device {}: {:?}",
                         handler_class.name(),
-                        device_registry.device.name(),
+                        device_registry.device.backend().name(),
                         e
                     );
                 }
@@ -109,12 +109,12 @@ impl InputCore {
     /// Registers a new input device.
     pub(crate) fn register_device(
         &mut self,
-        device: Arc<dyn InputDevice>,
+        device: Arc<InputClassDevice>,
     ) -> RegisteredInputDevice {
         // Connect all existing handler classes.
         let mut connected_handlers = Vec::new();
         for handler_class in self.handler_classes.iter() {
-            match handler_class.connect(device.clone()) {
+            match handler_class.connect(&device) {
                 Ok(handler) => {
                     connected_handlers.push(BoundInputHandler {
                         handler,
@@ -123,14 +123,14 @@ impl InputCore {
                     ostd::info!(
                         "successfully connected handler class {} to device {}",
                         handler_class.name(),
-                        device.name()
+                        device.backend().name()
                     );
                 }
                 Err(e) => {
                     ostd::info!(
                         "failed to connect handler class {} to device {}: {:?}",
                         handler_class.name(),
-                        device.name(),
+                        device.backend().name(),
                         e
                     );
                 }
@@ -145,15 +145,15 @@ impl InputCore {
         };
         self.devices.push(new_registry);
 
-        ostd::info!("registered device {}", device.name());
+        ostd::info!("registered device {}", device.backend().name());
         RegisteredInputDevice::new(device, handlers)
     }
 
     /// Unregisters an input device.
     pub(crate) fn unregister_device(
         &mut self,
-        device: &Arc<dyn InputDevice>,
-    ) -> Option<Arc<dyn InputDevice>> {
+        device: &Arc<InputClassDevice>,
+    ) -> Option<Arc<InputClassDevice>> {
         // Find the device and remove it.
         let pos = self
             .devices
@@ -173,7 +173,7 @@ impl InputCore {
                 .disconnect(&device_registry.device);
         }
 
-        ostd::info!("unregistered device {}", device.name());
+        ostd::info!("unregistered device {}", device.backend().name());
         Some(device_registry.device)
     }
 
@@ -188,7 +188,7 @@ impl InputCore {
     }
 
     /// Gets all registered devices.
-    pub(crate) fn all_devices(&self) -> Vec<Arc<dyn InputDevice>> {
+    pub(crate) fn all_devices(&self) -> Vec<Arc<InputClassDevice>> {
         self.devices
             .iter()
             .map(|registry| registry.device.clone())

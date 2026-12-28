@@ -6,6 +6,8 @@ edition.workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+aster-device.workspace = true
+aster-systree.workspace = true
 component.workspace = true
 bitflags.workspace = true
 bitvec.workspace = true

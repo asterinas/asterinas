@@ -3,56 +3,75 @@
 //! The i8042 keyboard driver.
 
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     sync::Arc,
 };
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use aster_device::{
+    bus::Driver,
+    common::{self, Attr},
+};
 use aster_input::{
     event_type_codes::{KeyCode, KeyStatus, SynEvent},
     input_dev::{InputCapability, InputDevice, InputEvent, InputId, RegisteredInputDevice},
 };
-use ostd::{
-    arch::{
-        irq::{IRQ_CHIP, MappedIrqLine},
-        trap::TrapFrame,
-    },
-    irq::IrqLine,
-};
-use spin::Once;
 
 use crate::{
-    controller::{I8042_CONTROLLER, I8042Controller, I8042ControllerError},
+    controller::I8042ControllerError,
     ps2::{Command, CommandCtx},
+    serio::{PortConfig, PortKind, SerioBus, SerioBusDevice, TranslationMode},
 };
 
-/// IRQ line for i8042 keyboard.
-static IRQ_LINE: Once<MappedIrqLine> = Once::new();
+pub(super) struct AtkbdDriver;
 
-/// Registered device instance for event submission.
-static REGISTERED_DEVICE: Once<RegisteredInputDevice> = Once::new();
+impl Driver<SerioBus> for AtkbdDriver {
+    fn name(&self) -> &str {
+        "atkbd"
+    }
 
-/// ISA interrupt number for i8042 keyboard.
-const ISA_INTR_NUM: u8 = 1;
+    fn match_data(&self) -> &PortKind {
+        &PortKind::Kbd
+    }
 
-/// Translation mode for keyboard scancodes.
-static TRANSLATION_MODE: AtomicU8 = AtomicU8::new(TranslationMode::Hardware as u8);
+    fn on_probe(&self, port: &Arc<SerioBusDevice>) -> common::Result<()> {
+        let PortConfig::Keyboard(mode) = port.config() else {
+            return Err(common::Error::NoDriver);
+        };
 
-pub(super) fn init(
-    controller: &mut I8042Controller,
-    translation_mode: TranslationMode,
-) -> Result<(), I8042ControllerError> {
+        if let Err(err) = init(port, mode) {
+            ostd::warn!("i8042 keyboard initialization failed: {err:?}");
+            return Err(common::Error::ProbeFailed);
+        }
+
+        Ok(())
+    }
+
+    fn on_release(&self, _: &Arc<SerioBusDevice>) {
+        // FIXME: Support PS/2 keyboard removal.
+        panic!("atkbd driver removal is not supported");
+    }
+
+    fn dev_attrs(&self) -> &'static [Attr<SerioBusDevice>] {
+        &[]
+    }
+
+    fn suppress_bind_attrs(&self) -> bool {
+        true
+    }
+}
+
+fn init(port: &Arc<SerioBusDevice>, mode: TranslationMode) -> Result<(), I8042ControllerError> {
     // Reference: <https://elixir.bootlin.com/linux/v6.17.9/source/drivers/input/serio/libps2.c#L184>
     const DEVICE_ID_REGULAR_KEYBOARD: u8 = 0xAB;
 
-    TRANSLATION_MODE.store(translation_mode as u8, Ordering::Relaxed);
-
-    let mut init_ctx = InitCtx(controller);
+    let mut commands = CommandCtx::new(port);
 
     if ATKBD_RESET.load(Ordering::Relaxed) {
         // Linux treats a failed keyboard reset as non-fatal. It just warns and continues.
         // Reference: <https://elixir.bootlin.com/linux/v7.0/source/drivers/input/keyboard/atkbd.c#L820>
-        if let Err(err) = init_ctx.reset() {
+        if let Err(err) = commands.reset() {
             ostd::warn!("PS/2 keyboard reset failed: {:?}", err);
         }
     }
@@ -61,7 +80,7 @@ pub(super) fn init(
     // succeeds, the device is still treated as a valid keyboard. We take a simpler approach:
     // just tolerate the failure and continue.
     // Reference: <https://elixir.bootlin.com/linux/v7.0/source/drivers/input/keyboard/atkbd.c#L838>
-    match init_ctx.get_device_id() {
+    match commands.get_device_id() {
         Ok((device_id, _)) => {
             ostd::info!("PS/2 keyboard device ID: 0x{:02X}", device_id);
             if device_id != DEVICE_ID_REGULAR_KEYBOARD {
@@ -74,61 +93,28 @@ pub(super) fn init(
         }
     }
 
-    let mut irq_line = IrqLine::alloc()
-        .and_then(|irq_line| {
-            IRQ_CHIP
-                .get()
-                .unwrap()
-                .map_isa_pin_to(irq_line, ISA_INTR_NUM)
-        })
-        .map_err(|_| I8042ControllerError::DeviceAllocIrqFailed)?;
-    irq_line.on_active(handle_keyboard_input);
-    IRQ_LINE.call_once(|| irq_line);
+    if let TranslationMode::Hardware = mode {
+        port.controller().enable_translation()?;
+    }
 
     // Create and register the i8042 keyboard device.
-    let keyboard_device = Arc::new(I8042Keyboard::new());
-    let registered_device = aster_input::register_device(keyboard_device);
-    REGISTERED_DEVICE.call_once(|| registered_device);
+    let registered_device =
+        aster_input::register_device(port.clone(), Box::new(I8042Keyboard::new()))
+            .map_err(|_| I8042ControllerError::InputRegistrationFailed)?;
 
+    commands.set_input_handler(move |data| handle_keyboard_input(&registered_device, mode, data));
     Ok(())
 }
 
-/// How Scan Code Set 2 scancodes are translated to Set 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub(super) enum TranslationMode {
-    /// The i8042 controller translates Set 2 to Set 1 in hardware.
-    Hardware = 0,
-    /// No hardware translation; the driver translates Set 2 to Set 1 in software.
-    Software = 1,
+trait KeyboardCommands {
+    fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError>;
 }
 
-impl TranslationMode {
-    fn from_u8(val: u8) -> Self {
-        match val {
-            0 => Self::Hardware,
-            _ => Self::Software,
-        }
-    }
-}
-
-struct InitCtx<'a>(&'a mut I8042Controller);
-
-impl InitCtx<'_> {
+impl KeyboardCommands for CommandCtx<'_> {
     fn get_device_id(&mut self) -> Result<(u8, u8), I8042ControllerError> {
         let mut buf = [0u8; cmd::GetDeviceId::RES_LEN];
         self.command::<cmd::GetDeviceId>(&[], &mut buf)?;
         Ok((buf[0], buf[1]))
-    }
-}
-
-impl CommandCtx for InitCtx<'_> {
-    fn controller(&mut self) -> &mut I8042Controller {
-        self.0
-    }
-
-    fn write_to_port(&mut self, data: u8) -> Result<(), I8042ControllerError> {
-        self.0.wait_and_send_data(data)
     }
 }
 
@@ -207,20 +193,22 @@ impl InputDevice for I8042Keyboard {
     }
 }
 
-fn handle_keyboard_input(_trap_frame: &TrapFrame) {
-    let Some(scancode_event) = ScancodeInfo::read() else {
+fn handle_keyboard_input(
+    registered_device: &RegisteredInputDevice,
+    mode: TranslationMode,
+    data: u8,
+) {
+    let Some(scancode_event) = ScancodeInfo::decode(mode, data) else {
         return;
     };
 
     // Dispatch the input event.
     if let Some(key_code) = scancode_event.to_key_code() {
-        if let Some(registered_device) = REGISTERED_DEVICE.get() {
-            let events = [
-                InputEvent::from_key_and_status(key_code, scancode_event.key_status),
-                InputEvent::from_sync_event(SynEvent::Report),
-            ];
-            registered_device.submit_events(&events);
-        }
+        let events = [
+            InputEvent::from_key_and_status(key_code, scancode_event.key_status),
+            InputEvent::from_sync_event(SynEvent::Report),
+        ];
+        registered_device.submit_events(&events);
     } else {
         ostd::debug!(
             "PS/2 keyboard unmapped scancode {:?} dropped",
@@ -241,14 +229,7 @@ struct ScancodeInfo {
 }
 
 impl ScancodeInfo {
-    /// Reads the keyboard scancode from the i8042 controller.
-    fn read() -> Option<Self> {
-        let Some(data) = I8042_CONTROLLER.get()?.lock().receive_data() else {
-            ostd::warn!("PS/2 keyboard has no input data");
-            return None;
-        };
-
-        let mode = TranslationMode::from_u8(TRANSLATION_MODE.load(Ordering::Relaxed));
+    fn decode(mode: TranslationMode, data: u8) -> Option<Self> {
         match mode {
             TranslationMode::Hardware => Self::read_set1(data),
             TranslationMode::Software => Self::read_set2(data),
