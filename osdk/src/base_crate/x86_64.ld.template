@@ -100,7 +100,28 @@ SECTIONS
         PROVIDE(__etext = .);
     } : text
 
+    .code_patch_replacements : AT(ADDR(.code_patch_replacements) - KERNEL_VMA) {
+        KEEP(*(.code_patch_replacements))
+    } : text
+
     . = ALIGN(4096);
+
+    # Per-mechanism slot tables emitted by `ostd::code_patch`:
+    # - `.code_patch_branches`:  12-byte `BranchSlot` records
+    # - `.code_patch_sequences`: 16-byte `SequenceSlot` records (boot-only)
+    .code_patch_branches    : AT(ADDR(.code_patch_branches) - KERNEL_VMA) {
+        . = ALIGN(4);
+        __code_patch_branches_start = .;
+        KEEP(*(.code_patch_branches))
+        __code_patch_branches_end = .;
+    } : rodata
+
+    .code_patch_sequences   : AT(ADDR(.code_patch_sequences) - KERNEL_VMA) {
+        . = ALIGN(4);
+        __code_patch_sequences_start = .;
+        KEEP(*(.code_patch_sequences))
+        __code_patch_sequences_end = .;
+    } : rodata
 
     # The section to store exception table (ExTable).
     # This table is used for recovering from specific exception handling faults
