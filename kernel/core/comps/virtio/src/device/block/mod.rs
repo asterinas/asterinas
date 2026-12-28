@@ -10,7 +10,7 @@ use bitflags::bitflags;
 use int_to_c_enum::TryFromInt;
 use ostd_pod::FromZeros;
 
-use crate::transport::{ConfigManager, VirtioTransport};
+use crate::transport::{ConfigManager, VirtioTransport, VirtioTransportError};
 
 pub const DEVICE_NAME: &str = "Virtio-Block";
 
@@ -141,62 +141,72 @@ impl VirtioBlockConfig {
 }
 
 impl ConfigManager<VirtioBlockConfig> {
-    pub(self) fn read_config(&self) -> VirtioBlockConfig {
+    fn read_config(
+        &self,
+        transport: &dyn VirtioTransport,
+    ) -> Result<VirtioBlockConfig, VirtioTransportError> {
         let mut blk_config = VirtioBlockConfig::new_zeroed();
-        // Only following fields are defined in legacy interface.
-        let cap_low = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity))
-            .unwrap() as u64;
-        let cap_high = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity) + 4)
-            .unwrap() as u64;
-        blk_config.capacity = (cap_high << 32) | cap_low;
-        blk_config.size_max = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, size_max))
-            .unwrap();
-        blk_config.seg_max = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, seg_max))
-            .unwrap();
-        blk_config.geometry.cylinders = self
-            .read_once::<u16>(
-                offset_of!(VirtioBlockConfig, geometry)
-                    + offset_of!(VirtioBlockGeometry, cylinders),
-            )
-            .unwrap();
-        blk_config.geometry.heads = self
-            .read_once::<u8>(
-                offset_of!(VirtioBlockConfig, geometry) + offset_of!(VirtioBlockGeometry, heads),
-            )
-            .unwrap();
-        blk_config.geometry.sectors = self
-            .read_once::<u8>(
-                offset_of!(VirtioBlockConfig, geometry) + offset_of!(VirtioBlockGeometry, sectors),
-            )
-            .unwrap();
-        blk_config.blk_size = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, blk_size))
-            .unwrap();
+        blk_config.capacity = self.capacity_sectors(transport)?;
+        blk_config.size_max = self.read_once(offset_of!(VirtioBlockConfig, size_max))?;
+        blk_config.seg_max = self.read_once(offset_of!(VirtioBlockConfig, seg_max))?;
+        let geometry = offset_of!(VirtioBlockConfig, geometry);
+        blk_config.geometry.cylinders =
+            self.read_once(geometry + offset_of!(VirtioBlockGeometry, cylinders))?;
+        blk_config.geometry.heads =
+            self.read_once(geometry + offset_of!(VirtioBlockGeometry, heads))?;
+        blk_config.geometry.sectors =
+            self.read_once(geometry + offset_of!(VirtioBlockGeometry, sectors))?;
+        blk_config.blk_size = self.read_once(offset_of!(VirtioBlockConfig, blk_size))?;
 
         if self.is_modern() {
             // TODO: read more field if modern interface exists.
         }
 
-        blk_config
+        Ok(blk_config)
     }
 
-    pub(self) fn block_size(&self) -> usize {
-        self.read_once::<u32>(offset_of!(VirtioBlockConfig, blk_size))
-            .unwrap() as usize
+    fn capacity_sectors(
+        &self,
+        transport: &dyn VirtioTransport,
+    ) -> Result<u64, VirtioTransportError> {
+        read_stable_capacity(
+            || transport.config_generation(),
+            || {
+                let offset = offset_of!(VirtioBlockConfig, capacity);
+                let low = self.read_once::<u32>(offset)?;
+                let high = self.read_once::<u32>(offset + size_of::<u32>())?;
+                Ok((u64::from(high) << 32) | u64::from(low))
+            },
+        )
     }
+}
 
-    pub(self) fn capacity_sectors(&self) -> usize {
-        let cap_low = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity))
-            .unwrap() as usize;
-        let cap_high = self
-            .read_once::<u32>(offset_of!(VirtioBlockConfig, capacity) + 4)
-            .unwrap() as usize;
-
-        (cap_high << 32) | cap_low
+/// Reads a consistent snapshot of the device capacity.
+///
+/// A resize can occur between reads of the two 32-bit halves of the capacity.
+/// Both callbacks must refer to the same device throughout the call,
+/// and each call to `read_fn` must sample the full 64-bit capacity.
+///
+/// The function retries inconsistent samples without a limit.
+/// Callers should avoid holding a spin lock or running in interrupt context.
+///
+/// Returns the first error from `read_fn` immediately.
+fn read_stable_capacity(
+    mut generation_fn: impl FnMut() -> Option<u32>,
+    mut read_fn: impl FnMut() -> Result<u64, VirtioTransportError>,
+) -> Result<u64, VirtioTransportError> {
+    let mut generation = generation_fn();
+    loop {
+        let capacity = read_fn()?;
+        let stable = match generation {
+            Some(before) => {
+                generation = generation_fn();
+                generation == Some(before)
+            }
+            None => capacity == read_fn()?,
+        };
+        if stable {
+            return Ok(capacity);
+        }
     }
 }

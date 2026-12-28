@@ -214,6 +214,18 @@ impl VirtioTransport for VirtioMmioTransport {
         todo!()
     }
 
+    fn config_generation(&self) -> Option<u32> {
+        if self.is_legacy_version() {
+            return None;
+        }
+
+        Some(
+            field_ptr!(&self.layout, VirtioMmioLayout, config_generation)
+                .read_once()
+                .unwrap(),
+        )
+    }
+
     fn device_config_mem(&self) -> Option<IoMem> {
         // offset: 0x100~0x200
         Some(self.common_device.io_mem().slice(0x100..0x200))

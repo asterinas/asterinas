@@ -115,6 +115,13 @@ impl VirtioTransport for VirtioPciModernTransport {
             .unwrap()
     }
 
+    fn config_generation(&self) -> Option<u32> {
+        let generation = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, config_generation)
+            .read_once()
+            .unwrap();
+        Some(u32::from(generation))
+    }
+
     fn device_config_mem(&self) -> Option<IoMem> {
         let offset = self.device_cfg.offset() as usize;
         let length = self.device_cfg.length() as usize;
