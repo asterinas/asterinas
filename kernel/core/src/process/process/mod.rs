@@ -169,8 +169,13 @@ impl Drop for Process {
 /// The benefit of using `ParentProcess` over `(Mutex<Weak<Process>>, AtomicPid,)` is to
 /// enforce the invariant that the cached PID and the weak reference are always kept in sync.
 pub(crate) struct ParentProcess {
-    process: Mutex<Weak<Process>>,
+    links: Mutex<ParentLinks>,
     pid: AtomicPid,
+}
+
+struct ParentLinks {
+    process: Weak<Process>,
+    thread: Weak<Thread>,
 }
 
 impl ParentProcess {
@@ -181,7 +186,10 @@ impl ParentProcess {
         };
 
         Self {
-            process: Mutex::new(process),
+            links: Mutex::new(ParentLinks {
+                process,
+                thread: Weak::new(),
+            }),
             pid: AtomicPid::new(pid),
         }
     }
@@ -192,26 +200,54 @@ impl ParentProcess {
 
     pub(crate) fn lock(&self) -> ParentProcessGuard<'_> {
         ParentProcessGuard {
-            guard: self.process.lock(),
+            guard: self.links.lock(),
             this: self,
         }
     }
 }
 
 pub(crate) struct ParentProcessGuard<'a> {
-    guard: MutexGuard<'a, Weak<Process>>,
+    guard: MutexGuard<'a, ParentLinks>,
     this: &'a ParentProcess,
 }
 
 impl ParentProcessGuard<'_> {
     pub(crate) fn process(&self) -> &Weak<Process> {
-        &self.guard
+        &self.guard.process
     }
 
-    /// Update both pid and weak ref.
-    pub(crate) fn set_process(&mut self, new_process: &Arc<Process>) {
+    pub(super) fn thread(&self) -> &Weak<Thread> {
+        &self.guard.thread
+    }
+
+    /// Update the thread indexes under the affected processes' children locks.
+    pub(super) fn set_thread(&mut self, child_pid: Pid, thread: Weak<Thread>) {
+        if let Some(old) = self.guard.thread.upgrade() {
+            old.as_posix_thread()
+                .unwrap()
+                .child_pids
+                .lock()
+                .remove(&child_pid);
+        }
+        if let Some(new) = thread.upgrade() {
+            new.as_posix_thread()
+                .unwrap()
+                .child_pids
+                .lock()
+                .insert(child_pid);
+        }
+        self.guard.thread = thread;
+    }
+
+    pub(super) fn set_parent(
+        &mut self,
+        child_pid: Pid,
+        new_process: &Arc<Process>,
+        thread: Weak<Thread>,
+    ) {
         self.this.pid.store(new_process.pid(), Ordering::Relaxed);
-        *self.guard = Arc::downgrade(new_process);
+        self.guard.process = Arc::downgrade(new_process);
+        self.set_thread(child_pid, thread);
     }
 }
 
@@ -338,6 +374,54 @@ impl Process {
 
     pub(super) fn children(&self) -> &Mutex<Option<BTreeMap<Pid, Arc<Process>>>> {
         &self.children
+    }
+
+    /// Snapshots direct children of one thread, including unreaped zombies.
+    pub(crate) fn child_pids_of(&self, thread: &Arc<Thread>) -> Vec<Pid> {
+        let _children = self.children.lock();
+        thread
+            .as_posix_thread()
+            .unwrap()
+            .child_pids
+            .lock()
+            .iter()
+            .copied()
+            .collect()
+    }
+
+    /// Selects a live adopter while the caller holds the children lock.
+    /// Lock order: children of process -> tasks of process.
+    pub(super) fn child_adopter(tasks: &TaskSet) -> Option<Weak<Thread>> {
+        tasks
+            .as_slice()
+            .iter()
+            .filter_map(|task| task.as_thread())
+            .find(|thread| !thread.is_exited())
+            .map(Arc::downgrade)
+    }
+
+    pub(super) fn reparent_thread_children(
+        children: &BTreeMap<Pid, Arc<Process>>,
+        tasks: &TaskSet,
+        exiting: &Arc<Thread>,
+    ) {
+        let mut pids = exiting.as_posix_thread().unwrap().child_pids.lock();
+        if pids.is_empty() {
+            return;
+        }
+        // If all threads have exited, process exit transfers the whole map.
+        let Some(adopter) = Self::child_adopter(tasks) else {
+            return;
+        };
+        // Detach the set before set_thread locks the old thread's index.
+        let child_pids = core::mem::take(&mut *pids);
+        drop(pids);
+        for pid in child_pids {
+            children[&pid]
+                .parent
+                .lock()
+                .set_thread(pid, adopter.clone());
+        }
     }
 
     pub(crate) fn children_wait_queue(&self) -> &WaitQueue {

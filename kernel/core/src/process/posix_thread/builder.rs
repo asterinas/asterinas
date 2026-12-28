@@ -188,6 +188,7 @@ impl PosixThreadBuilder {
                     process,
                     task: weak_task.clone(),
                     tid: AtomicU32::new(tid),
+                    child_pids: Mutex::new(BTreeSet::new()),
                     name: Mutex::new(thread_name),
                     credentials,
                     fs: RwMutex::new(Some(fs.clone())),

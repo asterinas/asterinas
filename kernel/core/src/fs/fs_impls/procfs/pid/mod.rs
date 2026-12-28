@@ -23,9 +23,8 @@ pub(super) use task::TidDirOps;
 
 /// Represents the inode at `/proc/[pid]`.
 pub(super) struct PidDirOps(
-    // The `/proc/<pid>` directory is a superset of the `/proc/<pid>/task/<tid>` directory.
-    // So we embed `TidDirOps` here so that `PidDirOps` can "inherit" entries and methods
-    // from `TidDirOps`.
+    // Lookup and readdir reuse the shared entries of `TidDirOps`.
+    // Only the thread directory consults its thread-only table (e.g., `children`).
     TidDirOps,
 );
 
@@ -73,7 +72,7 @@ impl ProcDirOps for PidDirOps {
             return Ok(child);
         }
 
-        // For all other children, the content is the same under both `/proc/<pid>` and `/proc/<pid>/task/<tid>`.
+        // Fall back to the shared entries.
         self.0
             .lookup_static_child(this_dir.this_weak().clone(), name)
     }

@@ -625,7 +625,7 @@ fn clone_child_process(
     };
 
     // Sets parent process and group for child process.
-    set_parent_and_group(clone_flags, process, &child);
+    set_parent_and_group(clone_flags, ctx, &child);
 
     Ok(child)
 }
@@ -854,7 +854,8 @@ fn create_child_process(
     child_proc
 }
 
-fn set_parent_and_group(clone_flags: CloneFlags, parent: &Arc<Process>, child: &Arc<Process>) {
+fn set_parent_and_group(clone_flags: CloneFlags, ctx: &Context, child: &Arc<Process>) {
+    let parent = &ctx.process;
     loop {
         let real_parent = clone_parent(clone_flags, parent);
 
@@ -869,7 +870,15 @@ fn set_parent_and_group(clone_flags: CloneFlags, parent: &Arc<Process>, child: &
         };
 
         // Lock order: children of process -> parent of process
-        child.parent().lock().set_process(&real_parent);
+        let parent_thread = if clone_flags.contains(CloneFlags::CLONE_PARENT) {
+            parent.parent().lock().thread().clone()
+        } else {
+            Arc::downgrade(ctx.task.as_thread().unwrap())
+        };
+        child
+            .parent()
+            .lock()
+            .set_parent(child.pid(), &real_parent, parent_thread);
 
         // Update `has_child_subreaper` for the child process to
         // make sure the `has_child_subreaper` state of the child process

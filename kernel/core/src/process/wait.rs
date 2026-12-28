@@ -340,6 +340,10 @@ fn reap_zombie_child(
     reaped_children_stats: &Mutex<ReapedChildrenStats>,
 ) -> ExitCode {
     let child_process = children_lock.remove(&child_pid).unwrap();
+    child_process
+        .parent()
+        .lock()
+        .set_thread(child_pid, Weak::new());
     assert!(child_process.status().is_zombie());
 
     let mut pid_table = pid_table::pid_table_mut();

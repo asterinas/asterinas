@@ -142,6 +142,10 @@ fn move_process_children(
         return Err(());
     };
 
+    // If the last thread has already exited, the reaper will itself
+    // transfer these children as soon as we release its children lock.
+    let adopter = Process::child_adopter(&reaper_process.tasks().lock()).unwrap_or_default();
+
     // We hold the lock of children while updating the children's parents.
     // This ensures when dealing with CLONE_PARENT,
     // the retrial will see an up-to-date real parent.
@@ -151,7 +155,7 @@ fn move_process_children(
     for child_process in children.values() {
         let mut parent = child_process.parent.lock();
         reaper_process_children.insert(child_process.pid(), child_process.clone());
-        parent.set_process(reaper_process);
+        parent.set_parent(child_process.pid(), reaper_process, adopter.clone());
     }
 
     Ok(children)

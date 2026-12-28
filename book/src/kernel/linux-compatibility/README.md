@@ -379,6 +379,11 @@ Here is the list of supported file systems:
 * Procfs
 * Ramfs
 
+In Procfs, `/proc/<pid>/task/<tid>/children` lists the PIDs of a thread's
+direct children, separated by spaces.
+Exited children remain listed until they are reaped.
+The file is absent from `/proc/<pid>`.
+
 ## Sockets
 
 Here is the list of supported socket types:
