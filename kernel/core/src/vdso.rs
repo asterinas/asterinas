@@ -490,7 +490,7 @@ mod test {
         let instant = Instant::new(5, 400_000_000);
         let expected = TEST_START_OFFSET + Duration::new(instant.secs(), instant.nanos());
 
-        let coeff = Coeff::new(1_000_000_000, 1, 1_u64 << 20);
+        let coeff = Coeff::new(1_000_000_000, 1, 1_u64 << 20).unwrap();
         // A zero shift would make the high-resolution assertion below vacuous.
         assert!(coeff.shift() > 0);
 

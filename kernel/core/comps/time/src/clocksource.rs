@@ -75,7 +75,7 @@ impl ClockSource {
         let base = ClockSourceBase::new(freq, max_delay_secs);
         // Too big `max_delay_secs` will lead to a low resolution `Coeff`.
         debug_assert!(max_delay_secs < 600);
-        let coeff = Coeff::new(NANOS_PER_SECOND as u64, freq, max_delay_secs * freq);
+        let coeff = Coeff::new(NANOS_PER_SECOND as u64, freq, max_delay_secs * freq).unwrap();
         Self {
             read_cycles,
             base,

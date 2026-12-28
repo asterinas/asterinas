@@ -16,7 +16,7 @@ use core::ops::Mul;
 ///
 /// ```
 /// let a = input();
-/// let coeff = Coeff::new(23456, 56789, 1_000_000_000);
+/// let coeff = Coeff::new(23456, 56789, 1_000_000_000).unwrap();
 /// let result = coeff * a;
 /// ```
 ///
@@ -63,37 +63,37 @@ pub struct Coeff {
 }
 
 impl Coeff {
-    /// Create a new coeff, which is essentially equivalent to （`numerator` / `denominator`) when being multiplied to an integer;
-    /// Here users should make sure the multiplied integer should not be larger than `max_multiplier`.
-    pub fn new(numerator: u64, denominator: u64, max_multiplier: u64) -> Self {
-        let mut shift_acc: u32 = 32;
-        // Too large `max_multiplier` will make the generated coeff imprecise
-        debug_assert!(max_multiplier < (1 << 40));
-        let mut tmp = max_multiplier >> 32;
-        // Counts the number of 0 in front of the `max_multiplier`.
-        // `shift_acc` indicates the maximum number of bits `mult` can have.
-        while tmp > 0 {
-            tmp >>= 1;
-            shift_acc -= 1;
+    /// Creates a new `Coeff`, which approximates `numerator / denominator` when multiplied by an
+    /// integer no larger than `max_multiplier`.
+    ///
+    /// Returns `None` if `denominator` is zero or if no `(mult, shift)` representation exists
+    /// such that `mult` fits in `u32` and `mult * max_multiplier` fits in `u64`.
+    pub fn new(numerator: u64, denominator: u64, max_multiplier: u64) -> Option<Self> {
+        if denominator == 0 {
+            return None;
         }
 
-        // Try the `shift` from 32 to 0.
-        let mut shift = 32;
-        let mut mult = 0;
-        while shift > 0 {
-            mult = numerator << shift;
-            mult += denominator / 2;
-            mult /= denominator;
-            if (mult >> shift_acc) == 0 {
-                break;
+        let numerator = numerator as u128;
+        let denominator = denominator as u128;
+        let max_mult = u64::MAX
+            .checked_div(max_multiplier)
+            .unwrap_or(u64::MAX)
+            .min(u32::MAX as u64) as u128;
+
+        // Try `shift` from 32 down to 0 to maximize precision while ensuring
+        // `mult` fits in `u32` and `mult * rhs` never overflows `u64` for `rhs <= max_multiplier`.
+        for shift in (0..=32u32).rev() {
+            let mult = ((numerator << shift) + denominator / 2) / denominator;
+            if mult <= max_mult {
+                return Some(Self {
+                    mult: mult as u32,
+                    shift,
+                    max_multiplier,
+                });
             }
-            shift -= 1;
         }
-        Self {
-            mult: mult as u32,
-            shift,
-            max_multiplier,
-        }
+
+        None
     }
 
     /// Return the `mult` of the Coeff.
@@ -133,9 +133,20 @@ mod test {
 
     #[ktest]
     fn calculation() {
-        let coeff = Coeff::new(23456, 56789, 1_000_000_000);
+        let coeff = Coeff::new(23456, 56789, 1_000_000_000).unwrap();
         assert!(coeff * 0_u64 == 0);
         assert!(coeff * 100_u64 == 100 * 23456 / 56789);
         assert!(coeff * 1_000_000_000_u64 == 1_000_000_000 * 23456 / 56789);
+    }
+
+    #[ktest]
+    fn edge_cases() {
+        assert!(Coeff::new(1, 0, 1000).is_none());
+        assert!(Coeff::new(u64::MAX, 1, 1 << 39).is_none());
+        assert!(Coeff::new(u32::MAX as u64, 1, 1 << 39).is_none());
+
+        let coeff = Coeff::new(u64::MAX, 1 << 40, 1000).unwrap();
+        let expected = ((1000u128 * u64::MAX as u128) / (1u128 << 40)) as u64;
+        assert!((coeff * 1000_u64).abs_diff(expected) <= 1);
     }
 }
