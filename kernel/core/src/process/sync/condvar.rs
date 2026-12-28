@@ -344,6 +344,8 @@ mod test {
 
     #[ktest]
     fn wait_timeout_while() {
+        crate::time::clocks::init_for_ktest();
+
         let pair = Arc::new((Mutex::new(true), Condvar::new()));
         let pair2 = Arc::clone(&pair);
 
