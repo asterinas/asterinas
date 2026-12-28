@@ -211,20 +211,26 @@ impl DeviceInner {
             submitted_requests: SpinLock::new(BTreeMap::new()),
         });
 
-        let cloned_device = device.clone();
-        let handle_irq = move |_: &TrapFrame| {
-            cloned_device.handle_irq();
-        };
+        // Callbacks live in the transport. Do not keep the device alive if
+        // setting up interrupt routing fails partway through initialization.
+        let weak_device = Arc::downgrade(&device);
+        let handle_irq = Box::new(move |_: &TrapFrame| {
+            if let Some(device) = weak_device.upgrade() {
+                device.handle_irq();
+            }
+        });
 
-        let cloned_device = device.clone();
-        let handle_config_change = move |_: &TrapFrame| {
-            cloned_device.handle_config_change();
-        };
+        let weak_device = Arc::downgrade(&device);
+        let handle_config_change = Box::new(move |_: &TrapFrame| {
+            if let Some(device) = weak_device.upgrade() {
+                device.handle_config_change();
+            }
+        });
 
         {
             let mut transport = device.transport.lock();
-            transport.register_cfg_callback(Box::new(handle_config_change))?;
-            transport.register_queue_callback(0, Box::new(handle_irq), false)?;
+            transport.register_queue_callback(0, handle_irq, false)?;
+            transport.register_cfg_callback(handle_config_change)?;
             transport.finish_init();
         }
 
