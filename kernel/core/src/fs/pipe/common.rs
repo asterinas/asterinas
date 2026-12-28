@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use core::{
-    num::Wrapping,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use core::num::Wrapping;
 
 use ostd::sync::WaitQueue;
 
@@ -81,16 +78,20 @@ impl Pollable for PipeHandle {
 
 impl Drop for PipeHandle {
     fn drop(&mut self) {
+        // Hold the lock across both decrements so that a concurrent open cannot
+        // interleave between the count update and the endpoint transition below.
+        let mut counts = self.inner.counts.lock();
+
         if self.access_mode.is_readable() {
-            let old_value = self.inner.num_reader.fetch_sub(1, Ordering::Relaxed);
-            if old_value == 1 {
+            counts.num_reader -= 1;
+            if counts.num_reader == 0 {
                 self.inner.reader.peer_shutdown();
             }
         }
 
         if self.access_mode.is_writable() {
-            let old_value = self.inner.num_writer.fetch_sub(1, Ordering::Relaxed);
-            if old_value == 1 {
+            counts.num_writer -= 1;
+            if counts.num_writer == 0 {
                 self.inner.writer.shutdown();
             }
         }
@@ -232,13 +233,15 @@ impl Pipe {
             AccessMode::O_RDONLY => {
                 pipe.read_count += 1;
 
-                let old_value = pipe_obj.num_reader.fetch_add(1, Ordering::Relaxed);
-                if old_value == 0 {
+                let mut counts = pipe_obj.counts.lock();
+                counts.num_reader += 1;
+                if counts.num_reader == 1 {
                     pipe_obj.reader.peer_activate();
                     self.wait_queue.wake_all();
                 }
+                let has_writer = counts.num_writer > 0;
+                drop(counts);
 
-                let has_writer = pipe_obj.num_writer.load(Ordering::Relaxed) > 0;
                 let handle = PipeHandle::new(pipe_obj, access_mode);
 
                 // Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/fs/pipe.c#L1166-L1175>
@@ -255,13 +258,15 @@ impl Pipe {
             AccessMode::O_WRONLY => {
                 pipe.write_count += 1;
 
-                let old_num_writer = pipe_obj.num_writer.fetch_add(1, Ordering::Relaxed);
-                if old_num_writer == 0 {
+                let mut counts = pipe_obj.counts.lock();
+                counts.num_writer += 1;
+                if counts.num_writer == 1 {
                     pipe_obj.writer.activate();
                     self.wait_queue.wake_all();
                 }
+                let has_reader = counts.num_reader > 0;
+                drop(counts);
 
-                let has_reader = pipe_obj.num_reader.load(Ordering::Relaxed) > 0;
                 let handle = PipeHandle::new(pipe_obj, access_mode);
 
                 // Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/fs/pipe.c#L1184-L1195>
@@ -283,12 +288,14 @@ impl Pipe {
                 pipe.read_count += 1;
                 pipe.write_count += 1;
 
-                let old_num_reader = pipe_obj.num_reader.fetch_add(1, Ordering::Relaxed);
-                let old_num_writer = pipe_obj.num_writer.fetch_add(1, Ordering::Relaxed);
-                if old_num_reader == 0 || old_num_writer == 0 {
-                    self.wait_queue.wake_all();
+                let mut counts = pipe_obj.counts.lock();
+                counts.num_reader += 1;
+                counts.num_writer += 1;
+                if counts.num_reader == 1 || counts.num_writer == 1 {
                     pipe_obj.writer.activate();
+                    self.wait_queue.wake_all();
                 }
+                drop(counts);
 
                 PipeHandle::new(pipe_obj, access_mode)
             }
@@ -319,8 +326,21 @@ pub(in crate::fs) fn check_status_flags(status_flags: StatusFlags) -> Result<()>
 struct PipeObj {
     reader: PipeReader,
     writer: PipeWriter,
-    num_reader: AtomicUsize,
-    num_writer: AtomicUsize,
+    /// The number of open reader/writer handles, protected by a lock that also
+    /// covers the writer endpoint's shutdown state.
+    ///
+    /// A count update and the endpoint transition it triggers must be atomic
+    /// with respect to other opens and closes. Otherwise, a close that drops a
+    /// count to zero can shut down the writer endpoint *after* a concurrent
+    /// open has already activated it, leaving a live handle in a stale
+    /// shut-down state: writers then see `EPIPE` and readers see a false EOF.
+    counts: Mutex<HandleCounts>,
+}
+
+#[derive(Default)]
+struct HandleCounts {
+    num_reader: usize,
+    num_writer: usize,
 }
 
 impl PipeObj {
@@ -329,8 +349,7 @@ impl PipeObj {
         Arc::new(Self {
             reader,
             writer,
-            num_reader: AtomicUsize::new(0),
-            num_writer: AtomicUsize::new(0),
+            counts: Mutex::new(HandleCounts::default()),
         })
     }
 }
