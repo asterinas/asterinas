@@ -11,7 +11,7 @@ cfg_select! {
 }
 
 pub(super) fn init() {
-    lsm::init();
+    lsm::init().unwrap();
 
     #[cfg(target_arch = "x86_64")]
     ostd::if_tdx_enabled!({

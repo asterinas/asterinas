@@ -378,6 +378,7 @@ Here is the list of supported file systems:
 * Ext4
 * Procfs
 * Ramfs
+* Securityfs
 
 ## Sockets
 
