@@ -169,6 +169,23 @@ impl Path {
         Arc::ptr_eq(&self.dentry, self.mount.root_dentry())
     }
 
+    /// Checks that the caller may use `O_NOATIME`, i.e. owns the file or holds
+    /// `CAP_FOWNER` (Linux `may_open()`).
+    fn check_noatime_permission(&self) -> Result<()> {
+        let current = current_thread!();
+        let Some(posix_thread) = current.as_posix_thread() else {
+            return Ok(());
+        };
+        if self.owner()? == posix_thread.credentials().fsuid() {
+            return Ok(());
+        }
+        lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            UserNamespace::get_init_singleton().as_ref(),
+            posix_thread,
+            CapSet::FOWNER,
+        ))
+    }
+
     /// Opens the `Path` with the given `OpenArgs`.
     ///
     /// Returns an `InodeHandle` on success.
@@ -199,6 +216,12 @@ impl Path {
 
         if status_flags.contains(StatusFlags::O_PATH) {
             return InodeHandle::new(self.clone(), open_args.access_mode, *status_flags);
+        }
+
+        // `O_NOATIME` requires the caller to own the file or hold `CAP_FOWNER`.
+        // Linux checks this in `may_open()`, which is not called for `O_PATH`.
+        if status_flags.contains(StatusFlags::O_NOATIME) {
+            self.check_noatime_permission()?;
         }
 
         if inode_type == InodeType::SymLink && creation_flags.contains(CreationFlags::O_NOFOLLOW) {
