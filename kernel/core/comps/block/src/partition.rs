@@ -192,13 +192,20 @@ fn parse_ebr(
     start_sector: u32,
     offset: u32,
 ) {
-    let ebr_sector = start_sector + offset;
+    let Some(ebr_sector) = start_sector.checked_add(offset) else {
+        return;
+    };
     let mut ebr = device
         .read_val::<MbrHeader>(ebr_sector as usize * SECTOR_SIZE)
         .unwrap();
     if ebr.entries[0].is_valid() {
-        ebr.entries[0].start_sector += ebr_sector;
-        partitions.push(Some(PartitionInfo::Mbr(ebr.entries[0])));
+        // The start sector of a logical partition is relative to its EBR.
+        // If the absolute start does not fit in the 32-bit LBA field, the
+        // entry is unusable and is skipped.
+        if let Some(start_sector) = ebr.entries[0].start_sector.checked_add(ebr_sector) {
+            ebr.entries[0].start_sector = start_sector;
+            partitions.push(Some(PartitionInfo::Mbr(ebr.entries[0])));
+        }
     }
 
     if ebr.entries[1].is_extended() {
