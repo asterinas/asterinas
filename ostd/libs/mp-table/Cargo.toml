@@ -1,0 +1,14 @@
+[package]
+name = "mp-table"
+version.workspace = true
+description = "A parser for the MP tables of the Intel MultiProcessor Specification"
+repository.workspace = true
+license.workspace = true
+edition.workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+
+[lints]
+workspace = true

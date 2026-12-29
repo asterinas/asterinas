@@ -1303,6 +1303,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp-table"
+version = "0.19.0"
+
+[[package]]
 name = "multiboot2"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1422,6 +1426,7 @@ dependencies = [
  "log",
  "loongArch64",
  "minicov",
+ "mp-table",
  "multiboot2",
  "num-traits",
  "ostd-macros",

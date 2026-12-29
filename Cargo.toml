@@ -21,6 +21,7 @@ members = [
     "ostd/libs/linux-bzimage/boot-params",
     "ostd/libs/linux-bzimage/builder",
     "ostd/libs/linux-bzimage/setup",
+    "ostd/libs/mp-table",
     "ostd/libs/ostd-macros",
     "ostd/libs/ostd-pod",
     "ostd/libs/ostd-pod/macros",
@@ -159,6 +160,7 @@ id-alloc = { path = "ostd/libs/id-alloc", version = "0.1.0" }
 int-to-c-enum = { path = "ostd/libs/int-to-c-enum", version = "0.2.0" }
 int-to-c-enum-derive = { path = "ostd/libs/int-to-c-enum/derive", version = "0.2.0" }
 linux-boot-params = { path = "ostd/libs/linux-bzimage/boot-params", version = "0.19.0" }
+mp-table = { path = "ostd/libs/mp-table", version = "0.19.0" }
 ostd-macros = { path = "ostd/libs/ostd-macros", version = "0.19.0" }
 ostd-pod = { path = "ostd/libs/ostd-pod", version = "0.4.0" }
 ostd-pod-macros = { path = "ostd/libs/ostd-pod/macros", version = "0.4.0" }

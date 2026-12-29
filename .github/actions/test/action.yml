@@ -46,6 +46,9 @@ inputs:
   smp:
     description: 'Number of CPUs'
     required: false
+  acpi:
+    description: 'ACPI tables of the q35 machine (on/off)'
+    required: false
   netdev:
     description: 'Network device type (user/tap)'
     required: false
@@ -261,6 +264,7 @@ runs:
         [[ "${{ inputs.release }}" == "true" ]] && CMD+=" RELEASE=1"
         [[ "${{ inputs.enable_kvm }}" == "false" ]] && CMD+=" ENABLE_KVM=0"
         [[ -n "${{ inputs.smp }}" ]] && CMD+=" SMP=${{ inputs.smp }}"
+        [[ -n "${{ inputs.acpi }}" ]] && CMD+=" ACPI=${{ inputs.acpi }}"
         [[ -n "${{ inputs.netdev }}" ]] && CMD+=" NETDEV=${{ inputs.netdev }}"
         [[ -n "${{ inputs.scheme }}" ]] && CMD+=" SCHEME=${{ inputs.scheme }}"
         [[ -n "${{ inputs.arch }}" ]] && CMD+=" TARGET_ARCH=${{ inputs.arch }}"

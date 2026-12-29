@@ -185,6 +185,7 @@ update_project_dependencies() {
     update_dep_version ${WORKSPACE_CARGO_TOML_PATH} ostd
     update_dep_version ${WORKSPACE_CARGO_TOML_PATH} ostd-test
     update_dep_version ${WORKSPACE_CARGO_TOML_PATH} ostd-macros
+    update_dep_version ${WORKSPACE_CARGO_TOML_PATH} mp-table
     update_dep_version ${OSDK_CARGO_TOML_PATH} linux-bzimage-builder
 
     # Automatically bump Cargo.lock files
