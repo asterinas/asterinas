@@ -34,6 +34,7 @@ macro_rules! __log_prefix {
 pub mod arch;
 
 pub mod boot;
+pub mod code_patch;
 pub mod console;
 pub mod cpu;
 mod error;
