@@ -153,8 +153,8 @@ pub(super) fn alloc_kva(
 ///
 /// # Safety
 ///
-/// The provided physical address range must be untyped DMA memory that
-/// outlives the following [`unprepare_dma()`] call.
+/// The range must consist of untyped DMA memory. Each page must remain valid
+/// until the [`unprepare_dma()`] call covering that page returns.
 pub(super) unsafe fn prepare_dma(pa_range: &Range<Paddr>) -> Option<Daddr> {
     // SAFETY: The safety condition is upheld by the caller.
     #[cfg(any(debug_assertions, all(target_arch = "x86_64", feature = "cvm_guest")))]
@@ -170,8 +170,12 @@ pub(super) unsafe fn prepare_dma(pa_range: &Range<Paddr>) -> Option<Daddr> {
 ///
 /// # Safety
 ///
-/// The provided physical address range must be untyped DMA memory that was
-/// previously prepared by an [`alloc_unprotect_physical_range()`] call.
+/// `pa_range` must be the range of untyped DMA memory prepared by
+/// [`prepare_dma()`] or a page-aligned subrange obtained by splitting it.
+/// No part of the range may have already been unprepared for that mapping.
+///
+/// `daddr` must be the value returned by [`prepare_dma()`] or, after a split,
+/// the corresponding value returned by [`split_daddr()`].
 pub(super) unsafe fn unprepare_dma(pa_range: &Range<Paddr>, daddr: Option<Daddr>) {
     unmap_dma_remap(daddr.map(|daddr| daddr..daddr + pa_range.len()));
 
