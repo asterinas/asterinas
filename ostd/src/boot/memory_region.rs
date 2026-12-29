@@ -166,7 +166,7 @@ impl MemoryRegion {
 /// allows 128 regions.
 //
 // TODO: confirm the number or make it configurable.
-const MAX_REGIONS: usize = 512;
+pub(crate) const MAX_REGIONS: usize = 512;
 
 /// A heapless set of memory regions.
 ///
