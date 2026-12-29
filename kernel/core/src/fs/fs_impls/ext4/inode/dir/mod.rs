@@ -389,10 +389,8 @@ impl Inode {
                 DirEntryFileType::Dir,
             )?;
             old_inner.remove_flags(FileFlags::INDEX_DIR);
-            old_inner.set_mtime_ctime(utils::now());
-        } else {
-            old_inner.set_ctime(utils::now());
         }
+        old_inner.set_ctime(utils::now());
 
         Ok(())
     }

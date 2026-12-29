@@ -146,6 +146,36 @@ FN_TEST(rename_dir_replace_nlink)
 }
 END_TEST()
 
+FN_TEST(rename_dir_across_parents_updates_only_ctime)
+{
+	const char *src_parent = BASE_DIR "/src_parent";
+	const char *src_child = BASE_DIR "/src_parent/child";
+	const char *dst_parent = BASE_DIR "/dst_parent";
+	const char *dst_child = BASE_DIR "/dst_parent/child";
+
+	TEST_SUCC(mkdir(src_parent, 0755));
+	TEST_SUCC(mkdir(src_child, 0755));
+	TEST_SUCC(mkdir(dst_parent, 0755));
+
+	struct stat st_before;
+	TEST_SUCC(stat(src_child, &st_before));
+
+	sleep(1);
+	TEST_SUCC(rename(src_child, dst_child));
+
+	struct stat st_after;
+	TEST_RES(stat(dst_child, &st_after),
+		 st_after.st_mtim.tv_sec == st_before.st_mtim.tv_sec &&
+			 st_after.st_mtim.tv_nsec ==
+				 st_before.st_mtim.tv_nsec &&
+			 st_after.st_ctime > st_before.st_ctime);
+
+	TEST_SUCC(rmdir(dst_child));
+	TEST_SUCC(rmdir(dst_parent));
+	TEST_SUCC(rmdir(src_parent));
+}
+END_TEST()
+
 FN_SETUP(cleanup_base_dir)
 {
 	CHECK(rmdir(BASE_DIR));
