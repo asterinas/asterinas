@@ -48,6 +48,8 @@
 //! instance onto the key its identity now resolves to, and the round's own latch
 //! reads answer whether its coordinate still denotes it.
 
+#![short_vis_path::add(overlayfs)]
+
 use self::{metacopy::METACOPY_V0_RECORD, workdir::WorkdirTemp};
 use crate::{
     fs::{
@@ -70,7 +72,7 @@ pub(super) mod workdir;
 
 /// The contents a copy-up publishes in the upper layer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum CopyUpMode {
+pub(in overlayfs) enum CopyUpMode {
     /// Publishes the object's metadata and data.
     Full,
     /// Publishes only a regular file's metadata; its data stays in a lower layer.
@@ -393,7 +395,11 @@ impl OverlayInode {
             )?;
         }
 
-        if temp.inode().type_().is_regular_file() {
+        if self
+            .fs_arc()
+            .policy()
+            .requires_copyup_sync(mode, temp.inode().as_ref())
+        {
             temp.inode().sync(SyncMode::Full)?;
         }
 
@@ -417,7 +423,13 @@ impl OverlayInode {
             ));
         }
         data.copy_data_to(upper.dentry())?;
-        upper.real_inode().sync(SyncMode::Full)?;
+        if self
+            .fs_arc()
+            .policy()
+            .requires_copyup_sync(CopyUpMode::Full, upper.real_inode().as_ref())
+        {
+            upper.real_inode().sync(SyncMode::Full)?;
+        }
         let namespace = self.fs_arc().policy().xattr_namespace();
         // A record already gone is the state this call wants; keep the data and publish it.
         match OverlayXattrType::Metacopy.remove_from(upper.dentry(), namespace) {

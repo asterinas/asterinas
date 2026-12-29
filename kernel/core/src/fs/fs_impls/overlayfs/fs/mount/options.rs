@@ -5,8 +5,8 @@
 //! This module validates the mount option string into a
 //! [`MountOptions`] construction input. The recognized keys are the path
 //! keys `lowerdir`, `lowerdir+`, `upperdir`, and `workdir`, the mode keys
-//! `uuid`, `xino`, `redirect_dir`, and `metacopy`, the raw-intent keys
-//! `index`, `nfs_export`, `verity`, and `fsync`, and the valueless keys
+//! `uuid`, `xino`, `redirect_dir`, `metacopy`, and `fsync`, the raw-intent
+//! keys `index`, `nfs_export`, and `verity`, and the valueless keys
 //! `default_permissions`, `userxattr`, `volatile`, and `nooverride_creds`.
 //!
 //! Unknown keys fail with `EINVAL` before any layer state is created. A
@@ -45,7 +45,8 @@ pub(super) struct MountOptions {
     nfs_export: Option<bool>,
     metacopy: Option<bool>,
     verity: Option<VerityMode>,
-    fsync_mode: Option<FsyncMode>,
+    /// The `fsync` key's mode; the mount default applies when the key is absent.
+    pub(super) fsync_mode: Option<FsyncMode>,
     pub(super) is_lowerdir_plus_seen: bool,
     is_nooverride_creds_seen: bool,
 }
@@ -88,20 +89,46 @@ pub(super) enum RedirectDirMode {
     On,
 }
 
+/// The policy for syncing the upper layer, selected by the `fsync` mount option.
+///
+/// [`Self::Auto`] and [`Self::Strict`] differ only in what they sync
+/// before completing a copy-up. Both honor explicit `fsync`, `fdatasync`,
+/// and `syncfs` requests.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in overlayfs) enum FsyncMode {
+    /// Syncs only nonempty regular files whose data is copied up.
+    ///
+    /// Skips synchronization for directories, empty files,
+    /// and metadata-only copy-ups.
+    #[default]
+    Auto,
+    /// Syncs every regular file and directory copied up,
+    /// including empty files and metadata-only copy-ups.
+    Strict,
+    /// Never syncs the upper layer, even on explicit sync requests.
+    ///
+    /// If a writeback error occurs on the upper filesystem after mounting,
+    /// all subsequent sync requests fail for the lifetime of the mount.
+    Volatile,
+}
+
+impl FsyncMode {
+    /// Returns the canonical `fsync=` option value this mode is spelled with.
+    pub(super) fn to_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Strict => "strict",
+            Self::Volatile => "volatile",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum VerityMode {
     #[default]
     Off,
     On,
     Require,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum FsyncMode {
-    Volatile,
-    #[default]
-    Auto,
-    Strict,
 }
 
 impl MountOptions {
@@ -408,15 +435,12 @@ impl MountOptions {
             warn!("`verity={}`: degrading to verity=off", mode.to_str());
         }
         match self.fsync_mode {
-            Some(FsyncMode::Strict) => {
-                warn!("`fsync=strict`: metadata copy-up is not synced");
-            }
             Some(FsyncMode::Volatile) => {
                 warn!(
                     "`fsync=volatile`: not implemented; durability follows the underlying filesystem"
                 );
             }
-            Some(FsyncMode::Auto) | None => {}
+            Some(FsyncMode::Auto) | Some(FsyncMode::Strict) | None => {}
         }
         if self.is_default_permissions {
             warn!("`default_permissions`: inert; the mount already behaves as requested");
