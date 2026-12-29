@@ -215,9 +215,11 @@ impl ExfatInodeInner {
         )
     }
 
-    fn get_parent_inode(&self) -> Option<Arc<ExfatInode>> {
-        //FIXME: What if parent inode is evicted? How can I find it?
-        self.fs().find_opened_inode(self.parent_hash)
+    fn get_parent_inode(&self) -> Result<Arc<ExfatInode>> {
+        // FIXME: What if parent inode is evicted? How can I find it?
+        self.fs()
+            .find_opened_inode(self.parent_hash)
+            .ok_or_else(|| errno!(EIO, "parent inode is not cached"))
     }
 
     /// Get physical sector id from logical sector id for this Inode.
@@ -338,7 +340,7 @@ impl ExfatInodeInner {
             return Ok(());
         }
 
-        let parent = self.get_parent_inode().unwrap_or_else(|| unimplemented!());
+        let parent = self.get_parent_inode()?;
         let parent_inner = parent.inner.read();
 
         // Need to read the latest dentry set from parent inode.
@@ -1435,7 +1437,7 @@ impl FileOps for ExfatInode {
             }
 
             if dir_cnt <= 1 {
-                let parent_inode = inner.get_parent_inode().unwrap();
+                let parent_inode = inner.get_parent_inode()?;
                 let parent_inner = parent_inode.inner.read();
                 let ino = parent_inner.ino;
                 let type_ = parent_inner.inode_type;
