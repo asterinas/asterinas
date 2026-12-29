@@ -13,7 +13,7 @@ mod socket_addr;
 mod socket_timeout;
 
 pub(crate) use linger_option::LingerOption;
-pub(crate) use message_flags::{RecvFlags, SendFlags};
+pub(crate) use message_flags::{NoFlags, OpFlags, RecvFlags, SendFlags};
 pub(super) use message_header::CControlHeader;
 pub(crate) use message_header::{ControlMessage, MessageHeader};
 pub(super) use port_privilege::check_port_privilege;

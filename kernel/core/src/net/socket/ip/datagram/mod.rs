@@ -240,7 +240,7 @@ impl Socket for DatagramSocket {
         }
 
         let (output, peer_addr) =
-            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), flags, || {
                 self.try_recv(writer, flags)
             })?;
 

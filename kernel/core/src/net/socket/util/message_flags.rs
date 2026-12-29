@@ -22,7 +22,7 @@ bitflags! {
         const MSG_ZEROCOPY  = 0x4000000;
         const MSG_FASTOPEN  = 0x20000000;
 
-        const SUPPORTED     = 0x0;
+        const SUPPORTED     = Self::MSG_DONTWAIT.bits();
     }
 }
 
@@ -48,7 +48,9 @@ bitflags! {
         const MSG_SOCK_DEVMEM  = 0x2000000;
         const MSG_CMSG_CLOEXEC = 0x40000000;
 
-        const SUPPORTED        = RecvFlags::MSG_PEEK.bits() | RecvFlags::MSG_TRUNC.bits();
+        const SUPPORTED        = RecvFlags::MSG_PEEK.bits()
+            | RecvFlags::MSG_TRUNC.bits()
+            | RecvFlags::MSG_DONTWAIT.bits();
     }
 }
 
@@ -64,5 +66,33 @@ impl RecvFlags {
         } else {
             ReceiveBehavior::Recv
         }
+    }
+}
+
+/// The flags of a send or receive operation that affect the operation's
+/// blocking behavior.
+pub(crate) trait OpFlags {
+    /// Returns whether the operation must not block (`MSG_DONTWAIT`).
+    fn is_dontwait(&self) -> bool;
+}
+
+impl OpFlags for SendFlags {
+    fn is_dontwait(&self) -> bool {
+        self.contains(Self::MSG_DONTWAIT)
+    }
+}
+
+impl OpFlags for RecvFlags {
+    fn is_dontwait(&self) -> bool {
+        self.contains(Self::MSG_DONTWAIT)
+    }
+}
+
+/// Represents operations that carry no flags.
+pub(crate) struct NoFlags;
+
+impl OpFlags for NoFlags {
+    fn is_dontwait(&self) -> bool {
+        false
     }
 }

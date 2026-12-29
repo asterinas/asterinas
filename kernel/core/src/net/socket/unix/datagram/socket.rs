@@ -17,7 +17,7 @@ use crate::{
         private::SocketPrivate,
         unix::{CUserCred, UnixSocketAddr, cred::SocketCred, ctrl_msg::AuxiliaryData},
         util::{
-            MessageHeader, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd, SocketAddr,
+            MessageHeader, OpFlags, RecvFlags, RecvOutput, SendFlags, SockShutdownCmd, SocketAddr,
             options::{
                 GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
             },
@@ -94,7 +94,7 @@ impl UnixDatagramSocket {
         reader: &mut dyn MultiRead,
         mut aux_data: AuxiliaryData,
         remote: Option<UnixSocketAddr>,
-        _flags: SendFlags,
+        flags: SendFlags,
         timeout: Option<Duration>,
     ) -> Result<usize> {
         if self.is_write_shutdown.load(Ordering::Relaxed) {
@@ -111,7 +111,7 @@ impl UnixDatagramSocket {
                 .ok_or_else(|| errno!(ENOTCONN, "the socket is not connected"))?
         };
 
-        let res = if self.is_nonblocking() {
+        let res = if self.is_nonblocking() || flags.is_dontwait() {
             queue.try_send(reader, &mut aux_data, &self.local_receiver)
         } else {
             queue.block_send(timeout, || {
@@ -304,7 +304,7 @@ impl Socket for UnixDatagramSocket {
         }
 
         let (output, control_messages, peer_addr) =
-            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), flags, || {
                 self.local_receiver.try_recv(writer, flags)
             })?;
 
