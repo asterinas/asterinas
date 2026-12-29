@@ -109,7 +109,7 @@ impl MountPolicy {
             identity_mode,
             self.settled_uuid_mode(),
             self.xattr_namespace,
-            self.fsync_mode,
+            &self.fsync_mode,
         )
     }
 
@@ -140,6 +140,11 @@ impl MountPolicy {
         self.is_effective_read_only
     }
 
+    /// Returns the effective synchronization policy of this mount.
+    pub(in overlayfs) fn fsync_mode(&self) -> &FsyncMode {
+        &self.fsync_mode
+    }
+
     /// Returns whether the destination inode must be synced during copy-up.
     pub(in overlayfs) fn requires_copyup_sync(&self, mode: CopyUpMode, inode: &dyn Inode) -> bool {
         match self.fsync_mode {
@@ -147,7 +152,7 @@ impl MountPolicy {
                 mode == CopyUpMode::Full && inode.type_().is_regular_file() && inode.size() > 0
             }
             FsyncMode::Strict => matches!(inode.type_(), InodeType::File | InodeType::Dir),
-            FsyncMode::Volatile => inode.type_().is_regular_file(),
+            FsyncMode::Volatile { .. } => false,
         }
     }
 
@@ -212,7 +217,7 @@ impl FsOptionsRecorder {
         identity_mode: IdentityMode,
         uuid_mode: UuidMode,
         xattr_namespace: XattrNamespace,
-        fsync_mode: FsyncMode,
+        fsync_mode: &FsyncMode,
     ) -> String {
         let mut rendered = String::new();
         if self.is_lowerdir_plus_seen {
@@ -234,8 +239,8 @@ impl FsOptionsRecorder {
             Self::push_bare_option(&mut rendered, "userxattr");
         }
         match fsync_mode {
-            FsyncMode::Auto | FsyncMode::Volatile => {}
-            FsyncMode::Strict => {
+            FsyncMode::Auto => {}
+            FsyncMode::Strict | FsyncMode::Volatile { .. } => {
                 Self::push_kv_option(&mut rendered, "fsync", Some(fsync_mode.to_str()));
             }
         }

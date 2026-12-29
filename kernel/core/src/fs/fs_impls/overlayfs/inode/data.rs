@@ -83,6 +83,10 @@ impl OverlayInode {
 
     pub(super) fn sync_impl(&self, mode: SyncMode) -> Result<()> {
         let _guard = self.lock();
+        let fs = self.fs_arc();
+        if fs.policy().fsync_mode().is_volatile() {
+            return fs.check_volatile_upper_errors();
+        }
         let Some(upper) = self.upper.get() else {
             return Ok(());
         };
