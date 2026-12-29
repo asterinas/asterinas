@@ -146,8 +146,10 @@ pub(super) struct GptEntry {
 }
 
 impl GptEntry {
-    fn is_valid(&self) -> bool {
+    fn is_valid(&self, nr_sectors: usize) -> bool {
         self.type_guid != [0; 16]
+            && self.start_lba <= self.end_lba
+            && self.end_lba < nr_sectors as u64
     }
 }
 
@@ -228,6 +230,7 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
         return partitions;
     }
 
+    let nr_sectors = device.metadata().nr_sectors;
     let entries_per_sector = SECTOR_SIZE / entry_size;
     let total_sectors = gpt.nr_partition_entries as usize / entries_per_sector;
     for i in 0..total_sectors {
@@ -238,7 +241,7 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
         for j in 0..entries_per_sector {
             let entry_offset = j * gpt.size_of_partition_entry as usize;
             let entry = GptEntry::from_first_bytes(&buf[entry_offset..entry_offset + entry_size]);
-            if entry.is_valid() {
+            if entry.is_valid(nr_sectors) {
                 partitions.push(Some(PartitionInfo::Gpt(entry)));
             } else {
                 partitions.push(None);
