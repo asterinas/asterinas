@@ -141,10 +141,6 @@ impl ErrorRecord {
     /// Leaves both the record and the observer unchanged.
     /// Repeated checks continue to report the same error
     /// until the observer is updated or a newer error is recorded.
-    #[expect(
-        dead_code,
-        reason = "volatile overlay fsync uses this in the following commit"
-    )]
     pub(crate) fn check(&self, observer: &ErrorObserver) -> Result<()> {
         let value = self.value.load(Ordering::Relaxed);
         if value == observer.0 {
