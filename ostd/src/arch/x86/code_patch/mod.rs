@@ -14,12 +14,17 @@ mod encoding;
 pub(crate) mod macros;
 mod runtime;
 mod slot;
+#[cfg(ktest)]
+mod test;
 
 use alloc::vec::Vec;
 use core::{
     ptr,
     sync::atomic::{self, Ordering},
 };
+
+#[cfg(ktest)]
+pub(super) use test::stage_boot_test_patches;
 
 use crate::code_patch::{CodePatch, PatchWriterGuard, StaticBranchHandle};
 
@@ -163,7 +168,7 @@ unsafe impl Send for Patch {}
 unsafe impl Sync for Patch {}
 
 impl Patch {
-    #[expect(dead_code)]
+    #[cfg_attr(not(ktest), expect(dead_code))]
     #[inline]
     pub(crate) const fn sequence(tag: *const ()) -> Self {
         Self::Sequence { tag }

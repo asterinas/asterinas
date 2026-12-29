@@ -16,6 +16,8 @@
 #[cfg(not(target_arch = "x86_64"))]
 mod fallback;
 mod macros;
+#[cfg(ktest)]
+mod test;
 
 use alloc::vec::Vec;
 use core::{
@@ -127,7 +129,7 @@ impl CodePatch {
 
     /// Builds a boot-sequence [`CodePatch`] for `tag` on `x86_64`.
     #[cfg(target_arch = "x86_64")]
-    #[expect(dead_code)]
+    #[cfg_attr(not(ktest), expect(dead_code))]
     #[inline]
     pub(crate) const fn sequence(tag: *const ()) -> Self {
         Self {
@@ -244,4 +246,12 @@ fn lock_patch_writer() -> PatchWriterGuard {
     let lock = PATCH_WRITER.lock();
     WRITER_TASK.store(task_addr, Ordering::Release);
     PatchWriterGuard { _lock: lock }
+}
+
+#[cfg(all(ktest, target_arch = "x86_64"))]
+pub(crate) use test::WorkerJoinGuard;
+
+#[cfg(all(ktest, target_arch = "x86_64"))]
+pub(crate) fn lock_patch_writer_for_test() -> PatchWriterGuard {
+    lock_patch_writer()
 }

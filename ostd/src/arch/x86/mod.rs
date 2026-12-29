@@ -99,7 +99,18 @@ pub(crate) unsafe fn late_init_on_bsp() {
     kernel::tsc::init_tsc_freq();
     timer::init_on_bsp();
 
-    let boot_patches = alloc::vec::Vec::new();
+    let boot_patches = {
+        #[cfg(ktest)]
+        {
+            let mut patches = alloc::vec::Vec::new();
+            code_patch::stage_boot_test_patches(&mut patches);
+            patches
+        }
+        #[cfg(not(ktest))]
+        {
+            alloc::vec::Vec::new()
+        }
+    };
     // SAFETY: Kernel mapping and heap are active on the BSP before APs start,
     // and modified boot slots are unreachable from asynchronous handlers.
     unsafe { crate::code_patch::apply_boot_patches(&boot_patches) };

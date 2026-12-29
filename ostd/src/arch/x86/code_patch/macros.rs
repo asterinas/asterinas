@@ -8,7 +8,7 @@
 /// [`define_boot_sequence!`]. The replacement sequence must be position-independent (no
 /// external relative branches, calls, or RIP-relative operands). Labels `2` through `6`
 /// are reserved, and slot length must lie in `1..=255`.
-#[expect(unused_macros)]
+#[cfg_attr(not(ktest), expect(unused_macros))]
 macro_rules! sequence_asm_template {
     ($old:literal, $new:literal) => {
         concat!(
@@ -39,7 +39,7 @@ macro_rules! sequence_asm_template {
     };
 }
 
-#[expect(unused_imports)]
+#[cfg_attr(not(ktest), expect(unused_imports))]
 pub(crate) use sequence_asm_template;
 
 /// Defines OSTD-internal boot-only sequence patch keys on `x86_64`.
@@ -87,7 +87,7 @@ pub(crate) use sequence_asm_template;
 ///
 /// [`CodePatch`]: crate::code_patch::CodePatch
 /// [`code_patch::apply_boot_patches`]: crate::code_patch::apply_boot_patches
-#[expect(unused_macros)]
+#[cfg_attr(not(ktest), expect(unused_macros))]
 macro_rules! define_boot_sequence {
     () => {};
     (
@@ -192,7 +192,7 @@ macro_rules! define_boot_sequence {
     };
 }
 
-#[expect(unused_imports)]
+#[cfg_attr(not(ktest), expect(unused_imports))]
 pub(crate) use define_boot_sequence;
 
 #[doc(hidden)]

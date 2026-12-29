@@ -97,6 +97,16 @@ impl SequenceSlot {
         resolve_relative(&self.tag_offset)
     }
 
+    #[cfg(ktest)]
+    pub(super) fn slot_len(&self) -> u8 {
+        self.slot_len
+    }
+
+    #[cfg(ktest)]
+    pub(super) fn repl_len(&self) -> u8 {
+        self.repl_len
+    }
+
     pub(super) fn replace_patch(&self) -> SlotPatch {
         let addr = self.addr();
         let repl_addr = self.repl();

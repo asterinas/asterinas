@@ -57,6 +57,9 @@ pub(super) unsafe fn apply_runtime_slot_patches(
         return 0;
     }
 
+    #[cfg(ktest)]
+    super::test::on_before_park_cpus();
+
     // SAFETY: Caller holds `_writer` (validating sleepable task context and writer
     // serialization) and upholds slot validity and exclusion from trap/IPI/patcher paths,
     // while `prepare_sorted_slot_patches` verified non-overlapping 5-byte ranges.
@@ -122,6 +125,8 @@ fn park_cpu_for_patch() {
         core::hint::spin_loop();
     }
     super::serialize_local_pipeline();
+    #[cfg(ktest)]
+    super::test::record_remote_park();
 }
 
 struct ReleaseCpusGuard;
@@ -139,4 +144,9 @@ impl Drop for ReleaseCpusGuard {
     fn drop(&mut self) {
         RELEASE_CPUS.store(true, Ordering::Release);
     }
+}
+
+#[cfg(ktest)]
+pub(super) fn is_quiescent_for_test() -> bool {
+    crate::cpu::num_cpus() <= 1 || RELEASE_CPUS.load(Ordering::Acquire)
 }
