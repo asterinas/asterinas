@@ -82,7 +82,18 @@ impl OverlayInode {
     }
 
     pub(super) fn sync_impl(&self, mode: SyncMode) -> Result<()> {
-        self.real_object().real_inode().sync(mode)
+        let _guard = self.lock();
+        let Some(upper) = self.upper.get() else {
+            return Ok(());
+        };
+        if upper.real_inode().type_().is_directory() {
+            return upper.real_inode().sync(mode);
+        }
+        // A metadata-only upper entry keeps its data in a lower, which is never synced here.
+        if mode == SyncMode::Data && !self.has_upper_data() {
+            return Ok(());
+        }
+        upper.real_inode().sync(mode)
     }
 
     pub(super) fn read_link_impl(&self) -> Result<SymbolicLink> {
