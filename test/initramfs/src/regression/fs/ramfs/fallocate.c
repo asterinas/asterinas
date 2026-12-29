@@ -243,6 +243,31 @@ FN_TEST(punch_hole_boundaries)
 }
 END_TEST()
 
+FN_TEST(fallocate_keep_size_updates_times)
+{
+	int fd = TEST_SUCC(open("/tmp/ramfs_fallocate", O_RDWR | O_TRUNC));
+	struct stat old_st, st;
+
+	TEST_SUCC(ftruncate(fd, 8192));
+	TEST_SUCC(fstat(fd, &old_st));
+	sleep(1);
+	TEST_SUCC(fallocate(fd, FALLOC_FL_KEEP_SIZE, 8192, 4096));
+	TEST_RES(fstat(fd, &st), st.st_size == 8192 &&
+					 st.st_mtime > old_st.st_mtime &&
+					 st.st_ctime > old_st.st_ctime);
+
+	old_st = st;
+	sleep(1);
+	TEST_SUCC(fallocate(fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0,
+			    4096));
+	TEST_RES(fstat(fd, &st), st.st_size == 8192 &&
+					 st.st_mtime > old_st.st_mtime &&
+					 st.st_ctime > old_st.st_ctime);
+
+	TEST_SUCC(close(fd));
+}
+END_TEST()
+
 FN_SETUP(remove_file)
 {
 	CHECK(unlink("/tmp/ramfs_fallocate"));

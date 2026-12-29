@@ -382,6 +382,11 @@ impl InodeMeta {
         self.ctime = time;
     }
 
+    pub(crate) fn set_mtime_ctime(&mut self, time: Duration) {
+        self.set_mtime(time);
+        self.set_ctime(time);
+    }
+
     pub(crate) fn inc_nlinks(&mut self) {
         self.nlinks += 1;
     }
@@ -829,8 +834,7 @@ impl RamInode {
         let now = now();
         let mut self_meta = self.metadata.lock();
         self_meta.dec_size();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self_meta.set_mtime_ctime(now);
         drop(self_meta);
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
@@ -899,12 +903,12 @@ impl RamInode {
         let mut self_meta = self.metadata.lock();
         self_meta.dec_size();
         self_meta.dec_nlinks();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self_meta.set_mtime_ctime(now);
         drop(self_meta);
         let mut target_meta = target.metadata.lock();
         target_meta.dec_nlinks();
         target_meta.dec_nlinks();
+        target_meta.set_ctime(now);
 
         Ok(true)
     }
@@ -948,8 +952,7 @@ impl RamInode {
 
         let now = now();
         let mut inode_meta = self.metadata.lock();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        inode_meta.set_mtime_ctime(now);
         inode_meta.inc_size();
         if type_ == InodeType::Dir {
             inode_meta.inc_nlinks();
@@ -1002,8 +1005,7 @@ impl RamInode {
 
         let now = now();
         let mut inode_meta = self.metadata.lock();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
+        inode_meta.set_mtime_ctime(now);
         inode_meta.inc_size();
 
         Ok(new_inode)
@@ -1023,12 +1025,10 @@ impl RamInode {
         let mut page_cache = self.inner.as_file().unwrap().lock();
         let mut inode_meta = self.metadata.lock();
         let file_size = inode_meta.size;
+        inode_meta.set_mtime_ctime(now());
         if file_size == new_size {
             return Ok(());
         }
-        let now = now();
-        inode_meta.set_mtime(now);
-        inode_meta.set_ctime(now);
 
         if new_size > file_size {
             inode_meta.resize(new_size);
@@ -1041,6 +1041,25 @@ impl RamInode {
         }
 
         Ok(())
+    }
+
+    fn punch_hole(&self, offset: usize, len: usize) -> Result<()> {
+        let page_cache = self.inner.as_file().unwrap().lock();
+        let file_size = self.size();
+        if offset >= file_size {
+            return Ok(());
+        }
+        let end = file_size.min(offset + len);
+        let aligned_offset = offset.align_up(PAGE_SIZE);
+        let aligned_end = end.align_down(PAGE_SIZE);
+
+        // Preserve data outside the hole in partial boundary pages.
+        if aligned_end <= aligned_offset {
+            return page_cache.fill_zeros(offset..end);
+        }
+        page_cache.fill_zeros(offset..aligned_offset)?;
+        page_cache.fill_zeros(aligned_end..end)?;
+        page_cache.evict_range(aligned_offset..aligned_end)
     }
 }
 
@@ -1100,8 +1119,7 @@ impl FileOps for RamInode {
                 let new_size = offset + write_len;
                 let should_expand_size = new_size > file_size;
                 let new_size_aligned = new_size.align_up(BLOCK_SIZE);
-                inode_meta.set_mtime(now);
-                inode_meta.set_ctime(now);
+                inode_meta.set_mtime_ctime(now);
                 if should_expand_size {
                     inode_meta.size = new_size;
                     inode_meta.blocks = new_size_aligned / BLOCK_SIZE;
@@ -1313,8 +1331,7 @@ impl Inode for RamInode {
         drop(self_dir);
 
         let mut self_meta = self.metadata.lock();
-        self_meta.set_mtime(now);
-        self_meta.set_ctime(now);
+        self_meta.set_mtime_ctime(now);
         self_meta.inc_size();
 
         Ok(())
@@ -1578,35 +1595,21 @@ impl Inode for RamInode {
                 if new_size > self.size() {
                     self.resize_impl(new_size)?;
                 }
-                Ok(())
             }
             FallocMode::AllocateKeepSize => {
                 // Do nothing
-                Ok(())
             }
-            FallocMode::PunchHoleKeepSize => {
-                let page_cache = self.inner.as_file().unwrap().lock();
-                let file_size = self.size();
-                if offset >= file_size {
-                    return Ok(());
-                }
-                let end = file_size.min(offset + len);
-                let aligned_offset = offset.align_up(PAGE_SIZE);
-                let aligned_end = end.align_down(PAGE_SIZE);
-
-                // Preserve data outside the hole in partial boundary pages.
-                if aligned_end <= aligned_offset {
-                    return page_cache.fill_zeros(offset..end);
-                }
-                page_cache.fill_zeros(offset..aligned_offset)?;
-                page_cache.fill_zeros(aligned_end..end)?;
-                page_cache.evict_range(aligned_offset..aligned_end)
+            FallocMode::PunchHoleKeepSize => self.punch_hole(offset, len)?,
+            _ => {
+                return Err(errno!(
+                    EOPNOTSUPP,
+                    "fallocate with the specified flags is not supported"
+                ));
             }
-            _ => Err(errno!(
-                EOPNOTSUPP,
-                "fallocate with the specified flags is not supported"
-            )),
         }
+
+        self.metadata.lock().set_mtime_ctime(now());
+        Ok(())
     }
 
     fn extension(&self) -> &Extension {
@@ -1621,7 +1624,9 @@ impl Inode for RamInode {
         flags: XattrSetFlags,
     ) -> Result<()> {
         RamXattr::check_file_type_for_xattr(self.typ)?;
-        self.xattr.set(name, value_reader, flags)
+        self.xattr.set(name, value_reader, flags)?;
+        self.metadata.lock().set_ctime(now());
+        Ok(())
     }
 
     fn get_xattr(&self, name: XattrName, value_writer: &mut VmWriter) -> Result<usize> {
@@ -1639,7 +1644,9 @@ impl Inode for RamInode {
 
     fn remove_xattr(&self, _self_dentry: &Dentry, name: XattrName) -> Result<()> {
         RamXattr::check_file_type_for_xattr(self.typ)?;
-        self.xattr.remove(name)
+        self.xattr.remove(name)?;
+        self.metadata.lock().set_ctime(now());
+        Ok(())
     }
 }
 
@@ -1702,8 +1709,7 @@ impl DirChange {
         if self.new_type == Some(InodeType::Dir) {
             meta.inc_nlinks();
         }
-        meta.set_mtime(now);
-        meta.set_ctime(now);
+        meta.set_mtime_ctime(now);
     }
 }
 
