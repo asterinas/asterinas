@@ -188,6 +188,24 @@ impl DrmSourceRect {
     }
 }
 
+impl DrmCrtcRect {
+    fn right(&self) -> i64 {
+        self.x() as i64 + self.width() as i64
+    }
+
+    fn bottom(&self) -> i64 {
+        self.y() as i64 + self.height() as i64
+    }
+
+    /// Returns whether `other` is fully contained within `self`.
+    pub(crate) fn contains_rect(&self, other: &Self) -> bool {
+        self.x() <= other.x()
+            && self.y() <= other.y()
+            && other.right() <= self.right()
+            && other.bottom() <= self.bottom()
+    }
+}
+
 /// An unsigned 16.16 source coordinate or extent in framebuffer pixels.
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct DrmFixedPoint(u32);
