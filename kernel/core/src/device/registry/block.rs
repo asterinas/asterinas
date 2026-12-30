@@ -138,6 +138,12 @@ impl Device for BlockFile {
 // devise a better strategy to eliminate the unnecessary intermediate `Box`.
 struct OpenBlockFile(Arc<dyn BlockDevice>);
 
+fn block_device_size(nr_sectors: usize) -> Result<usize> {
+    nr_sectors
+        .checked_mul(SECTOR_SIZE)
+        .ok_or_else(|| Errno::EOVERFLOW.into())
+}
+
 impl FileOps for OpenBlockFile {
     fn read_at(
         &self,
@@ -150,7 +156,7 @@ impl FileOps for OpenBlockFile {
             return Ok(0);
         }
 
-        let device_size = self.0.metadata().nr_sectors * SECTOR_SIZE;
+        let device_size = block_device_size(self.0.metadata().nr_sectors)?;
         if offset >= device_size {
             return Ok(0);
         }
@@ -171,7 +177,7 @@ impl FileOps for OpenBlockFile {
             return Ok(0);
         }
 
-        let device_size = self.0.metadata().nr_sectors * SECTOR_SIZE;
+        let device_size = block_device_size(self.0.metadata().nr_sectors)?;
         if offset >= device_size {
             return Err(errno!(
                 ENOSPC,
@@ -209,7 +215,7 @@ impl PerOpenFileOps for OpenBlockFile {
     }
 
     fn seek_end(&self) -> Result<Option<usize>> {
-        Ok(Some(self.0.metadata().nr_sectors * SECTOR_SIZE))
+        Ok(Some(block_device_size(self.0.metadata().nr_sectors)?))
     }
 
     fn ioctl(&self, _path: &Path, raw_ioctl: RawIoctl) -> Result<i32> {
@@ -226,7 +232,7 @@ impl PerOpenFileOps for OpenBlockFile {
                 Ok(0)
             }
             cmd @ BlkGetSize64 => {
-                let size = (self.0.metadata().nr_sectors * SECTOR_SIZE) as u64;
+                let size = block_device_size(self.0.metadata().nr_sectors)? as u64;
                 cmd.write(&size)?;
                 Ok(0)
             }
@@ -268,3 +274,31 @@ pub(super) fn lookup(id: DeviceId) -> Option<Arc<dyn Device>> {
 // TODO: Merge the two mapping tables, one is here and the other is in the block component.
 // Maintaining two mapping tables is undesirable due to duplication and (potential) inconsistency.
 static DEVICE_REGISTRY: Mutex<BTreeMap<u32, Arc<dyn Device>>> = Mutex::new(BTreeMap::new());
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn block_device_size_handles_representable_counts() {
+        assert_eq!(block_device_size(0).unwrap(), 0);
+        assert_eq!(block_device_size(2).unwrap(), 2 * SECTOR_SIZE);
+
+        let max_sectors = usize::MAX / SECTOR_SIZE;
+        assert_eq!(
+            block_device_size(max_sectors).unwrap(),
+            max_sectors * SECTOR_SIZE
+        );
+    }
+
+    #[ktest]
+    fn block_device_size_rejects_overflow() {
+        let nr_sectors = usize::MAX / SECTOR_SIZE + 1;
+        assert_eq!(
+            block_device_size(nr_sectors).unwrap_err().error(),
+            Errno::EOVERFLOW
+        );
+    }
+}
