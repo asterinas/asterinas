@@ -12,7 +12,6 @@ use smoltcp::{
 
 use super::{
     common::{PhyProcessResult, PollPhy, TxPacketWithDst},
-    packet_slice::PacketSlice,
     poll_iface::PollableIfaceMut,
     wire::{
         icmp,
@@ -26,7 +25,10 @@ use crate::{
     ext::Ext,
     iface::poll_iface::IsUnicast,
     packet::{ApplicationLayer, NetworkLayer, RxPacket, TransportLayer, TxPacket},
-    socket::{TcpConnectionBg, TcpProcessResult, UdpProcessResult},
+    socket::{
+        OwnedTcpPacket, TcpConnBecameDead, TcpConnectionBg, TcpPacket, TcpProcessResult, TcpReply,
+        UdpProcessResult,
+    },
     socket_table::{ConnectionKey, ListenerKey, SocketTable},
 };
 
@@ -149,89 +151,76 @@ impl<E: Ext> PollContext<'_, E> {
         }
 
         // Parse the TCP header. Ignore the packet if the header is ill-formed.
-        let (packet, tcp_repr) = tcp::parse(packet, ip_repr, verify_checksum)?;
+        let (payload, tcp) = tcp::parse(packet, ip_repr, verify_checksum)?;
+        let packet = OwnedTcpPacket {
+            ip: ip_repr.clone(),
+            tcp,
+            payload,
+        };
 
-        let (ip_repr, tcp_repr) =
-            self.process_tcp_until_outgoing(ip_repr, &tcp_repr, packet.reader().into())?;
-        self.emit_tcp(phy, &ip_repr, &tcp_repr)
+        let reply = self.process_tcp(TcpPacket::Owned(packet))?;
+        self.emit_tcp_reply(phy, reply)
     }
 
-    fn process_tcp_until_outgoing(
-        &mut self,
-        ip_repr: &IpRepr,
-        tcp_repr: &TcpRepr,
-        payload: PacketSlice<'_>,
-    ) -> Option<(IpRepr, TcpRepr<'static>)> {
-        let (mut ip_repr, mut tcp_repr) = self.process_tcp(ip_repr, tcp_repr, payload)?;
-
-        loop {
-            if !self.iface.context().is_unicast_local(ip_repr.dst_addr()) {
-                return Some((ip_repr, tcp_repr));
-            }
-
-            let payload = PacketSlice::from(tcp_repr.payload);
-            let (new_ip_repr, new_tcp_repr) = self.process_tcp(&ip_repr, &tcp_repr, payload)?;
-            ip_repr = new_ip_repr;
-            tcp_repr = new_tcp_repr;
-        }
-    }
-
-    fn process_tcp(
-        &mut self,
-        ip_repr: &IpRepr,
-        tcp_repr: &TcpRepr,
-        payload: PacketSlice<'_>,
-    ) -> Option<(IpRepr, TcpRepr<'static>)> {
-        // Process packets belonging to existing connections first.
-        // Note that we must do this first because SYN packets may match existing TIME-WAIT
-        // sockets. See comments in `TcpConnectionBg::process` for details.
-        let connection_key = ConnectionKey::new(
+    fn process_tcp(&mut self, packet: TcpPacket<'_>) -> Option<TcpReply> {
+        let (ip_repr, tcp_repr) = packet.headers();
+        let key = ConnectionKey::new(
             ip_repr.dst_addr(),
             tcp_repr.dst_port,
             ip_repr.src_addr(),
             tcp_repr.src_port,
         );
-        if let Some(connection) = self.sockets.lookup_connection(&connection_key) {
-            let (result, became_dead) =
-                connection.process(&mut self.iface, ip_repr, tcp_repr, payload.clone());
-            if *became_dead {
-                self.sockets.remove_dead_tcp_connection(&connection_key);
-            }
 
-            match result {
-                TcpProcessResult::NotProcessed => {}
-                TcpProcessResult::Processed => return None,
-                TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr) => {
-                    return Some((ip_repr, tcp_repr));
-                }
-            }
+        // Process packets belonging to existing connections first.
+        // Note that we must do this first because SYN packets may match existing TIME-WAIT
+        // sockets. See comments in `TcpConnectionBg::process` for details.
+        let result = match self.sockets.lookup_connection(&key) {
+            Some(conn) => conn.process(&mut self.iface, packet),
+            None => (
+                TcpProcessResult::NotProcessed(packet),
+                TcpConnBecameDead::FALSE,
+            ),
+        };
+        self.finish_tcp_process(&key, result)
+    }
+
+    fn finish_tcp_process(
+        &mut self,
+        key: &ConnectionKey,
+        (result, became_dead): (TcpProcessResult<'_>, TcpConnBecameDead),
+    ) -> Option<TcpReply> {
+        if *became_dead {
+            self.sockets.remove_dead_tcp_connection(key);
         }
+
+        let mut packet = match result {
+            TcpProcessResult::Processed(reply) => return reply,
+            TcpProcessResult::NotProcessed(packet) => packet,
+        };
+        let (ip_repr, tcp_repr) = packet.headers();
 
         // Process packets that request to create new connections second.
         if tcp_repr.control == TcpControl::Syn
             && tcp_repr.ack_number.is_none()
             // A closed socket awaiting RST transmission still owns the tuple.
-            && self.sockets.lookup_connection(&connection_key).is_none()
+            && self.sockets.lookup_connection(key).is_none()
+            && let Some(listener) = self
+                .sockets
+                .lookup_listener(&ListenerKey::new(ip_repr.dst_addr(), tcp_repr.dst_port))
         {
-            let listener_key = ListenerKey::new(ip_repr.dst_addr(), tcp_repr.dst_port);
-            if let Some(listener) = self.sockets.lookup_listener(&listener_key) {
-                let (processed, new_tcp_conn) =
-                    listener.process(&mut self.iface, ip_repr, tcp_repr, payload.clone());
-
-                if let Some(tcp_conn) = new_tcp_conn {
-                    let res = self.sockets.insert_connection(tcp_conn);
-                    debug_assert!(res.is_ok());
-                }
-
-                match processed {
-                    TcpProcessResult::NotProcessed => {}
-                    TcpProcessResult::Processed => return None,
-                    TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr) => {
-                        return Some((ip_repr, tcp_repr));
-                    }
-                }
+            let (result, new_conn) = listener.process(&mut self.iface, packet);
+            if let Some(conn) = new_conn {
+                let res = self.sockets.insert_connection(conn);
+                debug_assert!(res.is_ok());
             }
+
+            packet = match result {
+                TcpProcessResult::Processed(reply) => return reply,
+                TcpProcessResult::NotProcessed(packet) => packet,
+            };
         }
+
+        let (ip_repr, tcp_repr) = packet.headers();
 
         // "In no case does receipt of a segment containing RST give rise to a RST in response."
         // See <https://datatracker.ietf.org/doc/html/rfc9293#section-4-1.64>.
@@ -243,9 +232,20 @@ impl<E: Ext> PollContext<'_, E> {
         if reply_repr.ack_number.is_some() {
             // Fix the ACK number, as the payload is kept outside of `TcpRepr`.
             reply_repr.ack_number =
-                Some(tcp_repr.seq_number + tcp_repr.control.len() + payload.len());
+                Some(tcp_repr.seq_number + tcp_repr.control.len() + packet.payload().len());
         }
         Some((ip_repr, reply_repr))
+    }
+
+    fn emit_tcp_reply(
+        &mut self,
+        phy: &dyn PollPhy,
+        (mut ip, mut tcp): TcpReply,
+    ) -> Option<TxPacketWithDst> {
+        while self.iface.context().is_unicast_local(ip.dst_addr()) {
+            (ip, tcp) = self.process_tcp(TcpPacket::Local(&ip, &tcp))?;
+        }
+        self.emit_tcp(phy, &ip, &tcp)
     }
 
     fn parse_and_process_udp(
@@ -483,22 +483,14 @@ impl<E: Ext> PollContext<'_, E> {
                         return None;
                     }
 
+                    let packet = TcpPacket::Local(ip_repr, tcp_repr);
                     if !socket.can_process(tcp_repr.dst_port) {
-                        return this.process_tcp(
-                            ip_repr,
-                            tcp_repr,
-                            PacketSlice::from(tcp_repr.payload),
-                        );
+                        return this.process_tcp(packet);
                     }
 
                     // We cannot call `process_tcp` now because it may cause deadlocks. We will copy
                     // the payload and call `process_tcp` after releasing the socket lock.
-                    let repr: TcpRepr<'static> = TcpRepr {
-                        payload: &[],
-                        ..*tcp_repr
-                    };
-                    deferred = Some((ip_repr.clone(), repr, tcp_repr.payload.to_vec()));
-
+                    deferred = packet.into_owned();
                     None
                 });
 
@@ -510,32 +502,12 @@ impl<E: Ext> PollContext<'_, E> {
                 self.sockets.remove_dead_tcp_connection(&key);
             }
 
-            match (deferred, reply) {
-                (None, None) => (),
-                (Some((ip_repr, tcp_repr, payload)), None) => {
-                    if let Some((ip_repr, tcp_repr)) = self.process_tcp_until_outgoing(
-                        &ip_repr,
-                        &tcp_repr,
-                        PacketSlice::from(payload.as_slice()),
-                    ) {
-                        tx_packet = self.emit_tcp(phy, &ip_repr, &tcp_repr);
-                    }
-                }
-                (None, Some((ip_repr, tcp_repr)))
-                    if !self.iface.context().is_unicast_local(ip_repr.dst_addr()) =>
-                {
-                    tx_packet = self.emit_tcp(phy, &ip_repr, &tcp_repr);
-                }
-                (None, Some((ip_repr, tcp_repr))) => {
-                    if let Some((new_ip_repr, new_tcp_repr)) = self.process_tcp_until_outgoing(
-                        &ip_repr,
-                        &tcp_repr,
-                        PacketSlice::from(tcp_repr.payload),
-                    ) {
-                        tx_packet = self.emit_tcp(phy, &new_ip_repr, &new_tcp_repr);
-                    }
-                }
-                (Some(_), Some(_)) => unreachable!(),
+            let reply = match deferred {
+                Some(packet) => self.process_tcp(TcpPacket::Owned(packet)),
+                None => reply,
+            };
+            if let Some(reply) = reply {
+                tx_packet = self.emit_tcp_reply(phy, reply);
             }
 
             if tx_packet.is_some() {

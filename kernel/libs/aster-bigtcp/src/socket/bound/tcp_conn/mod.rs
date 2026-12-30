@@ -17,6 +17,7 @@ use smoltcp::{
     wire::{IpEndpoint, IpRepr, TcpControl, TcpRepr},
 };
 
+pub(crate) use self::packet::{OwnedTcpPacket, TcpPacket};
 use super::{
     ReceiveBehavior,
     common::{Inner, NeedIfacePoll, Socket, SocketBg},
@@ -37,6 +38,8 @@ use crate::{
     },
     socket_table::ConnectionKey,
 };
+
+mod packet;
 
 pub type TcpConnection<E> = Socket<TcpConnectionInner<E>, E>;
 
@@ -676,26 +679,27 @@ impl<E: Ext> TcpConnectionBg<E> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum TcpProcessResult {
-    NotProcessed,
-    Processed,
-    ProcessedWithReply(IpRepr, TcpRepr<'static>),
+pub(crate) type TcpReply = (IpRepr, TcpRepr<'static>);
+
+pub(crate) enum TcpProcessResult<'a> {
+    Processed(Option<TcpReply>),
+    NotProcessed(TcpPacket<'a>),
 }
 
 impl<E: Ext> TcpConnectionBg<E> {
     /// Tries to process an incoming packet and returns whether the packet is processed.
-    pub(crate) fn process(
+    pub(crate) fn process<'a>(
         self: &Arc<Self>,
         iface: &mut PollableIfaceMut<E>,
-        ip_repr: &IpRepr,
-        tcp_repr: &TcpRepr,
-        payload: PacketSlice<'_>,
-    ) -> (TcpProcessResult, TcpConnBecameDead) {
+        packet: TcpPacket<'a>,
+    ) -> (TcpProcessResult<'a>, TcpConnBecameDead) {
         let mut socket = self.inner.lock();
-
+        let (ip_repr, tcp_repr) = packet.headers();
         if !socket.accepts(iface.context_mut(), ip_repr, tcp_repr) {
-            return (TcpProcessResult::NotProcessed, TcpConnBecameDead::FALSE);
+            return (
+                TcpProcessResult::NotProcessed(packet),
+                TcpConnBecameDead::FALSE,
+            );
         }
 
         // If the socket is in the TIME-WAIT state and a new packet arrives that is a SYN packet
@@ -731,7 +735,10 @@ impl<E: Ext> TcpConnectionBg<E> {
                 .unwrap();
 
             iface.update_next_poll_at_ms(self, PollAt::Ingress);
-            return (TcpProcessResult::NotProcessed, TcpConnBecameDead::TRUE);
+            return (
+                TcpProcessResult::NotProcessed(packet),
+                TcpConnBecameDead::TRUE,
+            );
         }
 
         let old_state = socket.state();
@@ -741,10 +748,7 @@ impl<E: Ext> TcpConnectionBg<E> {
         // to be queued.
         let mut events = SocketEvents::CAN_RECV | SocketEvents::CAN_SEND;
 
-        let result = match socket.process(iface.context_mut(), ip_repr, tcp_repr, payload) {
-            None => TcpProcessResult::Processed,
-            Some((ip_repr, tcp_repr)) => TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr),
-        };
+        let reply = socket.process(iface.context_mut(), ip_repr, tcp_repr, packet.payload());
 
         let (state_events, became_dead) =
             socket.check_state(self, old_state, old_recv_queue, is_rst);
@@ -755,7 +759,7 @@ impl<E: Ext> TcpConnectionBg<E> {
         let poll_at = socket.poll_at(iface.context_mut());
         iface.update_next_poll_at_ms(self, poll_at);
 
-        (result, became_dead)
+        (TcpProcessResult::Processed(reply), became_dead)
     }
 
     /// Tries to generate an outgoing packet and dispatches the generated packet.
@@ -763,9 +767,9 @@ impl<E: Ext> TcpConnectionBg<E> {
         self: &Arc<Self>,
         iface: &mut PollableIfaceMut<E>,
         dispatch: D,
-    ) -> (Option<(IpRepr, TcpRepr<'static>)>, TcpConnBecameDead)
+    ) -> (Option<TcpReply>, TcpConnBecameDead)
     where
-        D: FnOnce(PollableIfaceMut<E>, &IpRepr, &TcpRepr) -> Option<(IpRepr, TcpRepr<'static>)>,
+        D: FnOnce(PollableIfaceMut<E>, &IpRepr, &TcpRepr) -> Option<TcpReply>,
     {
         let mut socket = self.inner.lock();
 
