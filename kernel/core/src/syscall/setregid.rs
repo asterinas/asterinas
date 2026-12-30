@@ -22,7 +22,7 @@ pub(super) fn sys_setregid(rgid: i32, egid: i32, ctx: &Context) -> Result<Syscal
     debug!("rgid = {:?}, egid = {:?}", rgid, egid);
 
     let credentials = ctx.credentials_mut();
-    credentials.set_regid(rgid, egid)?;
+    credentials.set_regid(rgid, egid, ctx)?;
 
     Ok(SyscallReturn::Return(0))
 }

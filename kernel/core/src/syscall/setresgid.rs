@@ -33,7 +33,7 @@ pub(super) fn sys_setresgid(
     debug!("rgid = {:?}, egid = {:?}, sgid = {:?}", rgid, egid, sgid);
 
     let credentials = ctx.credentials_mut();
-    credentials.set_resgid(rgid, egid, sgid)?;
+    credentials.set_resgid(rgid, egid, sgid, ctx)?;
 
     Ok(SyscallReturn::Return(0))
 }

@@ -55,4 +55,15 @@ static inline void drop_capability(int capability)
 	write_cap_data(cap_data);
 }
 
+static inline void drop_effective_capability(int capability)
+{
+	struct __user_cap_data_struct cap_data[2] = {};
+	unsigned int cap_index = capability / 32;
+	uint32_t cap_mask = 1U << (capability % 32);
+
+	read_cap_data(cap_data);
+	cap_data[cap_index].effective &= ~cap_mask;
+	write_cap_data(cap_data);
+}
+
 #endif /* CAPABILITY_H */

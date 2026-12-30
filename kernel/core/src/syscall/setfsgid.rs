@@ -18,7 +18,7 @@ pub(super) fn sys_setfsgid(gid: i32, ctx: &Context) -> Result<SyscallReturn> {
     let old_fsgid = {
         let credentials = ctx.credentials_mut();
         credentials
-            .set_fsgid(fsgid)
+            .set_fsgid(fsgid, ctx)
             .unwrap_or_else(|old_fsgid| old_fsgid)
     };
 
