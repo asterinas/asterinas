@@ -1103,6 +1103,11 @@ impl Path {
         if name.full_name() == xattr::SECURITY_CAPABILITY_XATTR_NAME {
             capable_modify_file_cap(inode.as_ref(), ctx)?;
         } else {
+            match name.namespace() {
+                XattrNamespace::Security => capable_modify_security_xattr(ctx)?,
+                XattrNamespace::System => capable_modify_system_xattr(inode.as_ref(), ctx)?,
+                _ => {}
+            }
             inode.check_permission(Permission::MAY_WRITE)?;
         }
         inode.set_xattr(&self.dentry, name, value_reader, flags)
@@ -1123,6 +1128,11 @@ impl Path {
         if name.full_name() == xattr::SECURITY_CAPABILITY_XATTR_NAME {
             capable_modify_file_cap(inode.as_ref(), ctx)?;
         } else {
+            match name.namespace() {
+                XattrNamespace::Security => capable_modify_security_xattr(ctx)?,
+                XattrNamespace::System => capable_modify_system_xattr(inode.as_ref(), ctx)?,
+                _ => {}
+            }
             inode.check_permission(Permission::MAY_WRITE)?;
         }
         inode.remove_xattr(&self.dentry, name)
@@ -1130,6 +1140,41 @@ impl Path {
 
     // This `impl` block should only contain methods that are inherited from `Inode`.
     // Do not add any unrelated methods.
+}
+
+/// Checks whether the caller may modify an xattr in the `security.*` namespace.
+///
+/// Linux's capability LSM rejects writes to `security.*` names, other than
+/// `security.capability`, unless the caller holds `CAP_SYS_ADMIN`. Reading such
+/// names is not restricted by the capability LSM, so this check applies only to
+/// the write paths.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.12/source/security/commoncap.c#L990>.
+fn capable_modify_security_xattr(ctx: &Context) -> Result<()> {
+    lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+        ctx.thread_local.borrow_user_ns().as_ref(),
+        ctx.posix_thread,
+        CapSet::SYS_ADMIN,
+    ))
+}
+
+/// Checks whether the caller may modify an xattr in the `system.*` namespace.
+///
+/// The VFS leaves `system.*` names to the underlying filesystem. The POSIX ACL
+/// path that handles them requires the inode owner or `CAP_FOWNER`.
+///
+/// Reference: <https://elixir.bootlin.com/linux/v6.12/source/fs/posix_acl.c#L947>.
+fn capable_modify_system_xattr(inode: &dyn Inode, ctx: &Context) -> Result<()> {
+    let metadata = inode.metadata()?;
+    if ctx.posix_thread.credentials().fsuid() == metadata.uid {
+        return Ok(());
+    }
+
+    lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+        ctx.thread_local.borrow_user_ns().as_ref(),
+        ctx.posix_thread,
+        CapSet::FOWNER,
+    ))
 }
 
 fn capable_modify_file_cap(inode: &dyn Inode, ctx: &Context) -> Result<()> {
