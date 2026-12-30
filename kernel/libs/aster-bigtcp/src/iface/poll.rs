@@ -57,34 +57,44 @@ impl<E: Ext> PollContext<'_, E> {
         mut rx_budget: usize,
     ) -> RxBudgetExhausted {
         while rx_budget > 0 {
-            rx_budget -= 1;
+            let reply = if let Some(conn) = self.iface.pop_pending_tcp_rx() {
+                let result = conn.process_deferred(&mut self.iface, &mut rx_budget);
+                let key = *conn.connection_key();
+                drop(conn);
 
-            let rx_packet = match device.receive() {
-                Ok(packet) => packet,
-                Err(NetError::NotReady) => return RxBudgetExhausted::FALSE,
-                Err(err) => {
-                    ostd::error!("failed to receive a network packet: {:?}", err);
-                    break;
-                }
-            };
-
-            let Some(processed) = phy.process(rx_packet, self.iface.context_mut()) else {
-                continue;
-            };
-            let (packet, ip_version) = match processed {
-                PhyProcessResult::Ip(packet) => (packet, None),
-                PhyProcessResult::Ipv4(packet) => (packet, Some(ip::Version::V4)),
-                PhyProcessResult::Ipv6(packet) => (packet, Some(ip::Version::V6)),
-                PhyProcessResult::Tx(packet) => {
-                    if let Err(err) = device.send(packet) {
-                        ostd::error!("failed to send a network packet: {:?}", err);
+                self.finish_tcp_process(&key, result)
+                    .and_then(|reply| self.emit_tcp_reply(phy, reply))
+            } else {
+                let rx_packet = match device.receive() {
+                    Ok(packet) => packet,
+                    Err(NetError::NotReady) => return RxBudgetExhausted::FALSE,
+                    Err(err) => {
+                        ostd::error!("failed to receive a network packet: {:?}", err);
+                        break;
                     }
+                };
+                rx_budget -= 1;
+
+                let Some(processed) = phy.process(rx_packet, self.iface.context_mut()) else {
                     continue;
-                }
+                };
+                let (packet, ip_version) = match processed {
+                    PhyProcessResult::Ip(packet) => (packet, None),
+                    PhyProcessResult::Ipv4(packet) => (packet, Some(ip::Version::V4)),
+                    PhyProcessResult::Ipv6(packet) => (packet, Some(ip::Version::V6)),
+                    PhyProcessResult::Tx(packet) => {
+                        if let Err(err) = device.send(packet) {
+                            ostd::error!("failed to send a network packet: {:?}", err);
+                        }
+                        continue;
+                    }
+                };
+
+                let checksum_caps = self.iface.context().checksum_caps();
+                self.parse_and_process_ip(phy, packet, ip_version, &checksum_caps)
             };
 
-            let checksum_caps = self.iface.context().checksum_caps();
-            if let Some(reply) = self.parse_and_process_ip(phy, packet, ip_version, &checksum_caps)
+            if let Some(reply) = reply
                 && let Some(tx_packet) = phy.dispatch(reply, self.iface.context_mut())
                 && let Err(err) = device.send(tx_packet)
             {
@@ -173,7 +183,7 @@ impl<E: Ext> PollContext<'_, E> {
 
         // Process packets belonging to existing connections first.
         // Note that we must do this first because SYN packets may match existing TIME-WAIT
-        // sockets. See comments in `TcpConnectionBg::process` for details.
+        // sockets. See comments in `TcpConnectionBg::process_one` for details.
         let result = match self.sockets.lookup_connection(&key) {
             Some(conn) => conn.process(&mut self.iface, packet),
             None => (
@@ -464,7 +474,7 @@ impl<E: Ext> PollContext<'_, E> {
         let mut did_something = false;
 
         loop {
-            let Some(socket) = self.iface.pop_pending_tcp() else {
+            let Some(socket) = self.iface.pop_pending_tcp_tx() else {
                 break;
             };
 
@@ -488,8 +498,9 @@ impl<E: Ext> PollContext<'_, E> {
                         return this.process_tcp(packet);
                     }
 
-                    // We cannot call `process_tcp` now because it may cause deadlocks. We will copy
-                    // the payload and call `process_tcp` after releasing the socket lock.
+                    // If the packet is for this socket, `try_lock` would fail while `dispatch`
+                    // holds the lock, so `process_tcp` would defer delivery to a later poll.
+                    // Copy the payload so we can deliver the packet as soon as `dispatch` returns.
                     deferred = packet.into_owned();
                     None
                 });

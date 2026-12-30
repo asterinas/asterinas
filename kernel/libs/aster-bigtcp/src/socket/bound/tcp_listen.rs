@@ -4,7 +4,7 @@ use alloc::{boxed::Box, collections::btree_map::BTreeMap, sync::Arc, vec::Vec};
 
 use aster_softirq::BottomHalfDisabled;
 use ostd::sync::SpinLock;
-use smoltcp::{socket::PollAt, time::Duration, wire::IpEndpoint};
+use smoltcp::{time::Duration, wire::IpEndpoint};
 
 use super::{
     common::{Inner, NeedIfacePoll, Socket, SocketBg},
@@ -121,17 +121,12 @@ impl<E: Ext> TcpListener<E> {
             backlog.connected.pop()?
         };
 
-        let remote_endpoint = {
-            // The lock on `accepted` cannot be locked after locking `self`, otherwise we might get
-            // a deadlock due to inconsistent lock order problems.
-            let mut socket = accepted.0.inner.lock();
+        // `finish_accept()` may sleep. Call it after releasing the backlog lock.
+        accepted.finish_accept();
 
-            socket.listener = None;
-
-            // A queued connection may have been reset, which clears smoltcp's internal endpoint tuple.
-            // Use the saved connection key so that it can still be accepted.
-            accepted.0.connection_key().remote_endpoint()
-        };
+        // A queued connection may have been reset, which clears smoltcp's internal endpoint tuple.
+        // Use the saved connection key so that it can still be accepted.
+        let remote_endpoint = accepted.0.connection_key().remote_endpoint();
 
         Some((accepted, remote_endpoint))
     }
@@ -161,8 +156,7 @@ impl<E: Ext> TcpListener<E> {
             )
         };
 
-        // The lock on `connecting`/`connected` cannot be locked after locking `self`, otherwise we
-        // might get a deadlock due to inconsistent lock order problems.
+        // `reset()` may sleep. Call it after releasing the backlog lock.
         connecting.values().for_each(|socket| socket.reset());
         connected.iter().for_each(|socket| socket.reset());
     }
@@ -248,7 +242,7 @@ impl<E: Ext> TcpListenerBg<E> {
         let old_conn = backlog.connecting.insert(*conn_bg.connection_key(), conn);
         debug_assert!(old_conn.is_none());
 
-        iface.update_next_poll_at_ms(&conn_bg, PollAt::Now);
+        iface.update_next_poll_for_new_connection(&conn_bg);
 
         (result, Some(conn_bg))
     }

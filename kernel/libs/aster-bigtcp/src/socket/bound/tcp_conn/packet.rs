@@ -63,3 +63,9 @@ pub(crate) struct OwnedTcpPacket {
     pub tcp: TcpRepr<'static>,
     pub payload: RxPacket<ApplicationLayer>,
 }
+
+impl OwnedTcpPacket {
+    pub(super) fn memory_usage(&self) -> usize {
+        size_of::<Self>() + self.payload.memory_usage()
+    }
+}
