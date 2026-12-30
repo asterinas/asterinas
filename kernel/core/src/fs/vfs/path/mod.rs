@@ -38,6 +38,7 @@ use crate::{
         Gid, Uid, UserNamespace, credentials::capabilities::CapSet, posix_thread::AsPosixThread,
     },
     security::lsm::hooks as lsm_hooks,
+    thread::Thread,
 };
 
 mod dentry;
@@ -76,15 +77,31 @@ impl Path {
     /// This API is for non-symbolic-link children.
     /// Use [`Self::new_symlink_child`] to create a symbolic link, because a
     /// symbolic link should be created atomically with its target.
-    pub(crate) fn new_child(&self, name: &str, type_: InodeType, mode: InodeMode) -> Result<Self> {
+    pub(crate) fn new_child(
+        &self,
+        name: &str,
+        type_: InodeType,
+        mut mode: InodeMode,
+    ) -> Result<Self> {
         debug_assert_ne!(type_, InodeType::SymLink);
 
         let dir_dentry = self.dentry.as_dir_dentry_or_err()?;
         self.check_dir_entry_mutation()?;
+        // A set-group-ID directory passes its group to its children, and its
+        // set-group-ID bit to its subdirectories, as Linux's `inode_init_owner()`
+        // does.
+        let inherited_gid = self.inherited_group()?;
+        if inherited_gid.is_some() && type_ == InodeType::Dir {
+            mode |= InodeMode::S_ISGID;
+        }
         let new_child_dentry = dir_dentry.create_child(name, || {
             dir_dentry.inode().create(&dir_dentry, name, type_, mode)
         })?;
-        Ok(Self::new(self.mount.clone(), new_child_dentry))
+        let new_child = Self::new(self.mount.clone(), new_child_dentry);
+        if let Some(gid) = inherited_gid {
+            new_child.set_group(gid)?;
+        }
+        Ok(new_child)
     }
 
     /// Creates a new symbolic-link child `Path` in a file system.
@@ -99,12 +116,17 @@ impl Path {
     ) -> Result<Self> {
         let dir_dentry = self.dentry.as_dir_dentry_or_err()?;
         self.check_dir_entry_mutation()?;
+        let inherited_gid = self.inherited_group()?;
         let new_child_dentry = dir_dentry.create_child(name, || {
             dir_dentry
                 .inode()
                 .create_symlink(&dir_dentry, name, target, mode)
         })?;
-        Ok(Self::new(self.mount.clone(), new_child_dentry))
+        let new_child = Self::new(self.mount.clone(), new_child_dentry);
+        if let Some(gid) = inherited_gid {
+            new_child.set_group(gid)?;
+        }
+        Ok(new_child)
     }
 
     /// Looks up a direct child within the current mount.
@@ -128,11 +150,63 @@ impl Path {
     ) -> Result<Self> {
         let dir_dentry = self.dentry.as_dir_dentry_or_err()?;
         self.check_dir_entry_mutation()?;
+        let inherited_gid = self.inherited_group()?;
         let tmp_inode = self
             .inode()
             .create_tmpfile(&self.dentry, mode, hard_linkability)?;
         let tmp_dentry = Dentry::new_anonymous(tmp_inode, &dir_dentry);
-        Ok(Self::new(self.mount.clone(), tmp_dentry))
+        let tmp_path = Self::new(self.mount.clone(), tmp_dentry);
+        if let Some(gid) = inherited_gid {
+            tmp_path.set_group(gid)?;
+        }
+        Ok(tmp_path)
+    }
+
+    /// Returns the group a newly created child inherits from this directory.
+    ///
+    /// A directory with the set-group-ID bit set makes its new children inherit
+    /// its group, as Linux's `inode_init_owner()` does.
+    fn inherited_group(&self) -> Result<Option<Gid>> {
+        if self.mode()?.has_set_gid() {
+            Ok(Some(self.group()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Strips the set-group-ID bit from the mode of a new non-directory child
+    /// when the caller can neither access this directory's group nor use
+    /// `CAP_FSETID`.
+    ///
+    /// This mirrors Linux's `mode_strip_sgid()`, which prevents an unprivileged
+    /// caller from creating a group-executable set-group-ID file in a directory
+    /// whose group they do not belong to.
+    pub(crate) fn strip_sgid_for_new_child(&self, mode: InodeMode) -> Result<InodeMode> {
+        if !mode.contains(InodeMode::S_ISGID)
+            || !mode.contains(InodeMode::S_IXGRP)
+            || !self.mode()?.has_set_gid()
+        {
+            return Ok(mode);
+        }
+        let Some(thread) = Thread::current() else {
+            return Ok(mode);
+        };
+        let Some(posix_thread) = thread.as_posix_thread() else {
+            return Ok(mode);
+        };
+        if posix_thread
+            .credentials()
+            .has_group_for_fs_access(self.group()?)
+            || lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+                UserNamespace::get_init_singleton().as_ref(),
+                posix_thread,
+                CapSet::FSETID,
+            ))
+            .is_ok()
+        {
+            return Ok(mode);
+        }
+        Ok(mode - InodeMode::S_ISGID)
     }
 
     /// Creates a new pseudo `Path`.
@@ -957,8 +1031,13 @@ impl Path {
     pub(crate) fn mknod(&self, name: &str, mode: InodeMode, type_: MknodType) -> Result<Self> {
         let dir_dentry = self.dentry.as_dir_dentry_or_err()?;
         self.check_dir_entry_mutation()?;
+        let inherited_gid = self.inherited_group()?;
         let inner = dir_dentry.mknod(name, mode, type_)?;
-        Ok(Self::new(self.mount.clone(), inner))
+        let new_node = Self::new(self.mount.clone(), inner);
+        if let Some(gid) = inherited_gid {
+            new_node.set_group(gid)?;
+        }
+        Ok(new_node)
     }
 
     /// Links a new name for the `Path`.

@@ -150,8 +150,8 @@ creat03
 creat05
 # creat06
 # creat07
-# creat08
-# creat09
+creat08
+creat09
 
 # delete_module01
 # delete_module02
@@ -879,9 +879,9 @@ mkdirat01
 
 mknod01
 mknod02
-# mknod03
-# mknod04
-# mknod05
+mknod03
+mknod04
+mknod05
 mknod06
 # mknod07
 mknod08
@@ -1054,7 +1054,7 @@ open03
 open07
 # open08
 open09
-# open10
+open10
 # open11
 # open12
 # open13
@@ -1065,7 +1065,7 @@ open15
 openat01
 # openat02
 # openat03
-# openat04
+openat04
 
 # openat201
 # openat202

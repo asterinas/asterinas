@@ -23,10 +23,7 @@ pub(super) fn sys_mknodat(
 ) -> Result<SyscallReturn> {
     let path_name = ctx.user_space().read_cstring(path_addr, MAX_FILENAME_LEN)?;
     let fs_ref = ctx.thread_local.borrow_fs();
-    let inode_mode = {
-        let mask_mode = mode & !fs_ref.umask().get();
-        InodeMode::from_bits_truncate(mask_mode)
-    };
+    let inode_mode = InodeMode::from_bits_truncate(mode);
     let inode_type = InodeType::from_raw_mode(mode)?;
     debug!(
         "dirfd = {}, path = {:?}, inode_mode = {:?}, inode_type = {:?}, dev = {}",
@@ -42,6 +39,9 @@ pub(super) fn sys_mknodat(
             .lookup_unresolved_no_follow(&fs_path)?
             .into_parent_and_filename()?
     };
+    let inode_mode = InodeMode::from_bits_truncate(
+        dir_path.strip_sgid_for_new_child(inode_mode)?.bits() & !fs_ref.umask().get(),
+    );
 
     match inode_type {
         InodeType::File => {

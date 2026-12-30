@@ -36,14 +36,14 @@ pub(super) fn sys_openat(
         let fs_path = FsPath::from_fd_at(dirfd, path.as_ref(), EmptyPathStr::Reject)?;
 
         let fs_ref = ctx.thread_local.borrow_fs();
-        let mask_mode = mode & !fs_ref.umask().get();
 
         let path_resolver = fs_ref.resolver().read();
         do_open(
             &path_resolver,
             &fs_path,
             flags,
-            InodeMode::from_bits_truncate(mask_mode),
+            InodeMode::from_bits_truncate(mode),
+            fs_ref.umask().get(),
         )?
     };
 
@@ -81,11 +81,12 @@ fn do_open(
     fs_path: &FsPath,
     flags: u32,
     mode: InodeMode,
+    umask: u16,
 ) -> Result<Arc<dyn FileLike>> {
     let open_args = OpenArgs::from_flags_and_mode(flags, mode)?;
 
     if open_args.is_tmpfile() {
-        return do_open_tmpfile(path_resolver, fs_path, &open_args);
+        return do_open_tmpfile(path_resolver, fs_path, &open_args, umask);
     }
 
     let lookup_res = if open_args.follow_tail_link() {
@@ -110,7 +111,13 @@ fn do_open(
             }
 
             let (parent, tail_name) = result.into_parent_and_basename();
-            let new_path = parent.new_child(&tail_name, InodeType::File, open_args.inode_mode)?;
+            let inode_mode = InodeMode::from_bits_truncate(
+                parent
+                    .strip_sgid_for_new_child(open_args.inode_mode)?
+                    .bits()
+                    & !umask,
+            );
+            let new_path = parent.new_child(&tail_name, InodeType::File, inode_mode)?;
             fs::vfs::notify::on_create(&parent, || tail_name.clone());
 
             // Don't check access mode for newly created file.
@@ -129,6 +136,7 @@ fn do_open_tmpfile(
     path_resolver: &PathResolver,
     fs_path: &FsPath,
     open_args: &OpenArgs,
+    umask: u16,
 ) -> Result<Arc<dyn FileLike>> {
     let dir_path = if open_args.follow_tail_link() {
         path_resolver.lookup(fs_path)?
@@ -144,7 +152,13 @@ fn do_open_tmpfile(
     } else {
         HardLinkability::Linkable
     };
-    let tmpfile_path = dir_path.create_tmpfile(open_args.inode_mode, hard_linkability)?;
+    let inode_mode = InodeMode::from_bits_truncate(
+        dir_path
+            .strip_sgid_for_new_child(open_args.inode_mode)?
+            .bits()
+            & !umask,
+    );
+    let tmpfile_path = dir_path.create_tmpfile(inode_mode, hard_linkability)?;
 
     Ok(Arc::new(InodeHandle::new_unchecked_access(
         tmpfile_path,
