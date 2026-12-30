@@ -3,7 +3,13 @@
 use ostd::mm::VmIo;
 
 use crate::{
-    fs::file::file_table::{RawFileDesc, get_file_fast},
+    fs::{
+        file::{
+            InodeHandle,
+            file_table::{RawFileDesc, get_file_fast},
+        },
+        procfs,
+    },
     prelude::*,
     process::{
         Pgid, Pid, PidFile, kill, kill_group,
@@ -131,13 +137,18 @@ fn get_target_from_pidfd(
             let mut file_table = ctx.thread_local.borrow_file_table_mut();
             let file = get_file_fast!(&mut file_table, pidfd.try_into()?);
 
-            // FIXME: On Linux, a pidfd can be also obtained by opening a `/proc/pid` directory.
-            // Reference: <https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html>
-            let Some(pid_file) = file.downcast_ref::<PidFile>() else {
+            // A pidfd is either a `PidFile` or a `/proc/<pid>` directory descriptor.
+            let process = if let Some(pid_file) = file.downcast_ref::<PidFile>() {
+                pid_file.process_opt()
+            } else if let Some(inode_handle) = file.downcast_ref::<InodeHandle>()
+                && procfs::is_pid_dir_inode(inode_handle.path().inode())
+            {
+                procfs::process_of_pid_dir_inode(inode_handle.path().inode())
+            } else {
                 return Err(errno!(EBADF, "the file is not a PID file"));
             };
 
-            let Some(process) = pid_file.process_opt() else {
+            let Some(process) = process else {
                 return Err(errno!(ESRCH, "the target process has been reaped"));
             };
 
