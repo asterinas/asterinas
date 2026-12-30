@@ -22,6 +22,7 @@ use crate::gem::object::DrmGemObject;
 
 pub(crate) mod mmap_offset;
 pub mod object;
+pub(crate) mod prime;
 pub mod shmem;
 
 /// Operations provided by a GEM-capable DRM driver.

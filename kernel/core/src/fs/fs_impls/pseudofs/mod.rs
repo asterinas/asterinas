@@ -241,6 +241,11 @@ impl PseudoInode {
             is_anon: type_ == InodeType::Unknown,
         }
     }
+
+    fn with_size(mut self, size: usize) -> Self {
+        self.metadata.get_mut().size = size;
+        self
+    }
 }
 
 impl FileOps for PseudoInode {

@@ -47,6 +47,14 @@ impl DrmFile {
                 self.check_gem_ioctl_access(DrmIoctlAccess::RENDER_ALLOW)?;
                 self.drm_gem_close(cmd)
             }
+            cmd @ PrimeHandleToFd => {
+                self.check_gem_ioctl_access(DrmIoctlAccess::RENDER_ALLOW)?;
+                self.drm_prime_handle_to_fd(cmd)
+            }
+            cmd @ PrimeFdToHandle => {
+                self.check_gem_ioctl_access(DrmIoctlAccess::RENDER_ALLOW)?;
+                self.drm_prime_fd_to_handle(cmd)
+            }
             cmd @ ModeCreateDumb => {
                 self.check_gem_ioctl_access(DrmIoctlAccess::empty())?;
                 self.drm_mode_create_dumb(cmd)
@@ -204,7 +212,9 @@ mod ioctl_defs {
 
     use crate::{
         ioctl::{
-            gem::{DrmGemClose, DrmModeCreateDumb, DrmModeDestroyDumb, DrmModeMapDumb},
+            gem::{
+                DrmGemClose, DrmModeCreateDumb, DrmModeDestroyDumb, DrmModeMapDumb, DrmPrimeHandle,
+            },
             general::{DrmAuth, DrmGetCap, DrmUnique, DrmVersion},
             kms::{
                 DrmModeCreateBlob, DrmModeCrtc, DrmModeDestroyBlob, DrmModeFbCmd,
@@ -226,6 +236,8 @@ mod ioctl_defs {
     pub(super) type AuthMagic               = ioc!(DRM_IOCTL_AUTH_MAGIC,                b'd', 0x11, InData<DrmAuth>);
     pub(super) type SetMaster               = ioc!(DRM_IOCTL_SET_MASTER,                b'd', 0x1e, NoData);
     pub(super) type DropMaster              = ioc!(DRM_IOCTL_DROP_MASTER,               b'd', 0x1f, NoData);
+    pub(super) type PrimeHandleToFd         = ioc!(DRM_IOCTL_PRIME_HANDLE_TO_FD,        b'd', 0x2d, InOutData<DrmPrimeHandle>);
+    pub(super) type PrimeFdToHandle         = ioc!(DRM_IOCTL_PRIME_FD_TO_HANDLE,        b'd', 0x2e, InOutData<DrmPrimeHandle>);
     pub(super) type ModeCreateDumb          = ioc!(DRM_IOCTL_MODE_CREATE_DUMB,          b'd', 0xb2, InOutData<DrmModeCreateDumb>);
     pub(super) type ModeMapDumb             = ioc!(DRM_IOCTL_MODE_MAP_DUMB,             b'd', 0xb3, InOutData<DrmModeMapDumb>);
     pub(super) type ModeDestroyDumb         = ioc!(DRM_IOCTL_MODE_DESTROY_DUMB,         b'd', 0xb4, InOutData<DrmModeDestroyDumb>);
