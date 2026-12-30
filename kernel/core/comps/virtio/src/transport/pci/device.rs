@@ -115,6 +115,13 @@ impl VirtioTransport for VirtioPciModernTransport {
             .unwrap()
     }
 
+    fn config_generation(&self) -> Option<u32> {
+        let generation = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, config_generation)
+            .read_once()
+            .unwrap();
+        Some(u32::from(generation))
+    }
+
     fn device_config_mem(&self) -> Option<IoMem> {
         let offset = self.device_cfg.offset() as usize;
         let length = self.device_cfg.length() as usize;
@@ -239,7 +246,21 @@ impl VirtioTransport for VirtioPciModernTransport {
         &mut self,
         func: Box<IrqCallbackFunction>,
     ) -> Result<(), VirtioTransportError> {
-        let (_, irq) = self.msix_manager.config_msix_irq();
+        let (vector, irq) = self.msix_manager.config_msix_irq();
+
+        // Set the MSI-X vector for configuration changes and read it back
+        // to confirm that the device accepted it.
+        let config_vector = field_ptr!(&self.common_cfg, VirtioPciCommonCfg, config_msix_vector);
+        config_vector
+            .write_once(&vector)
+            .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+        let assigned = config_vector
+            .read_once()
+            .map_err(|_| VirtioTransportError::DeviceStatusError)?;
+        if assigned != vector {
+            return Err(VirtioTransportError::DeviceStatusError);
+        }
+
         irq.on_active(func);
         Ok(())
     }

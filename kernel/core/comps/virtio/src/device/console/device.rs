@@ -120,6 +120,8 @@ impl ConsoleDevice {
 
         // Register IRQ callbacks.
         let mut transport = device.transport.lock();
+        // Register the configuration callback first to avoid a reference cycle on failure.
+        transport.register_cfg_callback(Box::new(config_space_change))?;
         let handle_console_input = {
             // FIXME: This callback captures a strong `Arc`, creating a reference cycle.
             let device = device.clone();
@@ -130,7 +132,6 @@ impl ConsoleDevice {
             Box::new(handle_console_input),
             false,
         )?;
-        transport.register_cfg_callback(Box::new(config_space_change))?;
         transport.finish_init();
         drop(transport);
 

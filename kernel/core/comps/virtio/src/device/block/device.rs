@@ -2,8 +2,8 @@
 
 use alloc::{boxed::Box, collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use core::{
-    fmt::Debug,
-    sync::atomic::{AtomicU32, Ordering},
+    fmt::{self, Debug},
+    sync::atomic::{AtomicU32, AtomicUsize, Ordering},
 };
 
 use aster_block::{
@@ -17,8 +17,9 @@ use ostd::{
     arch::trap::TrapFrame,
     debug, info,
     mm::{PAGE_SIZE, VmIo, dma::DmaStream},
-    sync::SpinLock,
+    sync::{Mutex, SpinLock},
 };
+use spin::Once;
 
 use super::{BlockFeatures, VirtioBlockConfig};
 use crate::{
@@ -98,6 +99,32 @@ impl BlockDevice {
         Ok(())
     }
 
+    /// Installs the interrupt callback that queues [`Self::refresh_capacity`].
+    pub fn init_capacity_work(&self, schedule_fn: impl Fn() + Send + Sync + 'static) {
+        self.device
+            .schedule_capacity_fn
+            .call_once(|| Box::new(schedule_fn));
+        // Catch notifications missed during initialization before scanning partitions.
+        self.refresh_capacity();
+    }
+
+    /// Refreshes the cached capacity in task context.
+    pub fn refresh_capacity(&self) {
+        let device = &self.device;
+        // A second worker can start while the first is running. Serialize
+        // sampling and publication without disabling preemption.
+        let transport = device.transport.lock();
+        match device.config_manager.capacity_sectors(transport.as_ref()) {
+            Ok(capacity) => device
+                .nr_sectors
+                .store(capacity as usize, Ordering::Relaxed),
+            Err(err) => {
+                drop(transport);
+                ostd::warn!("failed to refresh virtio-blk capacity: {:?}", err);
+            }
+        }
+    }
+
     /// Dequeues a `BioRequest` from the software staging queue and
     /// processes the request.
     pub fn handle_requests(&self) {
@@ -124,7 +151,7 @@ impl aster_block::BlockDevice for BlockDevice {
     fn metadata(&self) -> BlockDeviceMeta {
         BlockDeviceMeta {
             max_nr_segments_per_bio: self.queue.max_nr_segments_per_bio(),
-            nr_sectors: self.device.config_manager.capacity_sectors(),
+            nr_sectors: self.device.nr_sectors.load(Ordering::Relaxed),
         }
     }
 
@@ -141,16 +168,28 @@ impl aster_block::BlockDevice for BlockDevice {
     }
 }
 
-#[derive(Debug)]
 struct DeviceInner {
     config_manager: ConfigManager<VirtioBlockConfig>,
+    // Capacity changes independently of other metadata. Avoid reading device
+    // registers on every I/O by updating this snapshot on configuration changes.
+    nr_sectors: AtomicUsize,
+    schedule_capacity_fn: Once<Box<dyn Fn() + Send + Sync>>,
     features: BlockFeatures,
     queue: SpinLock<VirtQueue>,
-    transport: SpinLock<DeviceTransport>,
+    transport: Mutex<DeviceTransport>,
     block_requests: Arc<DmaStream>,
     block_responses: Arc<DmaStream>,
     id_allocator: SyncIdAlloc,
     submitted_requests: SpinLock<BTreeMap<u16, SubmittedRequest>>,
+}
+
+impl Debug for DeviceInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeviceInner")
+            .field("nr_sectors", &self.nr_sectors)
+            .field("features", &self.features)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DeviceInner {
@@ -160,14 +199,14 @@ impl DeviceInner {
     fn init(mut device_transport: DeviceTransport) -> Result<Arc<Self>, VirtioDeviceError> {
         let config_manager = VirtioBlockConfig::new_manager(device_transport.as_ref());
 
-        let config = config_manager.read_config();
-        debug!("virio_blk_config = {:?}", config);
+        let config = config_manager.read_config(device_transport.as_ref())?;
+        debug!("virtio_blk_config = {:?}", config);
 
         let features =
             BlockFeatures::negotiated_with_device(device_transport.read_device_features());
 
         let block_size = if features.contains(BlockFeatures::BLK_SIZE) {
-            config_manager.block_size()
+            config.blk_size as usize
         } else {
             // Fall back to standard sector size SECTOR_SIZE (512 bytes)
             // Reference:
@@ -202,29 +241,39 @@ impl DeviceInner {
 
         let device = Arc::new(Self {
             config_manager,
+            nr_sectors: AtomicUsize::new(config.capacity as usize),
+            schedule_capacity_fn: Once::new(),
             features,
             queue: SpinLock::new(queue),
-            transport: SpinLock::new(device_transport),
+            transport: Mutex::new(device_transport),
             block_requests,
             block_responses,
             id_allocator: SyncIdAlloc::with_capacity(Self::QUEUE_SIZE as usize),
             submitted_requests: SpinLock::new(BTreeMap::new()),
         });
 
-        let cloned_device = device.clone();
-        let handle_irq = move |_: &TrapFrame| {
-            cloned_device.handle_irq();
-        };
+        // Callbacks live in the transport. Do not keep the device alive if
+        // setting up interrupt routing fails partway through initialization.
+        let weak_device = Arc::downgrade(&device);
+        let handle_irq = Box::new(move |_: &TrapFrame| {
+            if let Some(device) = weak_device.upgrade() {
+                device.handle_irq();
+            }
+        });
 
-        let cloned_device = device.clone();
-        let handle_config_change = move |_: &TrapFrame| {
-            cloned_device.handle_config_change();
-        };
+        let weak_device = Arc::downgrade(&device);
+        let handle_config_change = Box::new(move |_: &TrapFrame| {
+            if let Some(device) = weak_device.upgrade()
+                && let Some(schedule_fn) = device.schedule_capacity_fn.get()
+            {
+                schedule_fn();
+            }
+        });
 
         {
             let mut transport = device.transport.lock();
-            transport.register_cfg_callback(Box::new(handle_config_change))?;
-            transport.register_queue_callback(0, Box::new(handle_irq), false)?;
+            transport.register_queue_callback(0, handle_irq, false)?;
+            transport.register_cfg_callback(handle_config_change)?;
             transport.finish_init();
         }
 
@@ -284,10 +333,6 @@ impl DeviceInner {
                 bio.complete(BioStatus::Complete);
             });
         }
-    }
-
-    fn handle_config_change(&self) {
-        info!("block device config space change");
     }
 
     /// Reads data from the device, this function is non-blocking.

@@ -20,7 +20,10 @@ use crate::{
     },
     prelude::*,
     process::signal::{PollHandle, Pollable},
-    thread::kernel_thread::ThreadOptions,
+    thread::{
+        kernel_thread::ThreadOptions,
+        work_queue::{WorkPriority, submit_work_item, work_item::WorkItem},
+    },
     util::{ReadWithLen, ioctl::RawIoctl},
 };
 
@@ -31,13 +34,21 @@ pub(super) fn init_in_first_kthread() {
         }
 
         // Spawn threads for virtio block devices
-        if device.downcast_ref::<VirtIoBlockDevice>().is_some() {
-            let device_clone = device.clone();
+        if let Ok(device) = Arc::downcast::<VirtIoBlockDevice>(device.clone()) {
+            let weak_device = Arc::downgrade(&device);
+            let capacity_work = WorkItem::new(Box::new(move || {
+                if let Some(device) = weak_device.upgrade() {
+                    device.refresh_capacity();
+                }
+            }));
+            device.init_capacity_work(move || {
+                submit_work_item(capacity_work.clone(), WorkPriority::Normal);
+            });
+
             let task_fn = move || {
                 info!("spawn the virtio-block thread");
-                let virtio_block_device = device_clone.downcast_ref::<VirtIoBlockDevice>().unwrap();
                 loop {
-                    virtio_block_device.handle_requests();
+                    device.handle_requests();
                 }
             };
             ThreadOptions::new(task_fn).spawn();

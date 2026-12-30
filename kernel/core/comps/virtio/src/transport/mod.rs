@@ -49,6 +49,12 @@ pub(crate) trait VirtioTransport: Sync + Send + Debug {
     /// Set device status.
     fn write_device_status(&mut self, status: DeviceStatus) -> Result<(), VirtioTransportError>;
 
+    /// Reads the device configuration generation, if supported by the transport.
+    fn config_generation(&self) -> Option<u32> {
+        // Legacy interfaces have no configuration generation counter.
+        None
+    }
+
     /// Get access to the device config memory.
     fn device_config_mem(&self) -> Option<IoMem>;
 
