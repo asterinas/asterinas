@@ -211,7 +211,11 @@ impl<E: Ext> RawTcpSocketExt<E> {
             if let Some(ref listener) = self.listener {
                 let mut backlog = listener.inner.backlog.lock();
                 // This may fail due to race conditions, but it's fine.
-                let _ = backlog.connecting.remove(&this.inner.connection_key);
+                if let Some(mut connection) = backlog.connecting.remove(&this.inner.connection_key)
+                {
+                    // `Inner::on_drop` would try to lock the socket we are processing.
+                    drop(connection.0.take());
+                }
             }
 
             return TcpConnBecameDead::TRUE;
