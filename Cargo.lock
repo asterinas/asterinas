@@ -143,6 +143,7 @@ dependencies = [
  "aster-cmdline",
  "aster-console",
  "aster-device",
+ "aster-dm",
  "aster-framebuffer",
  "aster-fuse",
  "aster-input",
@@ -209,6 +210,18 @@ dependencies = [
  "aster-util",
  "component",
  "device-id",
+ "ostd",
+ "spin",
+]
+
+[[package]]
+name = "aster-dm"
+version = "0.1.0"
+dependencies = [
+ "aster-block",
+ "component",
+ "device-id",
+ "id-alloc",
  "ostd",
  "spin",
 ]
@@ -490,6 +503,7 @@ name = "asterinas"
 version = "0.1.0"
 dependencies = [
  "aster-core",
+ "aster-dm",
  "aster-drm",
  "aster-i8042",
  "aster-simpledrm",
