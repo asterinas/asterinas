@@ -43,6 +43,7 @@ SECTIONS
     # This table is used for recovering from specific exception handling faults
     # occurring at known points in the code.
     # Ref: /ostd/src/ex_table.rs
+    . = ALIGN(8);
     .ex_table               : AT(ADDR(.ex_table) - KERNEL_VMA_OFFSET) {
         __ex_table = .;
         KEEP(*(SORT(.ex_table)))
