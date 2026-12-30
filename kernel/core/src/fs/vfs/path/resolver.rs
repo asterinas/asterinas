@@ -319,9 +319,9 @@ impl PathResolver {
     ///      mountpoint in the parent mount.
     ///    - If the mount has no parent, then the parent is none.
     fn resolve_parent(&self, path: &Path) -> Option<Path> {
-        // Handle pseudo paths
+        // Handle pseudo paths, whose dentries have no parent by construction,
+        // and paths whose parent dentry has already been dropped.
         if !path.is_mount_root() && path.dentry.parent().is_none() {
-            debug_assert!(path.is_pseudo());
             return None;
         }
 
