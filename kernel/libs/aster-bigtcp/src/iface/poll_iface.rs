@@ -14,7 +14,7 @@ use smoltcp::iface::Route;
 
 use crate::{
     ext::Ext,
-    iface::common::TxPacketWithDst,
+    iface::{common::TxPacketWithDst, poll::TxDeviceSaturated},
     packet::{NetworkLayer, TxPacket},
     socket::{NeedIfacePoll, TcpConnectionBg, UdpSocketBg},
 };
@@ -72,7 +72,13 @@ impl<E: Ext> PollableIface<E> {
     }
 
     /// Returns the next poll time.
-    pub(super) fn next_poll_at_ms(&self) -> Option<u64> {
+    pub(super) fn next_poll_at_ms(&mut self, is_tx_saturated: TxDeviceSaturated) -> Option<u64> {
+        if *is_tx_saturated {
+            // The poll can only make progress when we're able to transmit more packets. That's
+            // not the case here.
+            return None;
+        }
+
         self.pending.next_poll_at_ms()
     }
 
@@ -377,6 +383,8 @@ impl<E: Ext> PendingSet<E> {
     }
 
     fn next_poll_at_ms(&self) -> Option<u64> {
+        // Note that only TCP connections can have timers set, so as far as the time to poll is
+        // concerned, we only need to consider TCP connections.
         self.tcp
             .first()
             .map(|first| first.0.poll_key().next_poll_at_ms.load(Ordering::Relaxed))

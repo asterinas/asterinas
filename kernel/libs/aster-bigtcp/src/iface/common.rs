@@ -321,7 +321,7 @@ impl<E: Ext> IfaceCommon<E> {
 
         let mut context = PollContext::new(interface.as_mut(), &sockets, &mut socket_actions);
         let is_rx_exhausted = context.poll_ingress(device, phy, rx_budget);
-        context.poll_egress(device, phy);
+        let is_tx_saturated = context.poll_egress(device, phy);
 
         // Insert new connections and remove dead connections.
         for action in socket_actions.into_iter() {
@@ -336,9 +336,7 @@ impl<E: Ext> IfaceCommon<E> {
             }
         }
 
-        // Note that only TCP connections can have timers set, so as far as the time to poll is
-        // concerned, we only need to consider TCP connections.
-        (interface.next_poll_at_ms(), is_rx_exhausted)
+        (interface.next_poll_at_ms(is_tx_saturated), is_rx_exhausted)
     }
 
     pub(super) fn alloc_buffer_to_dst<D: AnyNetworkDevice>(

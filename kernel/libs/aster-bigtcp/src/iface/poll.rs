@@ -450,17 +450,40 @@ impl<E: Ext> PollContext<'_, E> {
     }
 }
 
+define_boolean_value!(
+    /// Whether the device to send packets has been saturated.
+    #[must_use]
+    pub(super) TxDeviceSaturated
+);
+
 impl<E: Ext> PollContext<'_, E> {
-    pub(super) fn poll_egress(&mut self, device: &mut dyn AnyNetworkDevice, phy: &dyn PollPhy) {
-        self.dispatch_tcp(device, phy);
+    pub(super) fn poll_egress(
+        &mut self,
+        device: &mut dyn AnyNetworkDevice,
+        phy: &dyn PollPhy,
+    ) -> TxDeviceSaturated {
+        let mut can_send = device.can_send();
+
+        self.dispatch_tcp(device, phy, &mut can_send);
 
         self.dispatch_udp_local(phy);
 
-        self.dispatch_udp_out(device, phy);
+        self.dispatch_udp_out(device, phy, &mut can_send);
+
+        if can_send {
+            TxDeviceSaturated::FALSE
+        } else {
+            TxDeviceSaturated::TRUE
+        }
     }
 
-    fn dispatch_tcp(&mut self, device: &mut dyn AnyNetworkDevice, phy: &dyn PollPhy) {
-        while device.can_send() {
+    fn dispatch_tcp(
+        &mut self,
+        device: &mut dyn AnyNetworkDevice,
+        phy: &dyn PollPhy,
+        can_send: &mut bool,
+    ) {
+        while *can_send {
             let (did_something, packet) = self.do_dispatch_tcp(phy);
 
             if let Some(packet) = packet
@@ -474,6 +497,8 @@ impl<E: Ext> PollContext<'_, E> {
             if !did_something {
                 break;
             }
+
+            *can_send = device.can_send();
         }
     }
 
@@ -577,8 +602,13 @@ impl<E: Ext> PollContext<'_, E> {
         }
     }
 
-    fn dispatch_udp_out(&mut self, device: &mut dyn AnyNetworkDevice, phy: &dyn PollPhy) {
-        while device.can_send() {
+    fn dispatch_udp_out(
+        &mut self,
+        device: &mut dyn AnyNetworkDevice,
+        phy: &dyn PollPhy,
+        can_send: &mut bool,
+    ) {
+        while *can_send {
             let Some(mut packet) = self.iface.pop_pending_udp_out() else {
                 break;
             };
@@ -600,6 +630,8 @@ impl<E: Ext> PollContext<'_, E> {
                 ostd::error!("failed to send a network packet: {:?}", err);
                 break;
             }
+
+            *can_send = device.can_send();
         }
     }
 }
