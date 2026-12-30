@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use aster_bigtcp::iface::ScheduleNextPoll;
+use aster_bigtcp::iface::{NeedPollerWakeup, ScheduleNextPoll};
 use ostd::sync::WaitQueue;
 
 pub(in crate::net) struct PollScheduler {
@@ -34,18 +34,24 @@ impl PollScheduler {
 }
 
 impl ScheduleNextPoll for PollScheduler {
-    fn schedule_next_poll(&self, poll_at: Option<u64>) {
+    fn schedule_next_poll(&self, poll_at: Option<u64>) -> NeedPollerWakeup {
         let Some(new_instant) = poll_at else {
             self.next_poll_at_ms
                 .store(Self::UNSCHEDULED, Ordering::Relaxed);
-            return;
+            return NeedPollerWakeup::FALSE;
         };
 
         let old_instant = self.next_poll_at_ms.load(Ordering::Relaxed);
         self.next_poll_at_ms.store(new_instant, Ordering::Relaxed);
 
         if new_instant < old_instant {
-            self.polling_wait_queue.wake_all();
+            NeedPollerWakeup::TRUE
+        } else {
+            NeedPollerWakeup::FALSE
         }
+    }
+
+    fn wake_poller(&self) {
+        self.polling_wait_queue.wake_all();
     }
 }

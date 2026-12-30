@@ -32,7 +32,7 @@ use crate::{
     errors::BindError,
     ext::Ext,
     iface::{
-        ScheduleNextPoll,
+        NeedPollerWakeup, ScheduleNextPoll,
         poll::RxBudgetExhausted,
         poll_iface::IsUnicast,
         wire::{ip, udp},
@@ -301,9 +301,11 @@ impl<E: Ext> IfaceCommon<E> {
         phy: &dyn PollPhy,
         rx_budget: usize,
     ) -> RxBudgetExhausted {
-        let (next_poll, is_rx_exhausted) = self.do_poll(device, phy, rx_budget);
+        let (should_wake_poller, is_rx_exhausted) = self.do_poll(device, phy, rx_budget);
         device.notify_poll_end();
-        self.sched_poll.schedule_next_poll(next_poll);
+        if *should_wake_poller {
+            self.sched_poll.wake_poller();
+        }
         is_rx_exhausted
     }
 
@@ -312,7 +314,7 @@ impl<E: Ext> IfaceCommon<E> {
         device: &mut dyn AnyNetworkDevice,
         phy: &dyn PollPhy,
         rx_budget: usize,
-    ) -> (Option<u64>, RxBudgetExhausted) {
+    ) -> (NeedPollerWakeup, RxBudgetExhausted) {
         let mut interface = self.interface();
         interface.context_mut().now = get_network_timestamp();
 
@@ -336,7 +338,9 @@ impl<E: Ext> IfaceCommon<E> {
             }
         }
 
-        (interface.next_poll_at_ms(is_tx_saturated), is_rx_exhausted)
+        let next_poll = interface.next_poll_at_ms(is_tx_saturated);
+        let should_wake_poller = self.sched_poll.schedule_next_poll(next_poll);
+        (should_wake_poller, is_rx_exhausted)
     }
 
     pub(super) fn alloc_buffer_to_dst<D: AnyNetworkDevice>(
