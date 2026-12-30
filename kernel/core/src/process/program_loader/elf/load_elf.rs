@@ -462,6 +462,13 @@ fn init_aux_vec(
         aux_vec.set(AuxKey::AT_BASE, ldso_base as u64);
     }
 
+    // TODO: Set `AT_MINSIGSTKSZ` on the other architectures.
+    #[cfg(target_arch = "riscv64")]
+    aux_vec.set(
+        AuxKey::AT_MINSIGSTKSZ,
+        crate::arch::signal::max_signal_frame_size() as u64,
+    );
+
     Ok(aux_vec)
 }
 

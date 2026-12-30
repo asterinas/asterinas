@@ -46,6 +46,9 @@ pub(crate) enum AuxKey {
     AT_EXECFN = 31, /* filename of program */
     AT_SYSINFO = 32,
     AT_SYSINFO_EHDR = 33, /* the start address of the page containing the VDSO */
+
+    /* 34...50 not used */
+    AT_MINSIGSTKSZ = 51, /* minimal stack size for signal delivery */
 }
 
 impl AuxKey {

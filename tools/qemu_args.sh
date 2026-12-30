@@ -146,7 +146,7 @@ if [ "$1" = "riscv" ]; then
     fi
 
     QEMU_ARGS="\
-        -cpu rv64,svpbmt=true,zkr=true \
+        -cpu rv64,svpbmt=true,zkr=true,v=true,vlen=256 \
         -machine virt \
         -m ${MEM:-8G} \
         -smp ${SMP:-1} \
