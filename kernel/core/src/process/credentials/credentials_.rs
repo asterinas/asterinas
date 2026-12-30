@@ -186,7 +186,15 @@ impl Credentials_ {
             return Ok(());
         }
 
-        self.set_resuid(None, Some(uid), None, ctx)
+        if uid == self.ruid() || uid == self.suid() {
+            self.set_resuid_unchecked(None, Some(uid), None);
+            return Ok(());
+        }
+
+        Err(errno!(
+            EPERM,
+            "the new UID must match the real or saved UID"
+        ))
     }
 
     pub(super) fn set_reuid(
@@ -411,7 +419,15 @@ impl Credentials_ {
             return Ok(());
         }
 
-        self.set_resgid(None, Some(gid), None, ctx)
+        if gid == self.rgid() || gid == self.sgid() {
+            self.set_resgid_unchecked(None, Some(gid), None);
+            return Ok(());
+        }
+
+        Err(errno!(
+            EPERM,
+            "the new GID must match the real or saved GID"
+        ))
     }
 
     pub(super) fn set_regid(
