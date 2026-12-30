@@ -24,7 +24,7 @@ fi
 XKB_DATA="/run/current-system/sw/share/X11/xkb"
 MODULE_PATH="/run/current-system/sw/lib/xorg/modules"
 
-nohup Xorg :0 vt1 \
+nohup strace -tt -T -y -e trace=ioctl -o /var/log/xorg-ioctl.log -- Xorg :0 vt1 \
   -modulepath "$MODULE_PATH" \
   -xkbdir "$XKB_DATA" \
   -logverbose 0 \

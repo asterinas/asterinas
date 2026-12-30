@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-pub(crate) mod timer;
+pub mod timer;
 
 /// A trait that can abstract clocks which have the ability to read time,
 /// and has a fixed resolution.
