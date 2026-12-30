@@ -52,7 +52,7 @@ pub(crate) enum IpcControlCmd {
     SEM_GETNCNT = 14,
     SEM_GETZCNT = 15,
     SEM_SETVAL = 16,
-    // SEM_SETALL = 17,
+    SEM_SETALL = 17,
 }
 
 #[derive(Debug)]

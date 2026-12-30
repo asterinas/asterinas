@@ -162,6 +162,46 @@ impl SemaphoreSet {
         self.num_sems
     }
 
+    /// Sets the values of all semaphores in the set.
+    pub(crate) fn setall(&self, vals: &[u16], pid: Pid) -> Result<()> {
+        if vals.len() != self.num_sems {
+            return Err(errno!(
+                EINVAL,
+                "the number of values does not match the number of semaphores"
+            ));
+        }
+        for &val in vals {
+            if i32::from(val) > SEMVMX {
+                return Err(errno!(ERANGE, "the semaphore value exceeds SEMVMX"));
+            }
+        }
+
+        let mut inner = self.inner();
+        let (sems, pending_alter, pending_const) = inner.field_mut();
+        for (sem, &val) in sems.iter_mut().zip(vals.iter()) {
+            sem.set_val(i32::from(val));
+            sem.set_latest_modified_pid(pid);
+        }
+
+        let mut wake_queue = LinkedList::new();
+        let mut has_completed_op = wake_const_ops(sems, pending_const, &mut wake_queue);
+        has_completed_op |=
+            update_pending_alter(sems, pending_alter, pending_const, &mut wake_queue);
+
+        for wake_op in wake_queue {
+            if let Some(waker) = wake_op.waker() {
+                waker.wake_up();
+            }
+        }
+
+        self.update_ctime();
+        if has_completed_op {
+            self.update_otime();
+        }
+
+        Ok(())
+    }
+
     pub(crate) fn setval(&self, sem_num: usize, val: i32, pid: Pid) -> Result<()> {
         if !(0..=SEMVMX).contains(&val) {
             return Err(errno!(ERANGE, "the semaphore value exceeds SEMVMX"));
