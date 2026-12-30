@@ -193,9 +193,9 @@ fn parse_ebr(
     offset: u32,
 ) {
     let ebr_sector = start_sector + offset;
-    let mut ebr = device
-        .read_val::<MbrHeader>(ebr_sector as usize * SECTOR_SIZE)
-        .unwrap();
+    let Ok(mut ebr) = device.read_val::<MbrHeader>(ebr_sector as usize * SECTOR_SIZE) else {
+        return;
+    };
     if ebr.entries[0].is_valid() {
         ebr.entries[0].start_sector += ebr_sector;
         partitions.push(Some(PartitionInfo::Mbr(ebr.entries[0])));
