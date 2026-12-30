@@ -81,8 +81,21 @@ impl<'a> DaemonSupervisor<'a> {
         Ok(())
     }
 
-    /// Waits for QEMU while observing managed daemons and termination signals.
-    pub(crate) fn wait_for_qemu(&mut self, qemu: &mut Child) -> Result<ExitStatus, Errno> {
+    /// Waits for QEMU to exit and stops managed daemons before returning its status.
+    ///
+    /// `poll_fn` runs on each polling tick (pass `|| Ok(())` when no monitor is used);
+    /// keep each call brief so signals and daemon exits are observed promptly.
+    /// A nonzero QEMU exit status still returns `Ok`.
+    ///
+    /// On error, the supervisor stops QEMU and all managed daemons before returning:
+    /// a termination signal returns [`Errno::Interrupted`],
+    /// a failed daemon or QEMU wait error returns [`Errno::ExecuteCommand`],
+    /// and errors from `poll_fn` pass through unchanged.
+    pub(crate) fn wait_for_qemu(
+        &mut self,
+        qemu: &mut Child,
+        mut poll_fn: impl FnMut() -> Result<(), Errno>,
+    ) -> Result<ExitStatus, Errno> {
         loop {
             if self.signal.received_signal().is_some() {
                 self.stop_qemu_and_daemons(qemu);
@@ -107,7 +120,7 @@ impl<'a> DaemonSupervisor<'a> {
                 return Ok(status);
             }
 
-            if let Err(errno) = self.reap_exited_daemons() {
+            if let Err(errno) = self.reap_exited_daemons().and_then(|()| poll_fn()) {
                 self.stop_qemu_and_daemons(qemu);
                 return Err(errno);
             }
@@ -117,17 +130,19 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Reaps normally exited daemons and reports abnormal exits.
-    pub(crate) fn reap_exited_daemons(&mut self) -> Result<(), Errno> {
+    fn reap_exited_daemons(&mut self) -> Result<(), Errno> {
         let mut index = 0;
 
         while index < self.running_daemons.len() {
-            let status = self.running_daemons[index].try_wait().map_err(|err| {
-                warn_msg!(
-                    "failed to poll managed QEMU daemon `{}`: {err}",
-                    self.running_daemons[index].executable().display()
-                );
-                Errno::ExecuteCommand
-            })?;
+            let status = self.running_daemons[index]
+                .try_stop_workers_and_reap()
+                .map_err(|err| {
+                    warn_msg!(
+                        "failed to poll managed QEMU daemon `{}`: {err}",
+                        self.running_daemons[index].executable().display()
+                    );
+                    Errno::ExecuteCommand
+                })?;
 
             let Some(status) = status else {
                 index += 1;
@@ -155,7 +170,7 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Stops all managed daemons and releases their runtime state.
-    pub(crate) fn stop_all(&mut self) {
+    fn stop_all(&mut self) {
         for running in &self.running_daemons {
             running.terminate();
         }
@@ -165,7 +180,7 @@ impl<'a> DaemonSupervisor<'a> {
             let mut any_running = false;
 
             for running in &mut self.running_daemons {
-                match running.try_wait() {
+                match running.try_stop_workers_and_reap() {
                     Ok(Some(_)) => {}
                     Ok(None) => any_running = true,
                     Err(err) => {
@@ -185,7 +200,7 @@ impl<'a> DaemonSupervisor<'a> {
         }
 
         for running in &mut self.running_daemons {
-            match running.try_wait() {
+            match running.try_stop_workers_and_reap() {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     warn_msg!(
@@ -208,7 +223,7 @@ impl<'a> DaemonSupervisor<'a> {
     }
 
     /// Stops QEMU and all managed daemons.
-    pub(crate) fn stop_qemu_and_daemons(&mut self, qemu: &mut Child) {
+    fn stop_qemu_and_daemons(&mut self, qemu: &mut Child) {
         stop_qemu(qemu);
         self.stop_all();
     }
@@ -316,6 +331,26 @@ mod tests {
         supervisor.stop_all();
 
         assert!(!process_exists(child_pid));
+    }
+
+    #[test]
+    fn failed_group_leader_does_not_leave_a_worker() {
+        let signal_guard = SignalGuard::install().unwrap();
+        let work_dir = tempdir().unwrap();
+        let daemons = [shell_daemon(
+            "trap '' TERM; sleep 30 & echo $! > worker.pid; exit 1",
+        )];
+        let result = DaemonSupervisor::start(&daemons, work_dir.path(), &signal_guard);
+        assert!(matches!(result, Err(Errno::ExecuteCommand)));
+        let pid = fs::read_to_string(work_dir.path().join("worker.pid")).unwrap();
+        let pid = pid.trim().parse().unwrap();
+        for _ in 0..20 {
+            if !process_exists(pid) {
+                return;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        panic!("worker {pid} survived the daemon");
     }
 
     fn process_exists(pid: i32) -> bool {

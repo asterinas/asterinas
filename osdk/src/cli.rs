@@ -3,27 +3,26 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, ValueEnum, crate_version};
+use linux_bzimage_builder::PayloadEncoding;
 
 use crate::{
     arch::Arch,
     commands::{
-        execute_build_command, execute_debug_command, execute_forwarded_command,
+        self, execute_build_command, execute_debug_command, execute_forwarded_command,
         execute_new_command, execute_profile_command, execute_run_command, execute_test_command,
     },
     config::{
-        Config,
+        Config, Operation,
         manifest::{ProjectType, TomlManifest},
-        scheme::{BootMethod, BootProtocol},
+        scheme::{ActionChoice, BootMethod, BootProtocol},
     },
 };
 
-use linux_bzimage_builder::PayloadEncoding;
-
 pub fn main() {
-    let load_config = |common_args: &CommonArgs| {
+    let load_config_fn = |common_args: &CommonArgs, operation| {
         let manifest = TomlManifest::load();
         let scheme = manifest.get_scheme(common_args.scheme.as_ref());
-        let mut config = Config::new(scheme, common_args);
+        let mut config = Config::new(scheme, common_args, operation);
         config
             .build
             .append_rustflags(&std::env::var("RUSTFLAGS").unwrap_or_default());
@@ -35,29 +34,23 @@ pub fn main() {
 
     match osdk_subcommand {
         OsdkSubcommand::New(args) => execute_new_command(args),
-        OsdkSubcommand::Build(build_args) => {
-            execute_build_command(&load_config(&build_args.common_args), build_args);
+        OsdkSubcommand::Build(args) => {
+            let config = load_config_fn(&args.common_args, Operation::Build(args.action()));
+            execute_build_command(&config, args);
         }
-        OsdkSubcommand::Run(run_args) => {
-            execute_run_command(
-                &load_config(&run_args.common_args),
-                run_args.gdb_server.as_deref(),
-            );
+        OsdkSubcommand::Run(args) => {
+            let config = load_config_fn(&args.common_args, Operation::Launch(ActionChoice::Run));
+            execute_run_command(&config, args.gdb_server.as_deref());
         }
-        OsdkSubcommand::Debug(debug_args) => {
-            execute_debug_command(
-                &load_config(&debug_args.common_args).run.build.profile,
-                debug_args,
-            );
+        OsdkSubcommand::RunPrebuilt(args) => commands::execute_run_prebuilt_command(args),
+        OsdkSubcommand::Debug(args) => execute_debug_command(args),
+        OsdkSubcommand::Profile(args) => {
+            let config = load_config_fn(&args.common_args, Operation::Build(ActionChoice::Run));
+            execute_profile_command(&config.run.build.profile, args);
         }
-        OsdkSubcommand::Profile(profile_args) => {
-            execute_profile_command(
-                &load_config(&profile_args.common_args).run.build.profile,
-                profile_args,
-            );
-        }
-        OsdkSubcommand::Test(test_args) => {
-            execute_test_command(&load_config(&test_args.common_args), test_args);
+        OsdkSubcommand::Test(args) => {
+            let config = load_config_fn(&args.common_args, Operation::Launch(ActionChoice::Test));
+            execute_test_command(&config, args);
         }
         OsdkSubcommand::Check(args) => execute_forwarded_command("check", &args.args, args.ktests),
         OsdkSubcommand::Clippy(args) => {
@@ -90,6 +83,13 @@ pub enum OsdkSubcommand {
     Build(BuildArgs),
     #[command(about = "Run the kernel with a VMM")]
     Run(RunArgs),
+    #[command(
+        about = "Run a prebuilt kernel directly with QEMU without building a project",
+        after_help = "Like `cargo osdk run`, this command treats QEMU exit codes 0 and 33 as success.\n\
+                      For QEMU exits, OSDK returns 1 for guest failure (QEMU code 65) and 2 for an\n\
+                      unknown result, including termination of QEMU by a signal."
+    )]
+    RunPrebuilt(RunPrebuiltArgs),
     #[command(about = "Debug a remote target via GDB")]
     Debug(DebugArgs),
     #[command(about = "Profile a remote GDB debug target to collect stack traces for flame graph")]
@@ -187,6 +187,16 @@ pub struct BuildArgs {
     pub common_args: CommonArgs,
 }
 
+impl BuildArgs {
+    pub(crate) fn action(&self) -> ActionChoice {
+        if self.for_test {
+            ActionChoice::Test
+        } else {
+            ActionChoice::Run
+        }
+    }
+}
+
 #[derive(Debug, Parser)]
 pub struct RunArgs {
     #[arg(
@@ -203,6 +213,98 @@ pub struct RunArgs {
     pub gdb_server: Option<String>,
     #[command(flatten)]
     pub common_args: CommonArgs,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct BootArgs {
+    #[arg(
+        long = "kcmd-args",
+        require_equals = true,
+        help = "Extra or overriding command line arguments for guest kernel",
+        value_name = "ARGS",
+        global = true
+    )]
+    pub kcmd_args: Vec<String>,
+    #[arg(
+        long = "init-args",
+        require_equals = true,
+        help = "Extra command line arguments for init process",
+        value_name = "ARGS",
+        global = true
+    )]
+    pub init_args: Vec<String>,
+    #[arg(long, help = "Path of initramfs", value_name = "PATH", global = true)]
+    pub initramfs: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct QemuArgs {
+    #[arg(
+        long = "qemu-exe",
+        help = "The QEMU executable file",
+        value_name = "FILE",
+        global = true
+    )]
+    pub exe: Option<PathBuf>,
+    #[arg(
+        long = "qemu-args",
+        require_equals = true,
+        help = "Extra arguments or overriding arguments for running QEMU",
+        value_name = "ARGS",
+        global = true
+    )]
+    pub args: Vec<String>,
+    #[arg(
+        long = "qemu-with-daemon",
+        require_equals = true,
+        help = "Host daemon to run alongside QEMU, replacing manifest daemons",
+        value_name = "COMMAND",
+        global = true
+    )]
+    pub daemons: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub(crate) struct RunPrebuiltArgs {
+    #[arg(
+        long,
+        help = "Kernel file to load directly with QEMU",
+        value_name = "PATH"
+    )]
+    pub kernel: PathBuf,
+    #[command(flatten)]
+    pub boot: BootArgs,
+    #[arg(
+        long,
+        help = "Ignore kernel and init arguments from the manifest, including the selected scheme"
+    )]
+    pub no_default_boot_args: bool,
+    #[arg(
+        long,
+        help = "Boot without the initramfs configured in the manifest",
+        conflicts_with = "initramfs"
+    )]
+    pub no_initramfs: bool,
+    #[arg(
+        long,
+        help = "Path to the OSDK manifest (defaults to OSDK.toml in the current directory, if present)",
+        value_name = "PATH"
+    )]
+    pub manifest_path: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Select a configuration scheme from the OSDK manifest",
+        value_name = "SCHEME"
+    )]
+    pub scheme: Option<String>,
+    #[arg(
+        long,
+        help = "Target architecture for the default QEMU executable",
+        value_name = "ARCH"
+    )]
+    pub target_arch: Option<Arch>,
+    #[command(flatten)]
+    pub qemu: QemuArgs,
 }
 
 #[derive(Debug, Parser)]
@@ -423,24 +525,8 @@ pub struct CommonArgs {
         global = true
     )]
     pub scheme: Option<String>,
-    #[arg(
-        long = "kcmd-args",
-        require_equals = true,
-        help = "Extra or overriding command line arguments for guest kernel",
-        value_name = "ARGS",
-        global = true
-    )]
-    pub kcmd_args: Vec<String>,
-    #[arg(
-        long = "init-args",
-        require_equals = true,
-        help = "Extra command line arguments for init process",
-        value_name = "ARGS",
-        global = true
-    )]
-    pub init_args: Vec<String>,
-    #[arg(long, help = "Path of initramfs", value_name = "PATH", global = true)]
-    pub initramfs: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) boot: BootArgs,
     #[arg(
         long = "boot-method",
         help = "Loader for booting the kernel",
@@ -475,29 +561,8 @@ pub struct CommonArgs {
         global = true
     )]
     pub grub_boot_protocol: Option<BootProtocol>,
-    #[arg(
-        long = "qemu-exe",
-        help = "The QEMU executable file",
-        value_name = "FILE",
-        global = true
-    )]
-    pub qemu_exe: Option<PathBuf>,
-    #[arg(
-        long = "qemu-args",
-        require_equals = true,
-        help = "Extra arguments or overriding arguments for running QEMU",
-        value_name = "ARGS",
-        global = true
-    )]
-    pub qemu_args: Vec<String>,
-    #[arg(
-        long = "qemu-with-daemon",
-        require_equals = true,
-        help = "Host daemon to run alongside QEMU",
-        value_name = "COMMAND",
-        global = true
-    )]
-    pub qemu_daemons: Vec<String>,
+    #[command(flatten)]
+    pub(crate) qemu: QemuArgs,
     #[arg(
         long = "encoding",
         help = "Denote the encoding format for kernel self-decompression",

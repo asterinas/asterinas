@@ -15,6 +15,7 @@ mod commands;
 mod config;
 mod daemon;
 mod error;
+mod qemu;
 mod util;
 
 fn main() {

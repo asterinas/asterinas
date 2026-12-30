@@ -7,9 +7,11 @@ mod debug;
 mod new;
 mod profile;
 mod run;
+mod run_prebuilt;
 mod test;
 mod util;
 
+pub(crate) use self::run_prebuilt::execute_run_prebuilt_command;
 pub use self::{
     build::execute_build_command, debug::execute_debug_command, new::execute_new_command,
     profile::execute_profile_command, run::execute_run_command, test::execute_test_command,

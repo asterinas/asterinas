@@ -77,6 +77,11 @@ impl Scheme {
         }
     }
 
+    /// Inherits unset fields from `from`, copying `work_dir` and skipping `supported_archs`.
+    ///
+    /// Call [`Self::run_and_test_inherit_from_global`] on both `self` and `from`
+    /// beforehand so action-level settings observe the right precedence:
+    /// `self.<action>` -> `self` -> `from.<action>` -> `from`.
     pub fn inherit(&mut self, from: &Self) {
         // Supported archs are not inherited
         inherit_optional!(from, self, .boot);
@@ -84,62 +89,22 @@ impl Scheme {
         inherit_optional!(from, self, .build);
         inherit_optional!(from, self, .run);
         inherit_optional!(from, self, .test);
-        // The inheritance of `work_dir` depends on `qemu`, so
-        // here is a special treatment.
-        if let Some(qemu) = &mut self.qemu {
-            if let Some(from_qemu) = &from.qemu {
-                if qemu.args.is_none() {
-                    qemu.args.clone_from(&from_qemu.args);
-                    self.work_dir.clone_from(&from.work_dir);
-                }
-                if qemu.path.is_none() {
-                    qemu.path.clone_from(&from_qemu.path);
-                    self.work_dir.clone_from(&from.work_dir);
-                }
-                if qemu.log_file.is_none() {
-                    qemu.log_file.clone_from(&from_qemu.log_file);
-                }
-                if qemu.with_daemons.is_none() {
-                    qemu.with_daemons.clone_from(&from_qemu.with_daemons);
-                }
-            }
-        } else {
-            self.qemu.clone_from(&from.qemu);
-            self.work_dir.clone_from(&from.work_dir);
-        }
+        inherit_optional!(from, self, .qemu);
+        self.work_dir.clone_from(&from.work_dir);
     }
 
-    /// Produces a scheme in which `run` and `test` action settings inherit
-    /// from the default settings in the provided scheme.
+    /// Propagates this scheme's top-level defaults into its `run` and `test` actions.
+    ///
+    /// Call at most once per scheme, before [`Self::inherit`];
+    /// calling it again appends duplicate boot arguments.
     pub fn run_and_test_inherit_from_global(&mut self) {
-        let old_scheme = self.clone();
-
-        if let Some(run) = &mut self.run {
-            inherit_optional!(old_scheme, run, .boot);
-            inherit_optional!(old_scheme, run, .grub);
-            inherit_optional!(old_scheme, run, .qemu);
-            inherit_optional!(old_scheme, run, .build);
-        } else {
-            self.run = Some(ActionScheme {
-                boot: self.boot.clone(),
-                grub: self.grub.clone(),
-                qemu: self.qemu.clone(),
-                build: self.build.clone(),
-            });
-        }
-
-        if let Some(test) = &mut self.test {
-            inherit_optional!(old_scheme, test, .boot);
-            inherit_optional!(old_scheme, test, .grub);
-            inherit_optional!(old_scheme, test, .qemu);
-            inherit_optional!(old_scheme, test, .build);
-        } else {
-            self.test = Some(ActionScheme {
-                boot: self.boot.clone(),
-                grub: self.grub.clone(),
-                qemu: self.qemu.clone(),
-                build: self.build.clone(),
-            });
-        }
+        let defaults = ActionScheme {
+            boot: self.boot.clone(),
+            grub: self.grub.clone(),
+            qemu: self.qemu.clone(),
+            build: self.build.clone(),
+        };
+        self.run.get_or_insert_default().inherit(&defaults);
+        self.test.get_or_insert_default().inherit(&defaults);
     }
 }

@@ -5,6 +5,7 @@
 # Global build options.
 TARGET_ARCH ?= x86_64
 BENCHMARK ?= none
+RUN_LINUX_INSTEAD ?= 0
 BOOT_METHOD ?= grub-rescue-iso
 BOOT_PROTOCOL ?= multiboot2
 ENABLE_KVM ?= 1
@@ -136,13 +137,12 @@ CARGO_OSDK := ~/.cargo/bin/cargo-osdk
 
 # Common arguments for `cargo osdk` `build`, `run` and `test` commands.
 CARGO_OSDK_COMMON_ARGS :=
+CARGO_OSDK_KCMD_ARGS := --kcmd-args="console=$(CONSOLE)"
+CARGO_OSDK_KCMD_ARGS += $(foreach arg,$(CMDLINE),--kcmd-args="$(arg)")
 # The build arguments also apply to the `cargo osdk run` command.
 CARGO_OSDK_BUILD_ARGS := --kcmd-args="loglevel=$(LOG_LEVEL)"
 CARGO_OSDK_BUILD_ARGS += --kcmd-args="earlycon"
-CARGO_OSDK_BUILD_ARGS += --kcmd-args="console=$(CONSOLE)"
-ifneq ($(strip $(CMDLINE)),)
-CARGO_OSDK_BUILD_ARGS += $(foreach arg,$(CMDLINE),--kcmd-args="$(arg)")
-endif
+CARGO_OSDK_BUILD_ARGS += $(CARGO_OSDK_KCMD_ARGS)
 CARGO_OSDK_TEST_ARGS :=
 
 ifeq ($(AUTO_TEST), conformance)
@@ -192,8 +192,16 @@ CARGO_OSDK_COMMON_ARGS += --release
 	endif
 endif
 
-# If the BENCHMARK is set, we will run the benchmark in the kernel mode.
 ifneq ($(BENCHMARK), none)
+ifeq ($(RUN_LINUX_INSTEAD), 1)
+ifneq ($(INITRAMFS), on)
+$(error Linux benchmarks require INITRAMFS=on)
+endif
+ifeq ($(NETDEV), none)
+$(error Linux benchmarks require NETDEV=user or NETDEV=tap)
+endif
+endif
+# The Asterinas init shell runs the benchmark script with these arguments.
 CARGO_OSDK_BUILD_ARGS += --init-args="/benchmark/common/bench_runner.sh $(BENCHMARK) asterinas"
 endif
 
@@ -261,10 +269,19 @@ else
 CARGO_OSDK_COMMON_ARGS += --grub-boot-protocol=$(BOOT_PROTOCOL)
 endif
 
-ifeq ($(ENABLE_KVM), 1)
-	ifeq ($(shell [ -e /dev/kvm ] && [ "$$(uname -m)" = "$(TARGET_ARCH)" ] && echo yes),yes)
-	CARGO_OSDK_COMMON_ARGS += --qemu-args="-accel kvm"
-	endif
+# Share only the launch options that both commands accept.
+# Passing all of `CARGO_OSDK_BUILD_ARGS` to `run-prebuilt` would also
+# forward project build and GRUB flags, which it rejects.
+KVM_AVAILABLE := $(shell [ -e /dev/kvm ] && [ "$$(uname -m)" = "$(TARGET_ARCH)" ] && echo yes)
+CARGO_OSDK_RUN_ARGS :=
+ifeq ($(ENABLE_KVM):$(KVM_AVAILABLE), 1:yes)
+CARGO_OSDK_RUN_ARGS += --qemu-args="-accel kvm"
+else ifneq ($(BENCHMARK), none)
+# Benchmark results are comparable only if both guests use KVM.
+# Check at launch so build targets still work without `/dev/kvm`.
+ifneq ($(filter run_kernel,$(MAKECMDGOALS)),)
+$(error Benchmarks require ENABLE_KVM=1, /dev/kvm and a matching host architecture)
+endif
 endif
 
 # Skip GZIP to make encoding and decoding of initramfs faster
@@ -275,18 +292,34 @@ CARGO_OSDK_INITRAMFS_OPTION := --initramfs=$(abspath test/initramfs/build/initra
 endif
 
 ifeq ($(INITRAMFS),on)
-CARGO_OSDK_COMMON_ARGS += $(CARGO_OSDK_INITRAMFS_OPTION)
-endif
-CARGO_OSDK_VIRTIOFSD := ./tools/run_virtiofsd.sh --cache-mode $(VIRTIOFS_CACHE) --work-dir
-ifeq ($(VIRTIOFS),on)
-# Each Make invocation gets an isolated virtio-fs work directory under /tmp.
-VIRTIOFS_WORK_DIR := $(shell mktemp -d -p /tmp asterinas-virtiofs-XXXXXX)
-CARGO_OSDK_COMMON_ARGS += --qemu-with-daemon="$(CARGO_OSDK_VIRTIOFSD) $(VIRTIOFS_WORK_DIR)"
-endif
-ifeq ($(VIRTIOFS_SCRATCH),on)
-CARGO_OSDK_COMMON_ARGS += --qemu-with-daemon="$(CARGO_OSDK_VIRTIOFSD) $(VIRTIOFS_WORK_DIR)/scratch"
+CARGO_OSDK_RUN_ARGS += $(CARGO_OSDK_INITRAMFS_OPTION)
 endif
 
+# The benchmark driver passes `VIRTIOFS_WORK_DIR` on the Make command line once
+# the Linux benchmark's `virtiofsd` socket is ready.
+# A stale environment variable must not suppress daemon startup.
+BENCHMARK_VIRTIOFSD_DIR :=
+ifeq ($(RUN_LINUX_INSTEAD):$(origin VIRTIOFS_WORK_DIR), 1:command line)
+ifneq ($(BENCHMARK), none)
+BENCHMARK_VIRTIOFSD_DIR := $(VIRTIOFS_WORK_DIR)
+endif
+endif
+ifeq ($(BENCHMARK_VIRTIOFSD_DIR),)
+CARGO_OSDK_VIRTIOFSD := ./tools/run_virtiofsd.sh --cache-mode $(VIRTIOFS_CACHE) --work-dir
+ifeq ($(VIRTIOFS),on)
+# The benchmark driver supplies and removes its own directory for Asterinas.
+# Allocate a temporary directory only when the caller did not pass one.
+ifneq ($(origin VIRTIOFS_WORK_DIR),command line)
+VIRTIOFS_WORK_DIR := $(shell mktemp -d -p /tmp asterinas-virtiofs-XXXXXX)
+endif
+CARGO_OSDK_RUN_ARGS += --qemu-with-daemon="$(CARGO_OSDK_VIRTIOFSD) $(VIRTIOFS_WORK_DIR)"
+endif
+ifeq ($(VIRTIOFS_SCRATCH),on)
+CARGO_OSDK_RUN_ARGS += --qemu-with-daemon="$(CARGO_OSDK_VIRTIOFSD) $(VIRTIOFS_WORK_DIR)/scratch"
+endif
+endif
+
+CARGO_OSDK_COMMON_ARGS += $(CARGO_OSDK_RUN_ARGS)
 CARGO_OSDK_BUILD_ARGS += $(CARGO_OSDK_COMMON_ARGS)
 CARGO_OSDK_TEST_ARGS += $(CARGO_OSDK_COMMON_ARGS)
 
@@ -353,16 +386,54 @@ endif
 kernel:
 	@cd kernel && cargo osdk build $(CARGO_OSDK_BUILD_ARGS)
 
-# Build the kernel with an initramfs and then run it
+# Set `RUN_LINUX_INSTEAD=1` to boot Linux instead of the project kernel.
+# Setting `LINUX_KERNEL` alone does not switch guests.
 .PHONY: run_kernel
+ifeq ($(RUN_LINUX_INSTEAD), 1)
+# Never download over a caller's `LINUX_KERNEL`, even if it names the cache path.
+ifeq ($(origin LINUX_KERNEL),undefined)
+LINUX_KERNEL := /opt/linux_binary_cache/vmlinuz
+run_kernel: $(LINUX_KERNEL)
+$(LINUX_KERNEL):
+	@mkdir -p "$(@D)"
+	@./tools/atomic_wget.sh "$@" https://raw.githubusercontent.com/asterinas/linux_binary_cache/8e6e8ad382aac7e605d7a058811d09bce478cd7d/6.16.0/vmlinuz
+endif
+
+LINUX_RUN_ARGS := --manifest-path OSDK.toml --kernel "$$LINUX_KERNEL"
+ifneq ($(BENCHMARK), none)
+# Linux runs `bench_runner.sh` directly as init.
+# Inheriting `sh -l` would put `sh` where the script expects the job name.
+LINUX_RUN_ARGS += --scheme $(if $(filter 1,$(INTEL_TDX)),bench-linux-tdx,bench-linux) \
+	--no-default-boot-args --kcmd-args="console=ttyS0" \
+	--kcmd-args="rdinit=/benchmark/common/bench_runner.sh" \
+	--kcmd-args="mitigations=off" --kcmd-args="hugepages=0" \
+	--kcmd-args="transparent_hugepage=never" --kcmd-args="quiet" \
+	--init-args="$(BENCHMARK)" --init-args="linux"
+else
+LINUX_RUN_ARGS += $(CARGO_OSDK_KCMD_ARGS)
+ifeq ($(INTEL_TDX), 1)
+LINUX_RUN_ARGS += --scheme tdx
+else ifneq ($(SCHEME), "")
+LINUX_RUN_ARGS += --scheme $(SCHEME)
+endif
+endif
+endif
+
 run_kernel: $(CARGO_OSDK)
 ifeq ($(INITRAMFS),on)
 run_kernel: initramfs
 else
 run_kernel: rootfs
 endif
+# Use `exec` so Make waits for OSDK to stop the VM and its daemons.
+# The benchmark driver can reformat the disk as soon as Make returns.
+# Linux needs an explicit `BOOT_METHOD` because `tools/qemu_args.sh` uses it
+# to select firmware even though `run-prebuilt` ignores `boot.method`.
 run_kernel:
-	@cd kernel && cargo osdk run $(CARGO_OSDK_BUILD_ARGS)
+ifeq ($(RUN_LINUX_INSTEAD), 1)
+	@BOOT_METHOD=vmm-direct exec cargo osdk run-prebuilt $(LINUX_RUN_ARGS) $(CARGO_OSDK_RUN_ARGS)
+else
+	@cd kernel && exec cargo osdk run $(CARGO_OSDK_BUILD_ARGS)
 # Check the running status of auto tests from the QEMU log
 ifeq ($(AUTO_TEST), conformance)
 	@tail --lines 100 qemu.log | grep -q "^All conformance tests passed." \
@@ -376,6 +447,7 @@ else ifeq ($(AUTO_TEST), boot)
 else ifeq ($(AUTO_TEST), vsock)
 	@tail --lines 100 qemu.log | grep -q "^Vsock test passed." \
 		|| (echo "Vsock test failed" && exit 1)
+endif
 endif
 
 # Build the Asterinas NixOS ISO installer image
@@ -461,6 +533,7 @@ test:
 	@if [ -n "$(TEST_PACKAGE_NAMES)" ]; then \
 		cargo test $(addprefix -p ,$(TEST_PACKAGE_NAMES)); \
 	fi
+	@env -i PATH="$$PATH" ./test/test_run_kernel.sh
 
 .PHONY: ktest
 ktest: CONSOLE = ttyS0

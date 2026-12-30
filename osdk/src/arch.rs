@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use std::{
+    env,
+    fmt::{self, Display, Formatter},
+    process,
+};
+
 use clap::{ValueEnum, builder::PossibleValue};
-use std::fmt::{self, Display, Formatter};
+
+use crate::{error::Errno, error_msg};
 
 /// Supported architectures.
 ///
@@ -78,23 +85,35 @@ impl Display for Arch {
     }
 }
 
-/// Get the default architecture implied by the host rustc's default architecture.
+/// Returns `OSDK_TARGET_ARCH` or the host architecture reported by `rustc`.
 ///
-/// If the environment variable `OSDK_TARGET_ARCH` is set, use it to determine the default
-/// architecture directly.
+/// Use [`default_arch_with`] when the caller must not invoke `rustc`.
+/// Exits OSDK if `rustc` is missing (when needed)
+/// or if the resolved architecture is unsupported.
 pub fn get_default_arch() -> Arch {
-    if let Ok(arch) = std::env::var("OSDK_TARGET_ARCH") {
-        return match arch.as_str() {
-            "aarch64" => Arch::Aarch64,
-            "riscv64" => Arch::RiscV64,
-            "x86_64" => Arch::X86_64,
-            "loongarch64" => Arch::LoongArch64,
-            _ => panic!(
-                "The environment variable `OSDK_TARGET_ARCH` specifies an unsupported native architecture"
-            ),
-        };
-    };
+    default_arch_with(rustc_host_arch)
+}
 
+/// Returns `OSDK_TARGET_ARCH`, calling `host_arch_fn` only if the variable is unset.
+///
+/// Exits OSDK if the resolved architecture is unsupported
+/// rather than falling back to another default.
+pub(crate) fn default_arch_with(host_arch_fn: impl FnOnce() -> String) -> Arch {
+    let arch = match env::var("OSDK_TARGET_ARCH") {
+        Ok(arch) => arch,
+        Err(env::VarError::NotPresent) => host_arch_fn(),
+        Err(env::VarError::NotUnicode(raw)) => {
+            error_msg!("unsupported target architecture: {raw:?}");
+            process::exit(Errno::ParseMetadata as _);
+        }
+    };
+    Arch::from_str(&arch, false).unwrap_or_else(|err| {
+        error_msg!("unsupported target architecture: {err}");
+        process::exit(Errno::ParseMetadata as _);
+    })
+}
+
+fn rustc_host_arch() -> String {
     let output = crate::util::new_command_checked_exists("rustc")
         .arg("-vV")
         .output()
@@ -102,22 +121,12 @@ pub fn get_default_arch() -> Arch {
     let output =
         std::str::from_utf8(&output.stdout).expect("`rustc -vV` didn't return utf8 output");
 
-    let field = "host: ";
     let host = output
         .lines()
-        .find(|l| l.starts_with(field))
-        .map(|l| &l[field.len()..])
-        .expect("`rustc -vV` didn't give a line for host")
-        .to_string();
-
-    match host.split('-').next() {
-        Some(host_arch) => match host_arch {
-            "aarch64" => Arch::Aarch64,
-            "riscv64gc" => Arch::RiscV64,
-            "x86_64" => Arch::X86_64,
-            "loongarch64" => Arch::LoongArch64,
-            _ => panic!("The host has an unsupported native architecture"),
-        },
-        None => panic!("`rustc -vV` gave a host with unknown format"),
+        .find_map(|line| line.strip_prefix("host: "))
+        .expect("`rustc -vV` didn't give a host target");
+    match host.split('-').next().unwrap() {
+        "riscv64gc" => "riscv64".to_owned(),
+        arch => arch.to_owned(),
     }
 }

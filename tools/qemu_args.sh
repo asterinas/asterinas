@@ -4,13 +4,13 @@
 
 # This script is used to generate QEMU arguments for OSDK.
 # Usage: `qemu_args.sh [scheme]`
-#  - scheme: "normal", "test", "microvm" or "iommu";
+#  - scheme: "normal", "test", "microvm", "iommu", "tdx", "riscv", "aarch64", "bench-linux" or "bench-linux-tdx";
 # Other arguments are configured via environmental variables:
 #  - OVMF: "on" or "off";
 #  - OVMF_DIR: directory containing OVMF.fd, OVMF_VARS.fd and microvm/MICROVM.fd;
 #  - BOOT_METHOD: "vmm-direct", "grub-rescue-iso" or "grub-qcow2";
 #  - BOOT_PROTOCOL: "multiboot", "multiboot2", "pvh", "linux-legacy32", "linux-efi-pe64" or "linux-efi-handover64";
-#  - NETDEV: "user", "tap" or "none" ("none" is not supported by microvm);
+#  - NETDEV: "user", "tap" or "none" ("none" is not supported by microvm or Linux benchmarks);
 #  - QEMU_DISPLAY: QEMU display backend, default is "vnc=0.0.0.0:$VNC_PORT", or "none" to disable it;
 #  - VHOST: "off" or "on";
 #  - VSOCK: "off" or "on";
@@ -202,10 +202,63 @@ if [ "$1" = "aarch64" ]; then
     exit 0
 fi
 
-if [ "$1" = "tdx" ]; then
+BLOCK_FEATURES="disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
+
+if [ "$1" = "tdx" ] || [ "$1" = "bench-linux-tdx" ]; then
     TDX_OBJECT='{ "qom-type": "tdx-guest", "id": "tdx0", "sept-ve-disable": true, "quote-generation-socket": { "type": "vsock", "cid": "1", "port": "4050" } }'
+    # OSDK splits the output into words. Preserve the single quotes so the
+    # JSON object reaches QEMU as one argument.
+    TDX_ARGS="\
+        -nodefaults \
+        -bios ${OVMF_DIR}/OVMF.fd \
+        -cpu host,-kvm-steal-time,pmu=off \
+        -machine q35,kernel-irqchip=split,confidential-guest-support=tdx0 \
+        -object '$TDX_OBJECT' \
+    "
+fi
+
+if [ "$1" = "bench-linux" ] || [ "$1" = "bench-linux-tdx" ]; then
+    if [ "$NETDEV" = "none" ]; then
+        echo "Linux benchmarks require NETDEV=user or NETDEV=tap" >&2
+        exit 1
+    fi
+    # The Linux benchmark mounts ext2 from /dev/vda and configures eth0.
+    # Keep one virtio disk and one NIC, leave the NVMe slot to QEMU, and
+    # omit the extra Asterinas test disks. Only the TDX benchmark needs OVMF.
+    if [ "$1" = "bench-linux-tdx" ]; then
+        PLATFORM_ARGS="$TDX_ARGS -serial stdio"
+    else
+        PLATFORM_ARGS="-machine q35,kernel-irqchip=split -cpu Icelake-Server,-pcid,+x2apic"
+    fi
+    QEMU_ARGS="\
+        --no-reboot \
+        -smp ${SMP:-1} \
+        -m ${MEM:-8G} \
+        $PLATFORM_ARGS \
+        -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,$BLOCK_FEATURES \
+        -drive if=none,format=raw,id=nvme0n1,file=./test/initramfs/build/nvme0n1.img \
+        -device nvme,drive=nvme0n1,serial=nvme0n1 \
+        -device virtio-net-pci,netdev=net01,disable-legacy=on,disable-modern=off$VIRTIO_NET_FEATURES \
+        $NETDEV_ARGS \
+        -nographic \
+    "
+    if [ "$VIRTIOFS" = "on" ]; then
+        echo "[$1] Enabled virtio-fs: tag=$VIRTIOFS_TAG, socket=$VIRTIOFS_SOCKET" 1>&2
+        QEMU_ARGS="$QEMU_ARGS \
+            -object memory-backend-memfd,id=mem0,size=${MEM:-8G},share=on \
+            -numa node,memdev=mem0 \
+            -chardev socket,id=char0,path=$VIRTIOFS_SOCKET \
+            -device vhost-user-fs-pci,chardev=char0,tag=$VIRTIOFS_TAG \
+        "
+    fi
+    echo $QEMU_ARGS
+    exit 0
+fi
+
+if [ "$1" = "tdx" ]; then
     if [ "$INITRAMFS" = "off" ]; then
-        ROOTFS_TDX_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=rootfs,serial=vrootfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off"
+        ROOTFS_TDX_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=rootfs,serial=vrootfs,$BLOCK_FEATURES"
     fi
 
     QEMU_ARGS="\
@@ -214,20 +267,16 @@ if [ "$1" = "tdx" ]; then
         -vga none \
         -nographic \
         -monitor pty \
-        -nodefaults \
-        -bios ${OVMF_DIR}/OVMF.fd \
-        -cpu host,-kvm-steal-time,pmu=off \
-        -machine q35,kernel-irqchip=split,confidential-guest-support=tdx0 \
-        -object '$TDX_OBJECT' \
+        $TDX_ARGS \
         -drive if=none,format=raw,id=x0,file=./test/initramfs/build/ext2.img \
         -drive if=none,format=raw,id=x1,file=./test/initramfs/build/exfat.img \
         -drive if=none,format=raw,id=x2,file=./test/initramfs/build/ltp_dev.img \
         $ROOTFS_DRIVE_ARGS \
         -drive if=none,format=raw,id=x3,file=./test/initramfs/build/ext4.img \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,$BLOCK_FEATURES \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,$BLOCK_FEATURES \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,$BLOCK_FEATURES \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x3,serial=vext4,$BLOCK_FEATURES \
         $ROOTFS_TDX_DEVICE_ARGS \
         -device virtio-net-pci,netdev=net01,disable-legacy=on,disable-modern=off$VIRTIO_NET_FEATURES \
         -device virtio-keyboard-pci,disable-legacy=on,disable-modern=off \
@@ -293,7 +342,7 @@ fi
 
 if [ "$INITRAMFS" = "off" ]; then
     ROOTFS_MICROVM_DEVICE_ARGS="-device virtio-blk-device,drive=rootfs,serial=vrootfs"
-    ROOTFS_Q35_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0xc,drive=rootfs,serial=vrootfs,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA"
+    ROOTFS_Q35_DEVICE_ARGS="-device virtio-blk-pci,bus=pcie.0,addr=0xc,drive=rootfs,serial=vrootfs,$BLOCK_FEATURES$IOMMU_DEV_EXTRA"
 fi
 
 # The virtio-net device needs the net01 backend, which NETDEV=none does not create.
@@ -322,10 +371,10 @@ else
     QEMU_ARGS="\
         $COMMON_QEMU_ARGS \
         -machine q35,kernel-irqchip=split \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x3,serial=vext4,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x6,drive=x0,serial=vext2,$BLOCK_FEATURES$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x7,drive=x1,serial=vexfat,$BLOCK_FEATURES$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x8,drive=x2,serial=vltpdev,$BLOCK_FEATURES$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0x9,drive=x3,serial=vext4,$BLOCK_FEATURES$IOMMU_DEV_EXTRA \
         $ROOTFS_Q35_DEVICE_ARGS \
         -object rng-random,id=rng0,filename=/dev/urandom \
         -device virtio-rng-pci,bus=pcie.0,addr=0x10,disable-legacy=on,disable-modern=off,rng=rng0,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
@@ -347,8 +396,8 @@ if [ "$XFSTESTS_NEEDS_BLOCK_DEVICES" = "true" ]; then
     "
     else
         QEMU_ARGS="$QEMU_ARGS \
-        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=x4,serial=vxfstest,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
-        -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x5,serial=vxfsscratch,disable-legacy=on,disable-modern=off,queue-size=64,num-queues=1,request-merging=off,backend_defaults=off,discard=off,write-zeroes=off,event_idx=off,indirect_desc=off,queue_reset=off$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xa,drive=x4,serial=vxfstest,$BLOCK_FEATURES$IOMMU_DEV_EXTRA \
+        -device virtio-blk-pci,bus=pcie.0,addr=0xb,drive=x5,serial=vxfsscratch,$BLOCK_FEATURES$IOMMU_DEV_EXTRA \
     "
     fi
 elif [ "$EROFSTEST_NEEDS_BLOCK_DEVICES" = "true" ]; then

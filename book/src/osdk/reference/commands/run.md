@@ -3,6 +3,8 @@
 ## Overview
 
 `cargo osdk run` is used to run the kernel with QEMU.
+To boot a prebuilt kernel file without building a project,
+use [`cargo osdk run-prebuilt`](run-prebuilt.md).
 The usage is as follows:
 
 ```bash

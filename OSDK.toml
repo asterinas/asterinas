@@ -48,6 +48,16 @@ boot.method = "grub-qcow2"
 grub.boot_protocol = "linux"
 qemu.args = "$(./tools/qemu_args.sh tdx)"
 
+# The benchmark driver starts `virtiofsd` for Linux when needed.
+# Clear inherited daemons in both schemes so OSDK never starts a second instance.
+[scheme.bench-linux.run.qemu]
+args = "$(./tools/qemu_args.sh bench-linux)"
+with_daemons = []
+
+[scheme.bench-linux-tdx.run.qemu]
+args = "$(./tools/qemu_args.sh bench-linux-tdx)"
+with_daemons = []
+
 [scheme."riscv"]
 supported_archs = ["riscv64"]
 boot.method = "vmm-direct"

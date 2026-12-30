@@ -112,8 +112,8 @@ mod coverage_feature {
             .expect("Failed to wait for QEMU coverage instance");
         let coverage_file = Path::new(&workspace.os_dir()).join("coverage.profraw");
         assert!(
-            coverage_file.exists(),
-            "Coverage file not found; `cargo osdk run --coverage` exited with {}\nstdout:\n{}\nstderr:\n{}",
+            output.status.success() && coverage_file.exists(),
+            "Coverage collection failed; `cargo osdk run --coverage` exited with {}\nstdout:\n{}\nstderr:\n{}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)

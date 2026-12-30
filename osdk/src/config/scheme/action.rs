@@ -162,7 +162,7 @@ impl ActionScheme {
         Action {
             boot: self.boot.unwrap_or_default().finalize(),
             grub: self.grub.unwrap_or_default().finalize(),
-            qemu: self.qemu.unwrap_or_default().finalize(arch),
+            qemu: self.qemu.unwrap_or_default().finalize(|| arch),
             build: self.build.unwrap_or_default().finalize(),
         }
     }

@@ -13,6 +13,22 @@ use std::{
 use assert_cmd::Command;
 use toml::{Table, Value};
 
+/// Process exit codes asserted by OSDK integration tests.
+///
+/// Values match `Errno` in `osdk/src/error.rs`, `check_qemu_exit_status`,
+/// and `clap` usage errors.
+pub(crate) mod exit_code {
+    pub(crate) const SUCCESS: i32 = 0;
+    pub(crate) const GUEST_FAILURE: i32 = 1;
+    pub(crate) const CLI_USAGE: i32 = 2;
+    pub(crate) const UNKNOWN_QEMU_STATUS: i32 = 2;
+    pub(crate) const GET_METADATA: i32 = 3;
+    pub(crate) const PARSE_METADATA: i32 = 5;
+    pub(crate) const EXECUTE_COMMAND: i32 = 6;
+    pub(crate) const EXECUTABLE_NOT_FOUND: i32 = 12;
+    pub(crate) const INTERRUPTED: i32 = 13;
+}
+
 pub fn cargo_osdk<T: AsRef<OsStr>, I: IntoIterator<Item = T> + Copy>(args: I) -> Command {
     let mut command = Command::cargo_bin("cargo-osdk").unwrap();
     command.arg("osdk");

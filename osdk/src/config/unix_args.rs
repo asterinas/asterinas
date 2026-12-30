@@ -2,43 +2,7 @@
 
 //! This module contains utilities for manipulating common Unix command-line arguments.
 
-use std::process;
-
 use indexmap::{IndexMap, IndexSet};
-
-use crate::{error::Errno, error_msg};
-
-/// Split a string of Unix arguments into an array of key-value strings or switches.
-/// Positional arguments are not supported.
-pub fn split_to_kv_array(args: &str) -> Vec<String> {
-    let target = match shlex::split(args) {
-        Some(v) => v,
-        None => {
-            error_msg!("Failed to parse unix args: {:#?}", args);
-            process::exit(Errno::ParseMetadata as _);
-        }
-    };
-
-    // Join the key value arguments as a single element
-    let mut joined = Vec::<String>::new();
-    let mut last_has_value = false;
-    for elem in target {
-        if !elem.starts_with('-')
-            && !last_has_value
-            && let Some(last) = joined.last_mut()
-        {
-            last.push(' ');
-            last.push_str(&shlex::Quoter::new().quote(elem.as_str()).unwrap());
-            last_has_value = true;
-            continue;
-        }
-
-        joined.push(elem);
-        last_has_value = false;
-    }
-
-    joined
-}
 
 /// Apply key-value pairs to an array of strings.
 ///
@@ -179,20 +143,6 @@ pub mod test {
         let args = args.iter().map(ToString::to_string).collect();
         apply_kv_array(&mut array, &args, " ", &["-device"]);
 
-        let expected: Vec<_> = expected.iter().map(ToString::to_string).collect();
-        assert_eq!(expected, array);
-    }
-
-    #[test]
-    fn test_split_kv_array() {
-        let args = "-enable-kvm -object '{ \"qom-type\": \"tdx-guest\", \"id\": \"tdx0\", \"sept-ve-disable\": true, \"quote-generation-socket\": { \"type\": \"vsock\", \"cid\": \"1\", \"port\": \"4050\" } }'";
-
-        let expected = &[
-            "-enable-kvm",
-            "-object '{ \"qom-type\": \"tdx-guest\", \"id\": \"tdx0\", \"sept-ve-disable\": true, \"quote-generation-socket\": { \"type\": \"vsock\", \"cid\": \"1\", \"port\": \"4050\" } }'",
-        ];
-
-        let array = split_to_kv_array(args);
         let expected: Vec<_> = expected.iter().map(ToString::to_string).collect();
         assert_eq!(expected, array);
     }

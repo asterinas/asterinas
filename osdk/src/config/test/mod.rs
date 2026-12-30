@@ -91,3 +91,90 @@ fn parse_quoted_daemon_arguments() {
         ]
     );
 }
+
+#[test]
+fn run_and_test_inherit_qemu_settings_by_field() {
+    let defaults = r#"
+qemu.path = "qemu"
+qemu.with_monitor = true
+qemu.with_daemons = [{ path = "daemon" }]
+qemu.args = "-m 1G"
+run.qemu.args = "-m 2G"
+test.qemu.args = "-m 3G"
+scheme.vm.qemu.args = "-m 4G"
+scheme.vm.run.qemu.args = "-m 5G"
+scheme.vm.run.qemu.with_daemons = []
+scheme.vm.test.qemu.with_monitor = false
+"#;
+    let mut manifest: manifest::TomlManifest = toml::from_str(defaults).unwrap();
+    manifest.default_scheme.work_dir = Some("project".into());
+    manifest.apply_inheritance();
+    for (name, run_args, test_args) in [(None, "-m 2G", "-m 3G"), (Some("vm"), "-m 5G", "-m 4G")] {
+        let scheme = manifest.get_scheme(name);
+        assert_eq!(scheme.work_dir.as_deref(), Some(Path::new("project")));
+        assert_eq!(scheme.qemu.as_ref().unwrap().with_monitor, Some(true));
+        let run = scheme.run.as_ref().unwrap().qemu.as_ref().unwrap();
+        let test = scheme.test.as_ref().unwrap().qemu.as_ref().unwrap();
+        assert_eq!(run.args.as_deref(), Some(run_args));
+        assert_eq!(test.args.as_deref(), Some(test_args));
+        assert_eq!(run.path.as_deref(), Some(Path::new("qemu")));
+        assert_eq!(test.path, run.path);
+        assert_eq!(run.with_monitor, Some(true));
+        assert_eq!(test.with_monitor, Some(name.is_none()));
+        assert_eq!(
+            run.with_daemons.as_ref().unwrap().is_empty(),
+            name.is_some()
+        );
+        assert_eq!(
+            test.with_daemons.as_ref().unwrap()[0].path,
+            Path::new("daemon")
+        );
+    }
+}
+
+#[test]
+fn only_the_selected_action_expands_qemu_args() {
+    use clap::Parser;
+    use scheme::ActionChoice;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut manifest: manifest::TomlManifest = toml::from_str(
+        r#"
+[boot]
+kcmd_args = ["base"]
+[grub]
+grub_mkrescue = "missing-and-unneeded-for-direct-boot"
+[run.qemu]
+args = "$(echo run >> actions; echo -m 1G -net nic)"
+[test.qemu]
+args = "$(echo test >> actions; echo -m 2G -net nic)"
+"#,
+    )
+    .unwrap();
+    manifest.default_scheme.work_dir = Some(tmp.path().to_owned());
+    manifest.apply_inheritance();
+
+    let args = crate::cli::RunArgs::parse_from([
+        "run",
+        "--target-arch",
+        "x86_64",
+        "--qemu-args=-net none",
+    ]);
+    let run = Config::new(
+        &manifest.default_scheme,
+        &args.common_args,
+        Operation::Launch(ActionChoice::Run),
+    );
+    assert_eq!(run.run.qemu.argv(), ["-m", "1G", "-net", "none"]);
+    assert_eq!(run.run.boot.kcmdline, ["base", "--"]);
+    let test = Config::new(
+        &manifest.default_scheme,
+        &args.common_args,
+        Operation::Launch(ActionChoice::Test),
+    );
+    assert_eq!(test.test.qemu.argv(), ["-m", "2G", "-net", "none"]);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("actions")).unwrap(),
+        "run\ntest\n"
+    );
+}
