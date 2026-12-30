@@ -671,7 +671,7 @@ getxattr01
 # inotify09
 # inotify10
 # inotify11
-# inotify12
+inotify12
 # inotify13
 
 # fanotify01

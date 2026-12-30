@@ -82,7 +82,7 @@ impl FsEventPublisher {
 
         let removed = subscribers.len() != orig_len;
         if removed {
-            subscriber.deliver_event(FsEvents::IN_IGNORED, None);
+            subscriber.deliver_event(FsEvents::IN_IGNORED, None, false);
         }
 
         removed
@@ -93,7 +93,7 @@ impl FsEventPublisher {
         let mut subscribers = self.subscribers.write();
 
         for subscriber in subscribers.iter() {
-            subscriber.deliver_event(FsEvents::IN_IGNORED, None);
+            subscriber.deliver_event(FsEvents::IN_IGNORED, None, false);
         }
 
         let num_subscribers = subscribers.len();
@@ -116,7 +116,7 @@ impl FsEventPublisher {
     }
 
     /// Broadcasts an event to all the subscribers of this publisher.
-    pub(crate) fn publish_event(&self, events: FsEvents, name: Option<String>) {
+    pub(crate) fn publish_event(&self, events: FsEvents, name: Option<String>, unlinked: bool) {
         let interesting = self.all_interesting_events.load(Ordering::Relaxed);
         if !interesting.intersects(events) {
             return;
@@ -125,7 +125,7 @@ impl FsEventPublisher {
         let subscribers = self.subscribers.read();
         let mut has_oneshot = false;
         for subscriber in subscribers.iter() {
-            has_oneshot |= subscriber.deliver_event(events, name.clone());
+            has_oneshot |= subscriber.deliver_event(events, name.clone(), unlinked);
         }
         drop(subscribers);
 
@@ -203,7 +203,9 @@ pub(crate) trait FsEventSubscriber: Any + Send + Sync {
     ///
     /// Invariant: This method must not sleep or perform blocking operations. The publisher
     /// may hold a spin lock when calling this method.
-    fn deliver_event(&self, events: FsEvents, name: Option<String>) -> bool;
+    /// `unlinked` is `true` when the event is for a path whose dentry is no
+    /// longer linked (e.g., the inode's link count dropped to zero).
+    fn deliver_event(&self, events: FsEvents, name: Option<String>, unlinked: bool) -> bool;
 
     /// Returns the events that this subscriber is interested in.
     fn interesting_events(&self) -> FsEvents;
@@ -312,9 +314,9 @@ pub(crate) fn on_delete(
         return;
     }
     if inode.type_() == InodeType::Dir {
-        notify_inode_with_name(dir_inode, FsEvents::DELETE | FsEvents::ISDIR, name)
+        notify_inode_with_name(dir_inode, FsEvents::DELETE | FsEvents::ISDIR, name, false)
     } else {
-        notify_inode_with_name(dir_inode, FsEvents::DELETE, name)
+        notify_inode_with_name(dir_inode, FsEvents::DELETE, name, false)
     }
 }
 
@@ -348,7 +350,7 @@ pub(crate) fn on_link(
         return;
     }
     notify_inode(inode, FsEvents::ATTRIB);
-    notify_inode_with_name(dir_inode, FsEvents::CREATE, name);
+    notify_inode_with_name(dir_inode, FsEvents::CREATE, name, false);
 }
 
 /// Notifies that a directory was created.
@@ -360,7 +362,12 @@ pub(crate) fn on_mkdir(dir_path: &Path, name: impl FnOnce() -> String) {
     {
         return;
     }
-    notify_inode_with_name(dir_path.inode(), FsEvents::CREATE | FsEvents::ISDIR, name);
+    notify_inode_with_name(
+        dir_path.inode(),
+        FsEvents::CREATE | FsEvents::ISDIR,
+        name,
+        false,
+    );
 }
 
 /// Notifies that a file was created.
@@ -372,7 +379,7 @@ pub(crate) fn on_create(file_path: &Path, name: impl FnOnce() -> String) {
     {
         return;
     }
-    notify_inode_with_name(file_path.inode(), FsEvents::CREATE, name);
+    notify_inode_with_name(file_path.inode(), FsEvents::CREATE, name, false);
 }
 
 /// Notifies that a file was opened.
@@ -435,7 +442,10 @@ fn notify_parent(path: &Path, mut events: FsEvents) {
 
     let parent = path.parent_within_mount();
     if let Some(parent) = parent {
-        notify_inode_with_name(parent.inode(), events, || path.name());
+        // Linux suppresses child events for marks with `IN_EXCL_UNLINK` once
+        // the child has been unlinked from the directory.
+        let unlinked = !path.dentry().is_linked();
+        notify_inode_with_name(parent.inode(), events, || path.name(), unlinked);
     }
     notify_inode(path.inode(), events);
 }
@@ -447,7 +457,7 @@ fn notify_parent(path: &Path, mut events: FsEvents) {
 /// to all registered subscribers through the inode's publisher.
 fn notify_inode(inode: &Arc<dyn Inode>, events: FsEvents) {
     if let Some(publisher) = inode.fs_event_publisher() {
-        publisher.publish_event(events, None);
+        publisher.publish_event(events, None, false);
     }
 }
 
@@ -455,8 +465,13 @@ fn notify_inode(inode: &Arc<dyn Inode>, events: FsEvents) {
 ///
 /// Similar to `notify_inode`, but includes a name parameter for events that require
 /// child name information (e.g., CREATE, DELETE).
-fn notify_inode_with_name(inode: &Arc<dyn Inode>, events: FsEvents, name: impl FnOnce() -> String) {
+fn notify_inode_with_name(
+    inode: &Arc<dyn Inode>,
+    events: FsEvents,
+    name: impl FnOnce() -> String,
+    unlinked: bool,
+) {
     if let Some(publisher) = inode.fs_event_publisher() {
-        publisher.publish_event(events, Some(name()));
+        publisher.publish_event(events, Some(name()), unlinked);
     }
 }

@@ -390,7 +390,7 @@ impl FileLike for InotifyFile {
                     let Some(subscriber) = entry.subscriber.upgrade() else {
                         continue;
                     };
-                    let mask = subscriber.interesting_events().bits();
+                    let mask = subscriber.watch_mask();
                     let sdev = inode.fs().sb().fsid;
                     writeln!(
                         f,
@@ -470,6 +470,17 @@ impl InotifySubscriber {
         self.wd
     }
 
+    /// Returns the watch mask reported in `/proc/<pid>/fdinfo/<fd>`.
+    ///
+    /// Like Linux's `inotify_mark_user_mask()`, this reports the watched events
+    /// together with `IN_ONESHOT` and `IN_EXCL_UNLINK`, which are stored in the
+    /// inotify mark flags.
+    fn watch_mask(&self) -> u32 {
+        let (interesting, controls) = self.interesting_and_controls();
+        let controls = controls & (InotifyControls::EXCL_UNLINK | InotifyControls::ONESHOT);
+        interesting.bits() | controls.bits()
+    }
+
     /// Loads the interesting events and options atomically.
     fn interesting_and_controls(&self) -> (InotifyEvents, InotifyControls) {
         let flags = self.interesting_and_controls.load(Ordering::Relaxed);
@@ -515,10 +526,16 @@ impl InotifySubscriber {
 
 impl FsEventSubscriber for InotifySubscriber {
     /// Sends FS events to the inotify file.
-    fn deliver_event(&self, event: FsEvents, name: Option<String>) -> bool {
+    fn deliver_event(&self, event: FsEvents, name: Option<String>, unlinked: bool) -> bool {
         let (interesting, options) = self.interesting_and_controls();
 
         if !event.contains(FsEvents::IN_IGNORED) && !is_interesting(interesting, event) {
+            return false;
+        }
+
+        // `IN_EXCL_UNLINK` excludes events on children that are no longer linked
+        // to the watched directory.
+        if unlinked && options.contains(InotifyControls::EXCL_UNLINK) {
             return false;
         }
 
