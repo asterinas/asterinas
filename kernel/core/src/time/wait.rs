@@ -2,7 +2,7 @@
 
 use core::time::Duration;
 
-use ostd::sync::{WaitQueue, Waiter};
+use ostd::sync::{WaitQueue, Waiter, Waker};
 
 use super::{Timer, TimerManager, clocks::JIFFIES_TIMER_MANAGER, timer::Timeout};
 use crate::{
@@ -124,7 +124,6 @@ impl<'a> From<Option<ManagedTimeout<'a>>> for TimeoutExt<'a> {
 }
 
 /// A [`Timeout`] with the associated [`TimerManager`].
-#[derive(Clone)]
 pub(crate) struct ManagedTimeout<'a> {
     timeout: Timeout,
     manager: &'a Arc<TimerManager>,
@@ -148,16 +147,6 @@ impl<'a> ManagedTimeout<'a> {
         self.manager.is_expired_timeout(&self.timeout)
     }
 
-    /// Returns the remaining duration.
-    ///
-    /// If the timeout is expired, the result will be [`Duration::ZERO`].
-    pub(crate) fn remain(&self) -> Duration {
-        match self.timeout {
-            Timeout::When(instant) => instant.saturating_sub(self.manager.clock().read_time()),
-            Timeout::After(duration) => duration,
-        }
-    }
-
     /// Freezes the expired time.
     ///
     /// If the timeout is specified as an instant after a period of time from the current time
@@ -170,9 +159,11 @@ impl<'a> ManagedTimeout<'a> {
         }
     }
 
-    /// Creates a timer for the timeout.
-    pub(crate) fn create_timer<F: TimerFn>(&self, callback: F) -> Arc<Timer<F>> {
-        let timer = self.manager.create_timer(callback);
+    /// Arms a one-shot timer that wakes the waiter when the timeout expires.
+    pub(crate) fn create_timer(&self, waker: Arc<Waker>) -> Arc<Timer<impl TimerFn>> {
+        let timer = self.manager.create_timer(move |_guard: TimerGuard| {
+            waker.wake_up();
+        });
         timer.lock().set_timeout(self.timeout.clone());
         timer
     }
@@ -192,12 +183,7 @@ impl WaitTimeout for Waiter {
         // No fast paths for `Waiter`. If the caller wants a fast path, it should do so _before_
         // the waiter is created.
 
-        let timer = timeout.map(|timeout| {
-            let waker = self.waker();
-            timeout.create_timer(move |_guard: TimerGuard| {
-                waker.wake_up();
-            })
-        });
+        let timer = timeout.map(|timeout| timeout.create_timer(self.waker()));
 
         let cancel_cond = {
             let timer = timer.clone();

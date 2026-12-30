@@ -95,16 +95,25 @@ fn do_clock_nanosleep(
     } else {
         Timeout::After(request_time)
     };
-    let mut managed_timeout = ManagedTimeout::new_with_manager(timeout, timer_manager);
-    managed_timeout.freeze();
+    let timeout = ManagedTimeout::new_with_manager(timeout, timer_manager);
+    if timeout.is_expired() {
+        return Ok(SyscallReturn::Return(0));
+    }
 
-    let waiter = Waiter::new_pair().0;
-    let res = waiter.pause_until_or_timeout(|| None::<!>, managed_timeout.clone());
-
+    let (waiter, waker) = Waiter::new_pair();
+    let timer = timeout.create_timer(waker);
+    // Wait for the one-shot timer to fire. Checking the clock here could let
+    // short sleeps return while their callbacks are still queued.
+    let res = waiter.pause_until(|| (!timer.lock().is_armed()).then_some(()));
     match res {
-        Err(e) if e.error() == Errno::ETIME => Ok(SyscallReturn::Return(0)),
+        Ok(()) => Ok(SyscallReturn::Return(0)),
         Err(e) if e.error() == Errno::ERESTARTSYS => {
-            let remaining_duration = managed_timeout.remain();
+            let remaining_duration = {
+                let mut guard = timer.lock();
+                let remaining = guard.remain();
+                guard.cancel();
+                remaining
+            };
             if remaining_duration.is_zero() {
                 return Ok(SyscallReturn::Return(0));
             }

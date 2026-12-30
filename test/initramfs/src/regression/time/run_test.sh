@@ -5,6 +5,7 @@
 set -e
 
 ./clock_nanosleep/nanosleep_err
+./clock_nanosleep/nanosleep_short
 
 ./gettimeofday/gettimeofday
 

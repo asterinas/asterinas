@@ -142,6 +142,13 @@ impl<F: ?Sized + TimerFn> TimerGuard<'_, F> {
         self.inner.expired_time = None;
     }
 
+    /// Returns whether this timer is armed.
+    ///
+    /// A one-shot timer is disarmed before its callback runs.
+    pub(crate) fn is_armed(&self) -> bool {
+        self.inner.expired_time.is_some()
+    }
+
     /// Returns the current expired time of this timer.
     ///
     /// If the timer has not been set, this method
