@@ -73,8 +73,11 @@ pub fn alloc_at(addr: usize, size: usize) -> &'static mut [MaybeUninit<u8>] {
         state.e820.iter().any(|entry| {
             let typ = entry.typ;
             typ == linux_boot_params::E820Type::RAM
-                && entry.addr as usize <= range.start
-                && range.end <= (entry.addr + entry.size) as usize
+                && entry.addr <= range.start as u64
+                && entry
+                    .addr
+                    .checked_add(entry.size)
+                    .is_some_and(|end| range.end as u64 <= end)
         }),
         "the range to allocate is not usable"
     );
