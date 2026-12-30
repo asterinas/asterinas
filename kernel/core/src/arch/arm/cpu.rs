@@ -131,10 +131,18 @@ impl TryFrom<&CpuException> for PageFaultInfo {
     type Error = ();
 
     fn try_from(value: &CpuException) -> Result<Self, ()> {
-        let (addr, required_perms) = match value {
-            CpuException::InstructionAbort { address } => (address, VmPerms::READ | VmPerms::EXEC),
-            CpuException::DataAbort { is_write, address } => (
+        let (addr, fault_status, required_perms) = match value {
+            CpuException::InstructionAbort {
                 address,
+                fault_status,
+            } => (address, *fault_status, VmPerms::READ | VmPerms::EXEC),
+            CpuException::DataAbort {
+                is_write,
+                address,
+                fault_status,
+            } => (
+                address,
+                *fault_status,
                 if *is_write {
                     VmPerms::READ | VmPerms::WRITE
                 } else {
@@ -143,6 +151,12 @@ impl TryFrom<&CpuException> for PageFaultInfo {
             ),
             _ => return Err(()),
         };
+        // Only translation, access flag, and permission faults are page faults.
+        // Non-page-fault aborts (e.g., alignment faults or external aborts) must
+        // be delivered as signals instead of entering the VMAR fault handler.
+        if !matches!(fault_status, 0b000100..=0b001111 | 0b101011) {
+            return Err(());
+        }
         Ok(PageFaultInfo::new(*addr, required_perms))
     }
 }

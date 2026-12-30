@@ -88,6 +88,8 @@ pub enum CpuException {
     InstructionAbort {
         /// The fault address that caused the exception.
         address: usize,
+        /// The Instruction Fault Status Code (`IFSC`, `ESR_EL1[5:0]`).
+        fault_status: u8,
     },
     /// 100010 - PC alignment fault.
     PcAlignmentFault,
@@ -97,6 +99,8 @@ pub enum CpuException {
         is_write: bool,
         /// The fault address that caused the exception.
         address: usize,
+        /// The Data Fault Status Code (`DFSC`, `ESR_EL1[5:0]`).
+        fault_status: u8,
     },
     /// 100110 - SP alignment fault.
     SpAlignmentFault,
@@ -150,6 +154,8 @@ impl CpuTrap {
 
         // WnR, bit [6]: Write not Read.
         const ESR_WNR: usize = 1 << 6;
+        // IFSC/DFSC, bits [5:0]: Instruction/Data Fault Status Code.
+        const ESR_FSC_MASK: usize = 0x3f;
 
         // EC, bits[31:26]: The Exception class field.
         let exception = match (esr_el1 >> 26) & 0x3f {
@@ -160,11 +166,13 @@ impl CpuTrap {
             0b011000 => CpuException::SystemInstruction,
             0b100000 | 0b100001 => CpuException::InstructionAbort {
                 address: fault_address(),
+                fault_status: (esr_el1 & ESR_FSC_MASK) as u8,
             },
             0b100010 => CpuException::PcAlignmentFault,
             0b100100 | 0b100101 => CpuException::DataAbort {
                 is_write: esr_el1 & ESR_WNR != 0,
                 address: fault_address(),
+                fault_status: (esr_el1 & ESR_FSC_MASK) as u8,
             },
             0b100110 => CpuException::SpAlignmentFault,
             0b101100 => CpuException::FpuException,
