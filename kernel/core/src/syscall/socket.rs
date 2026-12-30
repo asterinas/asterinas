@@ -7,7 +7,7 @@ use crate::{
         file_table::{FdFlags, FileTableInsert},
     },
     net::socket::{
-        ip::{DatagramSocket, IpAddressFamily, StreamSocket},
+        ip::{DatagramSocket, InetSocketKind, IpAddressFamily, StreamSocket, validate_inet_socket},
         netlink::{
             NetlinkRouteSocket, NetlinkUeventSocket, StandardNetlinkProtocol, is_valid_protocol,
         },
@@ -15,7 +15,7 @@ use crate::{
         vsock::VsockStreamSocket,
     },
     prelude::*,
-    util::net::{CSocketAddrFamily, Protocol, SOCK_TYPE_MASK, SockFlags, SockType},
+    util::net::{CSocketAddrFamily, SOCK_TYPE_MASK, SockFlags, SockType},
 };
 
 pub(super) fn sys_socket(
@@ -43,11 +43,9 @@ pub(super) fn sys_socket(
         (CSocketAddrFamily::AF_UNIX, SockType::SOCK_RAW | SockType::SOCK_DGRAM) => {
             UnixDatagramSocket::new(is_nonblocking) as Arc<dyn FileLike>
         }
-        (CSocketAddrFamily::AF_INET | CSocketAddrFamily::AF_INET6, SockType::SOCK_STREAM) => {
-            let protocol = Protocol::try_from(protocol)?;
-            debug!("protocol = {:?}", protocol);
-            match protocol {
-                Protocol::IPPROTO_IP | Protocol::IPPROTO_TCP => {
+        (CSocketAddrFamily::AF_INET | CSocketAddrFamily::AF_INET6, sock_type) => {
+            match validate_inet_socket(sock_type, protocol)? {
+                InetSocketKind::Stream => {
                     let family = match domain {
                         CSocketAddrFamily::AF_INET => IpAddressFamily::IPv4,
                         CSocketAddrFamily::AF_INET6 => IpAddressFamily::IPv6,
@@ -55,17 +53,15 @@ pub(super) fn sys_socket(
                     };
                     StreamSocket::new(is_nonblocking, family) as Arc<dyn FileLike>
                 }
-                _ => return Err(errno!(EAFNOSUPPORT, "unsupported protocol")),
-            }
-        }
-        (CSocketAddrFamily::AF_INET, SockType::SOCK_DGRAM) => {
-            let protocol = Protocol::try_from(protocol)?;
-            debug!("protocol = {:?}", protocol);
-            match protocol {
-                Protocol::IPPROTO_IP | Protocol::IPPROTO_UDP => {
+                InetSocketKind::Datagram => {
+                    if domain == CSocketAddrFamily::AF_INET6 {
+                        return Err(errno!(
+                            EAFNOSUPPORT,
+                            "IPv6 datagram sockets are not supported yet"
+                        ));
+                    }
                     DatagramSocket::new(is_nonblocking) as Arc<dyn FileLike>
                 }
-                _ => return Err(errno!(EAFNOSUPPORT, "unsupported protocol")),
             }
         }
         (CSocketAddrFamily::AF_NETLINK, SockType::SOCK_RAW | SockType::SOCK_DGRAM) => {

@@ -1651,14 +1651,14 @@ sigsuspend02
 # sigwait01
 # sigwaitinfo01
 
-# socket01
+socket01
 socket02
 
 # socketcall01
 # socketcall02
 # socketcall03
 
-# socketpair01
+socketpair01
 socketpair02
 
 # sockioctl01
