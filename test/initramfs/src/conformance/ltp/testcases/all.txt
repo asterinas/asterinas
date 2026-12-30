@@ -1767,7 +1767,7 @@ tgkill03
 time01
 
 times01
-# times03
+times03
 
 # New syscall support from 2.6.25 kernel onwards
 
