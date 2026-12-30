@@ -17,8 +17,6 @@
 #define LOOPBACK_NAME "lo"
 #define BUFFER_SIZE 8192
 
-#define SUCC(expr) ((expr), 0)
-
 char buffer[BUFFER_SIZE];
 
 int find_lo_and_eth0_by_libc(struct if_nameindex *if_ni)
@@ -43,45 +41,45 @@ FN_TEST(if_nameindex)
 {
 	struct if_nameindex *if_ni;
 
-	CHECK_WITH(SUCC(if_ni = if_nameindex()), if_ni != NULL);
+	if_ni = if_nameindex();
+	ASSERT(if_ni != NULL);
 
-	TEST_RES(find_lo_and_eth0_by_libc(if_ni), _ret == 2);
+	ASSERT_RES(find_lo_and_eth0_by_libc(if_ni), _ret == 2);
 
 	if_freenameindex(if_ni);
 }
-END_TEST()
 
-#define TEST_RECV_ERROR(fd, expected_errno)                                \
-	do {                                                               \
-		struct nlmsghdr *_nlh = (struct nlmsghdr *)buffer;         \
-		struct nlmsgerr *_error = NLMSG_DATA(_nlh);                \
-		TEST_RES(recv(fd, buffer, BUFFER_SIZE, 0),                 \
-			 _ret >= (ssize_t)NLMSG_LENGTH(sizeof(*_error)) && \
-				 NLMSG_OK(_nlh, _ret) &&                   \
-				 _nlh->nlmsg_len >=                        \
-					 NLMSG_LENGTH(sizeof(*_error)) &&  \
-				 _nlh->nlmsg_type == NLMSG_ERROR &&        \
-				 !(_nlh->nlmsg_flags & NLM_F_MULTI) &&     \
-				 _error->error == -(expected_errno));      \
+#define TEST_RECV_ERROR(fd, expected_errno)                                  \
+	do {                                                                 \
+		struct nlmsghdr *_nlh = (struct nlmsghdr *)buffer;           \
+		struct nlmsgerr *_error = NLMSG_DATA(_nlh);                  \
+		ASSERT_RES(recv(fd, buffer, BUFFER_SIZE, 0),                 \
+			   _ret >= (ssize_t)NLMSG_LENGTH(sizeof(*_error)) && \
+				   NLMSG_OK(_nlh, _ret) &&                   \
+				   _nlh->nlmsg_len >=                        \
+					   NLMSG_LENGTH(sizeof(*_error)) &&  \
+				   _nlh->nlmsg_type == NLMSG_ERROR &&        \
+				   !(_nlh->nlmsg_flags & NLM_F_MULTI) &&     \
+				   _error->error == -(expected_errno));      \
 	} while (0)
 
 #define TEST_ERROR_SEGMENT(fd, message, expected_errno) \
 	do {                                            \
-		TEST_SUCC(sendmsg(fd, message, 0));     \
+		ASSERT_SUCC(sendmsg(fd, message, 0));   \
 		TEST_RECV_ERROR(fd, expected_errno);    \
 	} while (0)
 
 // Additional conditions can inspect the returned link through _ifi.
-#define TEST_RECV_LINK(fd, cond)                                             \
-	do {                                                                 \
-		struct nlmsghdr *_nlh = (struct nlmsghdr *)buffer;           \
-		struct ifinfomsg *_ifi = NLMSG_DATA(_nlh);                   \
-		TEST_RES(recv(fd, buffer, BUFFER_SIZE, 0),                   \
-			 _ret >= (ssize_t)NLMSG_LENGTH(sizeof(*_ifi)) &&     \
-				 NLMSG_OK(_nlh, _ret) &&                     \
-				 _nlh->nlmsg_len >=                          \
-					 NLMSG_LENGTH(sizeof(*_ifi)) &&      \
-				 _nlh->nlmsg_type == RTM_NEWLINK && (cond)); \
+#define TEST_RECV_LINK(fd, cond)                                               \
+	do {                                                                   \
+		struct nlmsghdr *_nlh = (struct nlmsghdr *)buffer;             \
+		struct ifinfomsg *_ifi = NLMSG_DATA(_nlh);                     \
+		ASSERT_RES(recv(fd, buffer, BUFFER_SIZE, 0),                   \
+			   _ret >= (ssize_t)NLMSG_LENGTH(sizeof(*_ifi)) &&     \
+				   NLMSG_OK(_nlh, _ret) &&                     \
+				   _nlh->nlmsg_len >=                          \
+					   NLMSG_LENGTH(sizeof(*_ifi)) &&      \
+				   _nlh->nlmsg_type == RTM_NEWLINK && (cond)); \
 	} while (0)
 
 static int recv_nlmsg_done(int sock_fd, int expected_errno)
@@ -132,11 +130,11 @@ static int recv_nlmsg_done(int sock_fd, int expected_errno)
 		if (_expected_errno != 0)                     \
 			TEST_RECV_ERROR(fd, _expected_errno); \
 		else                                          \
-			TEST_SUCC(recv_nlmsg_done(fd, 0));    \
+			ASSERT_SUCC(recv_nlmsg_done(fd, 0));  \
 	} while (0)
 #else
 #define TEST_RECV_DUMP(fd, expected_errno) \
-	TEST_SUCC(recv_nlmsg_done(fd, expected_errno))
+	ASSERT_SUCC(recv_nlmsg_done(fd, expected_errno))
 #endif
 
 struct strict_link_request {
@@ -158,9 +156,9 @@ static void init_strict_link_request(struct strict_link_request *request)
 
 FN_TEST(strict_getlink_requests)
 {
-	int sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	int sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	struct strict_link_request request;
 	struct iovec iov = { &request, sizeof(request) };
@@ -177,7 +175,7 @@ FN_TEST(strict_getlink_requests)
 
 	// Succeed without strict checking.
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 0);
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_RECV_LINK(sock_fd, 1);
 
 	// Test 2: Invalid nla_type.
@@ -194,14 +192,14 @@ FN_TEST(strict_getlink_requests)
 
 	// Succeed without strict checking.
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 0);
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_RECV_LINK(sock_fd, 1);
 
 	// Test 3: Unsupported nla_type.
 	request.attr.nla_type = IFLA_MASTER;
 
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 1);
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	/*
 	 * FIXME: For an empty IFLA_MASTER payload, Linux returns ERANGE;
 	 * Asterinas rejects the unsupported attribute with EINVAL in strict mode.
@@ -213,7 +211,7 @@ FN_TEST(strict_getlink_requests)
 #endif
 
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 0);
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	/*
 	 * FIXME: Without strict checking,
 	 * Linux still rejects empty IFLA_MASTER with ERANGE;
@@ -230,23 +228,22 @@ FN_TEST(strict_getlink_requests)
 
 	// EINVAL in strict mode.
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 1);
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_RECV_DUMP(sock_fd, EINVAL);
 
 	// Succeed without strict checking.
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 0);
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_RECV_DUMP(sock_fd, 0);
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 FN_TEST(getlink_ignored_body_fields)
 {
-	int sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	int sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	struct strict_link_request request;
 	init_strict_link_request(&request);
@@ -254,8 +251,8 @@ FN_TEST(getlink_ignored_body_fields)
 	struct iovec iov = { &request, request.hdr.nlmsg_len };
 	struct msghdr msg = { &sa, sizeof(sa), &iov, 1, NULL, 0, 0 };
 
-	unsigned int loopback_index =
-		TEST_RES(if_nametoindex(LOOPBACK_NAME), _ret != 0);
+	unsigned int loopback_index = if_nametoindex(LOOPBACK_NAME);
+	ASSERT(loopback_index != 0);
 
 	// Exercise the default mode, strict checking, and switching back.
 	const int strict_modes[] = { 0, 1, 0 };
@@ -280,7 +277,7 @@ FN_TEST(getlink_ignored_body_fields)
 			// EINVAL in strict mode (without NLM_F_DUMP).
 			request.hdr.nlmsg_flags = NLM_F_REQUEST;
 			request.ifi.ifi_index = loopback_index;
-			TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+			ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 			if (strict_modes[i]) {
 				TEST_RECV_ERROR(sock_fd, EINVAL);
 			} else {
@@ -295,20 +292,19 @@ FN_TEST(getlink_ignored_body_fields)
 			// EINVAL in strict mode (with NLM_F_DUMP).
 			request.hdr.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
 			request.ifi.ifi_index = 0;
-			TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+			ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 			TEST_RECV_DUMP(sock_fd, strict_modes[i] ? EINVAL : 0);
 		}
 	}
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 FN_TEST(strict_truncated_bodies)
 {
-	int sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	int sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	TEST_SETSOCKOPT_INT(sock_fd, NETLINK_GET_STRICT_CHK, 1);
 
@@ -323,16 +319,15 @@ FN_TEST(strict_truncated_bodies)
 		iov.iov_base = &link_request;
 		iov.iov_len = NLMSG_ALIGN(link_request.hdr.nlmsg_len);
 		if (missing == 0) {
-			TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+			ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 			TEST_RECV_LINK(sock_fd, 1);
 		} else {
 			TEST_ERROR_SEGMENT(sock_fd, &msg, EINVAL);
 		}
 	}
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 void find_lo_and_eth0_by_libnl(struct nl_object *obj, void *arg)
 {
@@ -355,24 +350,22 @@ FN_TEST(get_link_by_libnl)
 
 	// 1. Create netlink socket and connect
 	sock = nl_socket_alloc();
-	TEST_RES(nl_connect(sock, NETLINK_ROUTE), _ret >= 0);
+	ASSERT_RES(nl_connect(sock, NETLINK_ROUTE), _ret >= 0);
 
 	// 2. Allocate and retrieve link cache
-	TEST_RES(rtnl_link_alloc_cache(sock, AF_UNSPEC, &link_cache),
-		 _ret >= 0);
+	ASSERT_RES(rtnl_link_alloc_cache(sock, AF_UNSPEC, &link_cache),
+		   _ret >= 0);
 
 	// 3. Iterate over all links to find lo and eth0
 	int found_links = 0;
-	TEST_RES(SUCC(nl_cache_foreach(link_cache, find_lo_and_eth0_by_libnl,
-				       &found_links)),
-		 found_links == 2);
+	nl_cache_foreach(link_cache, find_lo_and_eth0_by_libnl, &found_links);
+	ASSERT(found_links == 2);
 
 	// 4. Cleanup
 	nl_cache_free(link_cache);
 	nl_close(sock);
 	nl_socket_free(sock);
 }
-END_TEST()
 
 struct loopback_addresses {
 	int found_ipv4;
@@ -414,23 +407,21 @@ FN_TEST(get_loopback_addresses)
 
 	// 1. Create netlink socket and connect
 	sock = nl_socket_alloc();
-	TEST_RES(nl_connect(sock, NETLINK_ROUTE), _ret >= 0);
+	ASSERT_RES(nl_connect(sock, NETLINK_ROUTE), _ret >= 0);
 
 	// 2. Allocate and retrieve address cache
-	TEST_RES(rtnl_addr_alloc_cache(sock, &addr_cache), _ret >= 0);
+	ASSERT_RES(rtnl_addr_alloc_cache(sock, &addr_cache), _ret >= 0);
 
 	// 3. Iterate over all addresses to find IPv4 and IPv6 loopback addresses
 	struct loopback_addresses found = { 0 };
-	TEST_RES(SUCC(nl_cache_foreach(addr_cache, find_loopback_addresses,
-				       &found)),
-		 found.found_ipv4 && found.found_ipv6);
+	nl_cache_foreach(addr_cache, find_loopback_addresses, &found);
+	ASSERT(found.found_ipv4 && found.found_ipv6);
 
 	// 4. Cleanup
 	nl_cache_free(addr_cache);
 	nl_close(sock);
 	nl_socket_free(sock);
 }
-END_TEST()
 
 enum reported_address {
 	REPORTED_ETHERNET_IPV4 = 1 << 0,
@@ -578,36 +569,35 @@ static int get_reported_addresses(int sock_fd, int family, uint8_t scope)
 
 FN_TEST(get_address_attributes)
 {
-	int sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	int sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	int expected_ipv4 = REPORTED_LOOPBACK_IPV4;
 #ifdef __asterinas__
 	expected_ipv4 |= REPORTED_ETHERNET_IPV4;
 #endif
 
-	TEST_RES(get_reported_addresses(sock_fd, AF_UNSPEC, 0),
-		 _ret == (expected_ipv4 | REPORTED_LOOPBACK_IPV6));
-	TEST_RES(get_reported_addresses(sock_fd, AF_INET, 0),
-		 _ret == expected_ipv4);
-	TEST_RES(get_reported_addresses(sock_fd, AF_INET6, 0),
-		 _ret == REPORTED_LOOPBACK_IPV6);
+	ASSERT_RES(get_reported_addresses(sock_fd, AF_UNSPEC, 0),
+		   _ret == (expected_ipv4 | REPORTED_LOOPBACK_IPV6));
+	ASSERT_RES(get_reported_addresses(sock_fd, AF_INET, 0),
+		   _ret == expected_ipv4);
+	ASSERT_RES(get_reported_addresses(sock_fd, AF_INET6, 0),
+		   _ret == REPORTED_LOOPBACK_IPV6);
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 FN_TEST(legacy_getaddr_ignores_scope)
 {
-	int sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	int sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	const int families[] = { AF_INET, AF_INET6 };
 	int expected_reports[2];
 	for (size_t i = 0; i < sizeof(families) / sizeof(families[0]); i++)
-		expected_reports[i] = TEST_RES(
+		expected_reports[i] = ASSERT_RES(
 			get_reported_addresses(sock_fd, families[i], 0),
 			_ret > 0);
 
@@ -638,28 +628,27 @@ FN_TEST(legacy_getaddr_ignores_scope)
 			// EINVAL in strict mode.
 			if (strict_modes[i]) {
 				request.ifa.ifa_family = families[j];
-				TEST_RES(send(sock_fd, &request,
-					      sizeof(request), 0),
-					 _ret == (ssize_t)sizeof(request));
+				ASSERT_RES(send(sock_fd, &request,
+						sizeof(request), 0),
+					   _ret == (ssize_t)sizeof(request));
 				TEST_RECV_DUMP(sock_fd, EINVAL);
 			} else {
-				TEST_RES(get_reported_addresses(
-						 sock_fd, families[j],
-						 request.ifa.ifa_scope),
-					 _ret == expected_reports[j]);
+				ASSERT_RES(get_reported_addresses(
+						   sock_fd, families[j],
+						   request.ifa.ifa_scope),
+					   _ret == expected_reports[j]);
 			}
 		}
 	}
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 FN_TEST(getaddr_reserved_body_fields)
 {
-	int sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	int sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 	struct sockaddr_nl sa = { .nl_family = AF_NETLINK };
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	struct {
 		struct nlmsghdr hdr;
@@ -698,9 +687,9 @@ FN_TEST(getaddr_reserved_body_fields)
 				request.ifa.ifa_family = families[j];
 
 				// EINVAL in strict mode.
-				TEST_RES(send(sock_fd, &request,
-					      sizeof(request), 0),
-					 _ret == (ssize_t)sizeof(request));
+				ASSERT_RES(send(sock_fd, &request,
+						sizeof(request), 0),
+					   _ret == (ssize_t)sizeof(request));
 				TEST_RECV_DUMP(sock_fd,
 					       strict ? cases[i].strict_errno :
 							0);
@@ -708,9 +697,8 @@ FN_TEST(getaddr_reserved_body_fields)
 		}
 	}
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 int find_new_addr_until_done(char *buffer, size_t len, int *found_new_addr)
 {
@@ -736,12 +724,12 @@ FN_TEST(get_link_error)
 	int sock_fd;
 	struct sockaddr_nl sa;
 
-	sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 
 	memset(&sa, 0, sizeof(sa));
 	sa.nl_family = AF_NETLINK;
 
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	struct nl_req {
 		struct nlmsghdr hdr;
@@ -825,9 +813,8 @@ FN_TEST(get_link_error)
 	req.hdr.nlmsg_type = 555;
 	TEST_ERROR_SEGMENT(sock_fd, &msg, EOPNOTSUPP);
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 struct nl_req {
 	struct nlmsghdr hdr;
@@ -849,12 +836,12 @@ FN_TEST(get_addr_error)
 	int sock_fd;
 	struct sockaddr_nl sa;
 
-	sock_fd = TEST_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+	sock_fd = ASSERT_SUCC(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
 
 	memset(&sa, 0, sizeof(sa));
 	sa.nl_family = AF_NETLINK;
 
-	TEST_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
+	ASSERT_SUCC(bind(sock_fd, (struct sockaddr *)&sa, sizeof(sa)));
 
 	// 1. Without NLM_F_DUMP flag
 	struct nl_req req;
@@ -863,39 +850,39 @@ FN_TEST(get_addr_error)
 	struct iovec iov = { &req, req.hdr.nlmsg_len };
 	struct msghdr msg = { &sa, sizeof(sa), &iov, 1, NULL, 0, 0 };
 
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
-	TEST_RES(recv(sock_fd, buffer, BUFFER_SIZE, 0),
-		 ((struct nlmsghdr *)buffer)->nlmsg_type == NLMSG_ERROR &&
-			 ((struct nlmsgerr *)NLMSG_DATA(buffer))->error ==
-				 -EOPNOTSUPP);
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_RES(recv(sock_fd, buffer, BUFFER_SIZE, 0),
+		   ((struct nlmsghdr *)buffer)->nlmsg_type == NLMSG_ERROR &&
+			   ((struct nlmsgerr *)NLMSG_DATA(buffer))->error ==
+				   -EOPNOTSUPP);
 
 	int found_new_addr;
-#define TEST_KERNEL_RESPONSE                                                \
-	found_new_addr = 0;                                                 \
-	while (1) {                                                         \
-		size_t recv_len =                                           \
-			TEST_SUCC(recv(sock_fd, buffer, BUFFER_SIZE, 0));   \
-                                                                            \
-		int found_done =                                            \
-			TEST_RES(find_new_addr_until_done(buffer, recv_len, \
-							  &found_new_addr), \
-				 _ret >= 0);                                \
-                                                                            \
-		if (found_done != 0) {                                      \
-			break;                                              \
-		}                                                           \
+#define TEST_KERNEL_RESPONSE                                                  \
+	found_new_addr = 0;                                                   \
+	while (1) {                                                           \
+		size_t recv_len =                                             \
+			ASSERT_SUCC(recv(sock_fd, buffer, BUFFER_SIZE, 0));   \
+                                                                              \
+		int found_done =                                              \
+			ASSERT_RES(find_new_addr_until_done(buffer, recv_len, \
+							    &found_new_addr), \
+				   _ret >= 0);                                \
+                                                                              \
+		if (found_done != 0) {                                        \
+			break;                                                \
+		}                                                             \
 	}
 
 	// 2. Invalid required index
 	req.hdr.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP | NLM_F_ACK;
 	req.ifa.ifa_index = 9999;
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_KERNEL_RESPONSE;
 
 	// 3. Invalid required family
 	req.ifa.ifa_family = 255;
 	req.ifa.ifa_index = 0;
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_KERNEL_RESPONSE;
 
 	// 4. Unknown attribute
@@ -903,34 +890,32 @@ FN_TEST(get_addr_error)
 	req.ahdr.nla_len = sizeof(req.ahdr) + sizeof(req.abuf);
 	req.hdr.nlmsg_len = sizeof(req);
 	iov = (struct iovec){ &req, sizeof(req) };
-	TEST_SUCC(sendmsg(sock_fd, &msg, 0));
+	ASSERT_SUCC(sendmsg(sock_fd, &msg, 0));
 	TEST_KERNEL_RESPONSE;
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 FN_TEST(bufsize_msgsize)
 {
 	int sock_fd;
 	struct nl_req req;
 
-	sock_fd = TEST_SUCC(
+	sock_fd = ASSERT_SUCC(
 		socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK, NETLINK_ROUTE));
 	INIT_REQ(req);
 
 	// Send the request
-	TEST_RES(send(sock_fd, &req, sizeof(req), 0), _ret == sizeof(req));
+	ASSERT_RES(send(sock_fd, &req, sizeof(req), 0), _ret == sizeof(req));
 
 	// The buffer size is too short, but it still succeeds
-	TEST_SUCC(recv(sock_fd, buffer, 1, 0));
+	ASSERT_SUCC(recv(sock_fd, buffer, 1, 0));
 
 	// The truncated message is now lost
-	TEST_ERRNO(recv(sock_fd, buffer, BUFFER_SIZE, 0), EAGAIN);
+	ASSERT_ERRNO(recv(sock_fd, buffer, BUFFER_SIZE, 0), EAGAIN);
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()
 
 int fill_receive_buffer(int sock_fd, const struct nl_req *req)
 {
@@ -960,18 +945,17 @@ FN_TEST(enobufs)
 	int sock_fd;
 	struct nl_req req;
 
-	sock_fd = TEST_SUCC(
+	sock_fd = ASSERT_SUCC(
 		socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK, NETLINK_ROUTE));
 	INIT_REQ(req);
 
-	TEST_RES(fill_receive_buffer(sock_fd, &req), _ret >= 0);
+	ASSERT_RES(fill_receive_buffer(sock_fd, &req), _ret >= 0);
 
 	// Now the receive buffer is full. We can still send a new message,
 	// but the first `recv` should fail with `ENOBUFS`.
-	TEST_RES(send(sock_fd, &req, sizeof(req), 0), _ret == sizeof(req));
-	TEST_ERRNO(recv(sock_fd, buffer, 1, 0), ENOBUFS);
-	TEST_SUCC(recv(sock_fd, buffer, 1, 0));
+	ASSERT_RES(send(sock_fd, &req, sizeof(req), 0), _ret == sizeof(req));
+	ASSERT_ERRNO(recv(sock_fd, buffer, 1, 0), ENOBUFS);
+	ASSERT_SUCC(recv(sock_fd, buffer, 1, 0));
 
-	TEST_SUCC(close(sock_fd));
+	ASSERT_SUCC(close(sock_fd));
 }
-END_TEST()

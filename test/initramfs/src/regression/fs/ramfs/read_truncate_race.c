@@ -19,19 +19,18 @@ static int fd;
 static char data[LEN];
 static _Atomic int stop_requested;
 
-FN_SETUP(create_file)
+FN_BEFORE_ALL(create_file)
 {
 	memset(data, 'x', LEN);
-	fd = CHECK(open(FILE_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600));
+	fd = ASSERT_SUCC(open(FILE_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600));
 }
-END_SETUP()
 
 /* Alternates the file between empty and LEN bytes of 'x'. */
 static void *truncate_and_rewrite(void *arg)
 {
 	while (!stop_requested) {
-		CHECK(ftruncate(fd, 0));
-		CHECK_WITH(pwrite(fd, data, LEN, 0), _ret == LEN);
+		ASSERT_SUCC(ftruncate(fd, 0));
+		ASSERT_RES(pwrite(fd, data, LEN, 0), _ret == LEN);
 	}
 
 	return NULL;
@@ -59,18 +58,16 @@ static long count_invalid_reads(void)
 FN_TEST(read_never_reports_unwritten_bytes)
 {
 	pthread_t writer;
-	TEST_SUCC(pthread_create(&writer, NULL, truncate_and_rewrite, NULL));
+	ASSERT(pthread_create(&writer, NULL, truncate_and_rewrite, NULL) == 0);
 
-	TEST_RES(count_invalid_reads(), _ret == 0);
+	ASSERT_RES(count_invalid_reads(), _ret == 0);
 
 	stop_requested = 1;
-	TEST_SUCC(pthread_join(writer, NULL));
+	ASSERT(pthread_join(writer, NULL) == 0);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(fd));
-	CHECK(unlink(FILE_PATH));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(FILE_PATH));
 }
-END_SETUP()

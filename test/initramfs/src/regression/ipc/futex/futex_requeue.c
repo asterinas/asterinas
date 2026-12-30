@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#include <pthread.h>
 #include "../../common/test.h"
 
 #include <linux/futex.h>
@@ -63,31 +64,31 @@ FN_TEST(requeue_without_waking)
 	pthread_t thread;
 
 	// Arrange: create a thread that will block on `futex_a`.
-	TEST_SUCC(pthread_create(&thread, NULL, wait_on_futex_a, NULL));
+	ASSERT(pthread_create(&thread, NULL, wait_on_futex_a, NULL) == 0);
 
 	// Act: requeue the waiter to `futex_b`.
-	TEST_RES(requeue_one_waiter(&futex_a, &futex_b), _ret == 1);
+	ASSERT_RES(requeue_one_waiter(&futex_a, &futex_b), _ret == 1);
 
 	// Assert: the waiter is now asleep on `futex_b` rather than on
 	// `futex_a`.
-	TEST_RES(futex(&futex_a, FUTEX_WAKE_PRIVATE, 1, 0, NULL, 0), _ret == 0);
-	TEST_RES(futex(&futex_b, FUTEX_WAKE_PRIVATE, 1, 0, NULL, 0), _ret == 1);
+	ASSERT_RES(futex(&futex_a, FUTEX_WAKE_PRIVATE, 1, 0, NULL, 0),
+		   _ret == 0);
+	ASSERT_RES(futex(&futex_b, FUTEX_WAKE_PRIVATE, 1, 0, NULL, 0),
+		   _ret == 1);
 
 	// Teardown.
-	TEST_SUCC(pthread_join(thread, NULL));
+	ASSERT(pthread_join(thread, NULL) == 0);
 }
-END_TEST()
 
 FN_TEST(requeue_rejects_negative_waiter_counts)
 {
-	TEST_ERRNO(futex(&futex_a, FUTEX_REQUEUE_PRIVATE, (uint32_t)-1, 0,
-			 &futex_b, 0),
-		   EINVAL);
-	TEST_ERRNO(futex(&futex_a, FUTEX_REQUEUE_PRIVATE, 0, (unsigned long)-1,
-			 &futex_b, 0),
-		   EINVAL);
+	ASSERT_ERRNO(futex(&futex_a, FUTEX_REQUEUE_PRIVATE, (uint32_t)-1, 0,
+			   &futex_b, 0),
+		     EINVAL);
+	ASSERT_ERRNO(futex(&futex_a, FUTEX_REQUEUE_PRIVATE, 0,
+			   (unsigned long)-1, &futex_b, 0),
+		     EINVAL);
 }
-END_TEST()
 
 FN_TEST(requeue_preserves_bitset)
 {
@@ -96,20 +97,19 @@ FN_TEST(requeue_preserves_bitset)
 	// Arrange: create a thread that will block on `futex_a` with a bitset
 	// of 1.
 	uint32_t bitset = 1;
-	TEST_SUCC(pthread_create(&thread, NULL, wait_on_futex_a, &bitset));
+	ASSERT(pthread_create(&thread, NULL, wait_on_futex_a, &bitset) == 0);
 
 	// Act: requeue the waiter to `futex_b`
-	TEST_RES(requeue_one_waiter(&futex_a, &futex_b), _ret == 1);
+	ASSERT_RES(requeue_one_waiter(&futex_a, &futex_b), _ret == 1);
 
 	// Assert: the waiter wakes up only when the bitset matches.
-	TEST_RES(futex(&futex_b, FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG, 1, 0,
-		       NULL, 2),
-		 _ret == 0);
-	TEST_RES(futex(&futex_b, FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG, 1, 0,
-		       NULL, 1),
-		 _ret == 1);
+	ASSERT_RES(futex(&futex_b, FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG, 1, 0,
+			 NULL, 2),
+		   _ret == 0);
+	ASSERT_RES(futex(&futex_b, FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG, 1, 0,
+			 NULL, 1),
+		   _ret == 1);
 
 	// Teardown.
-	TEST_SUCC(pthread_join(thread, NULL));
+	ASSERT(pthread_join(thread, NULL) == 0);
 }
-END_TEST()

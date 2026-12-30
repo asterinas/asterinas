@@ -61,9 +61,8 @@ static const struct device_spec normal_devices[] = {
 FN_TEST(root_bus)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(root_bus_devices); i++)
-		TEST_SUCC(check_device(&root_bus_devices[i]));
+		ASSERT_SUCC(check_device(&root_bus_devices[i]));
 }
-END_TEST()
 
 FN_TEST(normal_devices)
 {
@@ -72,6 +71,5 @@ FN_TEST(normal_devices)
 	SKIP_TEST_IF(intel_tdx && !strcmp(intel_tdx, "1"));
 
 	for (size_t i = 0; i < ARRAY_SIZE(normal_devices); i++)
-		TEST_SUCC(check_device(&normal_devices[i]));
+		ASSERT_SUCC(check_device(&normal_devices[i]));
 }
-END_TEST()

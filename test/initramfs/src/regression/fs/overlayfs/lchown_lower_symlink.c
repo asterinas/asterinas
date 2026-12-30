@@ -15,48 +15,41 @@ static void setup_overlay_tree(void)
 {
 	create_overlay_dirs();
 
-	CHECK(symlink(LINK_TARGET, LOWER_DIR "/" LINK_NAME));
+	ASSERT_SUCC(symlink(LINK_TARGET, LOWER_DIR "/" LINK_NAME));
 }
 
 static void cleanup_overlay_tree(void)
 {
-	CHECK_WITH(unlink(UPPER_DIR "/" LINK_NAME),
-		   _ret == 0 || errno == ENOENT);
-	CHECK(unlink(LOWER_DIR "/" LINK_NAME));
+	ASSERT(unlink(UPPER_DIR "/" LINK_NAME) == 0 || errno == ENOENT);
+	ASSERT_SUCC(unlink(LOWER_DIR "/" LINK_NAME));
 
 	remove_overlay_dirs();
-	CHECK(rmdir(LOWER_DIR));
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(LOWER_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	setup_overlay_tree();
 	mount_overlay();
 }
-
-END_SETUP()
 
 FN_TEST(lchown_lower_symlink)
 {
 	char target[64] = { 0 };
 	struct stat st;
 
-	TEST_SUCC(lchown(MERGED_DIR "/" LINK_NAME, NEW_UID, NEW_GID));
-	TEST_SUCC(lstat(MERGED_DIR "/" LINK_NAME, &st));
-	TEST_RES(st.st_uid, _ret == NEW_UID);
-	TEST_RES(st.st_gid, _ret == NEW_GID);
-	TEST_RES(readlink(MERGED_DIR "/" LINK_NAME, target, sizeof(target)),
-		 _ret == (ssize_t)strlen(LINK_TARGET));
-	TEST_RES(strcmp(target, LINK_TARGET), _ret == 0);
+	ASSERT_SUCC(lchown(MERGED_DIR "/" LINK_NAME, NEW_UID, NEW_GID));
+	ASSERT_SUCC(lstat(MERGED_DIR "/" LINK_NAME, &st));
+	ASSERT(st.st_uid == NEW_UID);
+	ASSERT(st.st_gid == NEW_GID);
+	ASSERT_RES(readlink(MERGED_DIR "/" LINK_NAME, target, sizeof(target)),
+		   _ret == (ssize_t)strlen(LINK_TARGET));
+	ASSERT(strcmp(target, LINK_TARGET) == 0);
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
 	cleanup_overlay_tree();
 }
-
-END_SETUP()

@@ -24,62 +24,62 @@ FN_TEST(ioprio_set_permissions)
 	int proceed[2];
 	char byte = 0;
 	long original =
-		TEST_SUCC(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0));
+		ASSERT_SUCC(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0));
 
-	TEST_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, RT_PRIORITY));
-	TEST_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, original));
+	ASSERT_SUCC(
+		syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, RT_PRIORITY));
+	ASSERT_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, original));
 
-	TEST_SUCC(pipe(ready));
-	TEST_SUCC(pipe(proceed));
+	ASSERT_SUCC(pipe(ready));
+	ASSERT_SUCC(pipe(proceed));
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
-		CHECK(close(ready[0]));
-		CHECK(close(proceed[1]));
+		ASSERT_SUCC(close(ready[0]));
+		ASSERT_SUCC(close(proceed[1]));
 
-		CHECK(setresgid(TEST_UID, TEST_UID, TEST_UID));
-		CHECK(setresuid(TEST_UID, TEST_UID, TEST_UID));
+		ASSERT_SUCC(setresgid(TEST_UID, TEST_UID, TEST_UID));
+		ASSERT_SUCC(setresuid(TEST_UID, TEST_UID, TEST_UID));
 
-		CHECK(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
-			      BE_PRIORITY));
-		CHECK_WITH(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS,
-				   getppid(), BE_PRIORITY),
-			   _ret == -1 && errno == EPERM);
-		CHECK_WITH(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
-				   RT_PRIORITY),
-			   _ret == -1 && errno == EPERM);
+		ASSERT_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
+				    BE_PRIORITY));
+		ASSERT_ERRNO(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS,
+				     getppid(), BE_PRIORITY),
+			     EPERM);
+		ASSERT_ERRNO(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0,
+				     RT_PRIORITY),
+			     EPERM);
 
-		CHECK_WITH(write(ready[1], &byte, 1), _ret == 1);
-		CHECK_WITH(read(proceed[0], &byte, 1), _ret == 1);
+		ASSERT_RES(write(ready[1], &byte, 1), _ret == 1);
+		ASSERT_RES(read(proceed[0], &byte, 1), _ret == 1);
 
-		CHECK(close(ready[1]));
-		CHECK(close(proceed[0]));
+		ASSERT_SUCC(close(ready[1]));
+		ASSERT_SUCC(close(proceed[0]));
 		_exit(EXIT_SUCCESS);
 	}
 
-	TEST_SUCC(close(ready[1]));
-	TEST_SUCC(close(proceed[0]));
+	ASSERT_SUCC(close(ready[1]));
+	ASSERT_SUCC(close(proceed[0]));
 
-	TEST_RES(read(ready[0], &byte, 1), _ret == 1);
+	ASSERT_RES(read(ready[0], &byte, 1), _ret == 1);
 
-	TEST_RES(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0),
-		 _ret == original);
-	TEST_RES(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid),
-		 _ret == BE_PRIORITY);
+	ASSERT_RES(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, 0),
+		   _ret == original);
+	ASSERT_RES(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid),
+		   _ret == BE_PRIORITY);
 
-	TEST_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, pid,
-			  OTHER_BE_PRIORITY));
-	TEST_RES(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid),
-		 _ret == OTHER_BE_PRIORITY);
+	ASSERT_SUCC(syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, pid,
+			    OTHER_BE_PRIORITY));
+	ASSERT_RES(syscall(SYS_ioprio_get, IOPRIO_WHO_PROCESS, pid),
+		   _ret == OTHER_BE_PRIORITY);
 
-	TEST_RES(write(proceed[1], &byte, 1), _ret == 1);
+	ASSERT_RES(write(proceed[1], &byte, 1), _ret == 1);
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 
-	TEST_SUCC(close(ready[0]));
-	TEST_SUCC(close(proceed[1]));
+	ASSERT_SUCC(close(ready[0]));
+	ASSERT_SUCC(close(proceed[1]));
 }
-END_TEST()

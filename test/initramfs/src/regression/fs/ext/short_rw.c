@@ -20,20 +20,21 @@ FN_TEST(short_write_should_not_leak_uninit_cache_page)
 	char *buf;
 	int fd;
 
-	buf = TEST_SUCC(mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
-			     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
-	TEST_SUCC(munmap(buf + PAGE_SIZE, PAGE_SIZE));
+	buf = mmap(NULL, PAGE_SIZE * 2, PROT_READ | PROT_WRITE,
+		   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	ASSERT(buf != MAP_FAILED);
+	ASSERT_SUCC(munmap(buf + PAGE_SIZE, PAGE_SIZE));
 
 	// Write a page to the disk via O_DIRECT.
-	fd = TEST_SUCC(
+	fd = ASSERT_SUCC(
 		open(TEST_FILE, O_WRONLY | O_DIRECT | O_CREAT | O_TRUNC, 0644));
 	strcpy(buf, TEST_DATA);
-	TEST_RES(write(fd, buf, PAGE_SIZE), _ret == 4096);
-	TEST_SUCC(close(fd));
+	ASSERT_RES(write(fd, buf, PAGE_SIZE), _ret == 4096);
+	ASSERT_SUCC(close(fd));
 
 	memset(buf, 0, PAGE_SIZE);
 
-	fd = TEST_SUCC(open(TEST_FILE, O_RDWR));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_RDWR));
 
 	/* Only one byte is accessible. A short write must preserve the rest
 	 * of the page even if a full-page overwrite could skip the disk read.
@@ -45,24 +46,24 @@ FN_TEST(short_write_should_not_leak_uninit_cache_page)
 	/* Journaled writes stage the accessible prefix. The non-journaled
 	 * path still rejects the whole write on a user buffer fault.
 	 */
-	const char *journal =
-		CHECK_WITH(getenv("EXT_HAS_JOURNAL"), _ret != NULL);
+	const char *journal = getenv("EXT_HAS_JOURNAL");
+	ASSERT(journal != NULL);
 	partial_write = strcmp(journal, "1") == 0;
 #endif
 	if (partial_write) {
-		TEST_RES(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), _ret == 1);
+		ASSERT_RES(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE),
+			   _ret == 1);
 		expected[0] = 'X';
 	} else {
-		TEST_ERRNO(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), EFAULT);
+		ASSERT_ERRNO(write(fd, buf + PAGE_SIZE - 1, PAGE_SIZE), EFAULT);
 	}
-	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == (partial_write ? 1 : 0));
-	TEST_RES(lseek(fd, 0, SEEK_SET), _ret == 0);
-	TEST_RES(read(fd, buf, PAGE_SIZE),
-		 _ret == PAGE_SIZE && memcmp(buf, expected, PAGE_SIZE) == 0);
+	ASSERT_RES(lseek(fd, 0, SEEK_CUR), _ret == (partial_write ? 1 : 0));
+	ASSERT_RES(lseek(fd, 0, SEEK_SET), _ret == 0);
+	ASSERT_RES(read(fd, buf, PAGE_SIZE),
+		   _ret == PAGE_SIZE && memcmp(buf, expected, PAGE_SIZE) == 0);
 
-	TEST_SUCC(close(fd));
-	TEST_SUCC(unlink(TEST_FILE));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(unlink(TEST_FILE));
 
-	TEST_SUCC(munmap(buf, PAGE_SIZE));
+	ASSERT_SUCC(munmap(buf, PAGE_SIZE));
 }
-END_TEST()

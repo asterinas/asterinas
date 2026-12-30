@@ -23,23 +23,22 @@ static void interrupt_wait(int signum)
 		_exit(EXIT_FAILURE);
 }
 
-FN_SETUP(setup)
+FN_BEFORE_ALL(setup)
 {
-	vt_fd = CHECK(open("/dev/tty0", O_RDWR));
+	vt_fd = ASSERT_SUCC(open("/dev/tty0", O_RDWR));
 
 	struct sigaction action = {
 		.sa_handler = interrupt_wait,
 		.sa_flags = SA_RESTART,
 	};
-	CHECK(sigemptyset(&action.sa_mask));
-	CHECK(sigaction(SIGALRM, &action, NULL));
+	ASSERT_SUCC(sigemptyset(&action.sa_mask));
+	ASSERT_SUCC(sigaction(SIGALRM, &action, NULL));
 }
-END_SETUP()
 
 FN_TEST(waitactive_is_interrupted_with_sa_restart)
 {
 	struct vt_stat state;
-	TEST_SUCC(ioctl(vt_fd, VT_GETSTATE, &state));
+	ASSERT_SUCC(ioctl(vt_fd, VT_GETSTATE, &state));
 	int active_vt = state.v_active;
 	int target_vt = active_vt == 1 ? 2 : 1;
 
@@ -48,19 +47,17 @@ FN_TEST(waitactive_is_interrupted_with_sa_restart)
 		.it_interval.tv_usec = SIGNAL_INTERVAL_US,
 		.it_value.tv_usec = SIGNAL_INTERVAL_US,
 	};
-	TEST_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
-	TEST(ioctl(vt_fd, VT_WAITACTIVE, target_vt), EINTR,
-	     _ret == -1 && signal_count > 0);
+	ASSERT_SUCC(setitimer(ITIMER_REAL, &timer, NULL));
+	ASSERT_ERRNO(ioctl(vt_fd, VT_WAITACTIVE, target_vt), EINTR);
+	ASSERT(signal_count > 0);
 
 	struct itimerval stopped_timer = {};
-	TEST_SUCC(setitimer(ITIMER_REAL, &stopped_timer, NULL));
-	TEST_RES(ioctl(vt_fd, VT_GETSTATE, &state),
-		 _ret == 0 && state.v_active == active_vt);
+	ASSERT_SUCC(setitimer(ITIMER_REAL, &stopped_timer, NULL));
+	ASSERT_RES(ioctl(vt_fd, VT_GETSTATE, &state),
+		   _ret == 0 && state.v_active == active_vt);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(vt_fd));
+	ASSERT_SUCC(close(vt_fd));
 }
-END_SETUP()

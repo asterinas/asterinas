@@ -16,63 +16,59 @@
 #define BASE_DIR EXT_TEST_ROOT "/perm_test"
 #define TEST_FILE BASE_DIR "/testfile"
 
-FN_SETUP(create_base_dir)
+FN_BEFORE_ALL(create_base_dir)
 {
-	CHECK(mkdir(BASE_DIR, 0755));
+	ASSERT_SUCC(mkdir(BASE_DIR, 0755));
 }
-END_SETUP()
 
 FN_TEST(chown_changes_owner)
 {
-	int fd = TEST_SUCC(creat(TEST_FILE, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(creat(TEST_FILE, 0644));
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(chown(TEST_FILE, 1000, 1000));
+	ASSERT_SUCC(chown(TEST_FILE, 1000, 1000));
 
 	struct stat st;
-	TEST_RES(stat(TEST_FILE, &st), st.st_uid == 1000 && st.st_gid == 1000);
+	int result = stat(TEST_FILE, &st);
 
-	// Restore ownership to root before cleanup
-	TEST_SUCC(chown(TEST_FILE, 0, 0));
-	TEST_SUCC(unlink(TEST_FILE));
+	ASSERT_SUCC(chown(TEST_FILE, 0, 0));
+	ASSERT_SUCC(unlink(TEST_FILE));
+	ASSERT(result == 0 && st.st_uid == 1000 && st.st_gid == 1000);
 }
-END_TEST()
 
 FN_TEST(chmod_changes_mode)
 {
-	int fd = TEST_SUCC(creat(TEST_FILE, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(creat(TEST_FILE, 0644));
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(chmod(TEST_FILE, 0755));
+	ASSERT_SUCC(chmod(TEST_FILE, 0755));
 
 	struct stat st;
-	TEST_RES(stat(TEST_FILE, &st), (st.st_mode & 0777) == 0755);
-
-	TEST_SUCC(unlink(TEST_FILE));
+	int result = stat(TEST_FILE, &st);
+	ASSERT_SUCC(unlink(TEST_FILE));
+	ASSERT(result == 0 && (st.st_mode & 0777) == 0755);
 }
-END_TEST()
 
 FN_TEST(write_updates_mtime)
 {
-	int fd = TEST_SUCC(open(TEST_FILE, O_CREAT | O_WRONLY, 0644));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(TEST_FILE, O_CREAT | O_WRONLY, 0644));
+	ASSERT_SUCC(close(fd));
 
 	struct stat st1;
-	TEST_SUCC(stat(TEST_FILE, &st1));
+	ASSERT_SUCC(stat(TEST_FILE, &st1));
 
 	// Sleep to ensure the timestamp advances
 	sleep(1);
 
-	fd = TEST_SUCC(open(TEST_FILE, O_WRONLY));
-	TEST_RES(write(fd, "hello", 5), _ret == 5);
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(TEST_FILE, O_WRONLY));
+	ASSERT_RES(write(fd, "hello", 5), _ret == 5);
+	ASSERT_SUCC(close(fd));
 
 	struct stat st2;
-	TEST_RES(stat(TEST_FILE, &st2), st2.st_mtime > st1.st_mtime);
+	ASSERT_RES(stat(TEST_FILE, &st2), st2.st_mtime > st1.st_mtime);
 
-	TEST_SUCC(unlink(TEST_FILE));
+	ASSERT_SUCC(unlink(TEST_FILE));
 }
-END_TEST()
 
 #define SUPP_GID 4242
 #define FOREIGN_GID 4243
@@ -84,22 +80,22 @@ END_TEST()
 
 static void create_owned_file(const char *path, mode_t mode, gid_t gid)
 {
-	int fd = CHECK(creat(path, mode));
-	CHECK(close(fd));
-	CHECK(chown(path, 0, gid));
+	int fd = ASSERT_SUCC(creat(path, mode));
+	ASSERT_SUCC(close(fd));
+	ASSERT_SUCC(chown(path, 0, gid));
 	/* creat() applies the umask, so set the final mode explicitly. */
-	CHECK(chmod(path, mode));
+	ASSERT_SUCC(chmod(path, mode));
 }
 
 static void open_should_succeed(const char *path, int flags)
 {
-	int fd = CHECK(open(path, flags));
-	CHECK(close(fd));
+	int fd = ASSERT_SUCC(open(path, flags));
+	ASSERT_SUCC(close(fd));
 }
 
 static void open_should_be_denied(const char *path, int flags)
 {
-	CHECK_WITH(open(path, flags), _ret == -1 && errno == EACCES);
+	ASSERT_ERRNO(open(path, flags), EACCES);
 }
 
 static void probe_group_class(void)
@@ -122,9 +118,9 @@ static void run_in_child_with_supplementary_group(void)
 {
 	gid_t groups[] = { SUPP_GID };
 
-	CHECK(syscall(SYS_setgroups, 1, groups));
-	CHECK(setresgid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
-	CHECK(setresuid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
+	ASSERT_SUCC(syscall(SYS_setgroups, 1, groups));
+	ASSERT_SUCC(setresgid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
+	ASSERT_SUCC(setresuid(NON_OWNER_UID, NON_OWNER_UID, NON_OWNER_UID));
 	probe_group_class();
 }
 
@@ -134,24 +130,22 @@ FN_TEST(supplementary_group_selects_group_class)
 	create_owned_file(GROUP_R_FILE, 0642, SUPP_GID);
 	create_owned_file(OTHER_W_FILE, 0602, FOREIGN_GID);
 
-	pid_t pid = TEST_SUCC(fork());
+	pid_t pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		run_in_child_with_supplementary_group();
 		_exit(0);
 	}
 
 	int status;
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RES(waitpid(pid, &status, 0), _ret == pid && WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
 
-	TEST_SUCC(unlink(GROUP_RW_FILE));
-	TEST_SUCC(unlink(GROUP_R_FILE));
-	TEST_SUCC(unlink(OTHER_W_FILE));
+	ASSERT_SUCC(unlink(GROUP_RW_FILE));
+	ASSERT_SUCC(unlink(GROUP_R_FILE));
+	ASSERT_SUCC(unlink(OTHER_W_FILE));
 }
-END_TEST()
 
-FN_SETUP(cleanup_base_dir)
+FN_AFTER_ALL(cleanup_base_dir)
 {
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-END_SETUP()

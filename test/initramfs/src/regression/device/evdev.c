@@ -27,14 +27,13 @@ static void cleanup_open_fds(DIR *dir)
 	}
 }
 
-FN_SETUP(open_evdev)
+FN_BEFORE_ALL(open_evdev)
 {
 	DIR *dir = opendir(INPUT_DIR);
 	if (!dir) {
 		if (errno == ENOENT || errno == ENODEV || errno == ENXIO) {
-			fprintf(stderr, "evdev tests skipped: %s (%s)\n",
-				INPUT_DIR, strerror(errno));
-			exit(EXIT_SUCCESS);
+			SKIP_ALL("evdev tests skipped: %s (%s)", INPUT_DIR,
+				 strerror(errno));
 		}
 		fprintf(stderr,
 			"fatal error: setup_open_evdev: opendir('%s') failed: %s\n",
@@ -82,29 +81,24 @@ FN_SETUP(open_evdev)
 	closedir(dir);
 
 	if (evdev_count == 0) {
-		fprintf(stderr,
-			"evdev tests skipped: no event devices found in %s\n",
-			INPUT_DIR);
-		exit(EXIT_SUCCESS);
+		SKIP_ALL("evdev tests skipped: no event devices found in %s",
+			 INPUT_DIR);
 	}
 }
-END_SETUP()
 
 // TODO: Currently this test is meaningless.
 // It is a placeholder for future tests (e.g., for ioctl commands).
 FN_TEST(open_close)
 {
-	TEST_RES(evdev_count > 0, _ret == 1);
+	ASSERT(evdev_count > 0);
 	for (size_t i = 0; i < evdev_count; ++i) {
-		TEST_RES(evdev_fds[i] >= 0, _ret == 1);
+		ASSERT(evdev_fds[i] >= 0);
 	}
 }
-END_TEST()
 
-FN_SETUP(close_evdev)
+FN_AFTER_ALL(close_evdev)
 {
 	for (size_t i = 0; i < evdev_count; ++i) {
-		CHECK(close(evdev_fds[i]));
+		ASSERT_SUCC(close(evdev_fds[i]));
 	}
 }
-END_SETUP()

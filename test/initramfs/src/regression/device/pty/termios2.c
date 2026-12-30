@@ -25,45 +25,42 @@ struct termios2 {
 static int master;
 static int slave;
 
-FN_SETUP(open_pty)
+FN_BEFORE_ALL(open_pty)
 {
-	CHECK(openpty(&master, &slave, NULL, NULL, NULL));
+	ASSERT_SUCC(openpty(&master, &slave, NULL, NULL, NULL));
 }
-END_SETUP()
 
 FN_TEST(set_termios_via_master)
 {
 	struct termios2 termios;
 	struct termios2 observed;
 
-	TEST_SUCC(ioctl(master, TCGETS2, &termios));
+	ASSERT_SUCC(ioctl(master, TCGETS2, &termios));
 	termios.c_lflag &= ~ECHO;
 	termios.c_cc[VMIN] = 2;
 	termios.c_cc[VTIME] = 3;
-	TEST_SUCC(ioctl(master, TCSETS2, &termios));
-	TEST_RES(ioctl(slave, TCGETS2, &observed),
-		 observed.c_lflag == termios.c_lflag &&
-			 observed.c_cc[VMIN] == termios.c_cc[VMIN] &&
-			 observed.c_cc[VTIME] == termios.c_cc[VTIME]);
+	ASSERT_SUCC(ioctl(master, TCSETS2, &termios));
+	ASSERT_RES(ioctl(slave, TCGETS2, &observed),
+		   observed.c_lflag == termios.c_lflag &&
+			   observed.c_cc[VMIN] == termios.c_cc[VMIN] &&
+			   observed.c_cc[VTIME] == termios.c_cc[VTIME]);
 }
-END_TEST()
 
 FN_TEST(set_termios_wait_via_master)
 {
 	struct termios2 termios;
 	struct termios2 observed;
 
-	TEST_SUCC(ioctl(master, TCGETS2, &termios));
+	ASSERT_SUCC(ioctl(master, TCGETS2, &termios));
 	termios.c_lflag |= ECHO;
 	termios.c_cc[VMIN] = 4;
 	termios.c_cc[VTIME] = 5;
-	TEST_SUCC(ioctl(master, TCSETSW2, &termios));
-	TEST_RES(ioctl(slave, TCGETS2, &observed),
-		 observed.c_lflag == termios.c_lflag &&
-			 observed.c_cc[VMIN] == termios.c_cc[VMIN] &&
-			 observed.c_cc[VTIME] == termios.c_cc[VTIME]);
+	ASSERT_SUCC(ioctl(master, TCSETSW2, &termios));
+	ASSERT_RES(ioctl(slave, TCGETS2, &observed),
+		   observed.c_lflag == termios.c_lflag &&
+			   observed.c_cc[VMIN] == termios.c_cc[VMIN] &&
+			   observed.c_cc[VTIME] == termios.c_cc[VTIME]);
 }
-END_TEST()
 
 FN_TEST(flush_pending_input)
 {
@@ -74,18 +71,16 @@ FN_TEST(flush_pending_input)
 	};
 	int bytes;
 
-	TEST_SUCC(write(master, "discard\n", 8));
-	TEST_RES(poll(&pfd, 1, -1), pfd.revents == POLLIN);
-	TEST_RES(ioctl(slave, FIONREAD, &bytes), bytes == 8);
-	TEST_SUCC(ioctl(master, TCGETS2, &termios));
-	TEST_SUCC(ioctl(master, TCSETSF2, &termios));
-	TEST_RES(ioctl(slave, FIONREAD, &bytes), bytes == 0);
+	ASSERT_SUCC(write(master, "discard\n", 8));
+	ASSERT_RES(poll(&pfd, 1, -1), pfd.revents == POLLIN);
+	ASSERT_RES(ioctl(slave, FIONREAD, &bytes), bytes == 8);
+	ASSERT_SUCC(ioctl(master, TCGETS2, &termios));
+	ASSERT_SUCC(ioctl(master, TCSETSF2, &termios));
+	ASSERT_RES(ioctl(slave, FIONREAD, &bytes), bytes == 0);
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(master));
-	CHECK(close(slave));
+	ASSERT_SUCC(close(master));
+	ASSERT_SUCC(close(slave));
 }
-END_SETUP()

@@ -8,19 +8,18 @@
 
 static int has_render_node;
 
-FN_SETUP(check_nodes_available)
+FN_BEFORE_ALL(check_nodes_available)
 {
 	int card_fd = open_drm_node_or_skip(DRM_CARD_DEVICE);
 	int render_fd = open_optional_drm_node(DRM_RENDER_DEVICE);
 
 	has_render_node = render_fd >= 0;
 	if (has_render_node) {
-		CHECK(close(render_fd));
+		ASSERT_SUCC(close(render_fd));
 	}
 
-	CHECK(close(card_fd));
+	ASSERT_SUCC(close(card_fd));
 }
-END_SETUP()
 
 FN_TEST(rdev)
 {
@@ -35,10 +34,9 @@ FN_TEST(rdev)
 			continue;
 		}
 
-		TEST_RES(stat(node->path, &stat_buf),
-			 S_ISCHR(stat_buf.st_mode) &&
-				 stat_buf.st_rdev ==
-					 makedev(node->major, node->minor));
+		ASSERT_RES(stat(node->path, &stat_buf),
+			   S_ISCHR(stat_buf.st_mode) &&
+				   stat_buf.st_rdev ==
+					   makedev(node->major, node->minor));
 	}
 }
-END_TEST()

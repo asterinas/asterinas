@@ -7,17 +7,18 @@ FN_TEST(sendto)
 {
 	char buf[1] = { 'z' };
 
-	TEST_ERRNO(sendto(sk_unbound, buf, 1, 0, &LISTEN_ADDR, LISTEN_ADDRLEN),
-		   EOPNOTSUPP);
-	TEST_ERRNO(sendto(sk_bound, buf, 1, 0, &LISTEN_ADDR2, LISTEN_ADDRLEN2),
-		   EOPNOTSUPP);
-	TEST_ERRNO(sendto(sk_listen, buf, 1, 0, &BOUND_ADDR, BOUND_ADDRLEN),
-		   EOPNOTSUPP);
-	TEST_ERRNO(sendto(sk_accepted, buf, 1, 0, &UNNAMED_ADDR,
-			  UNNAMED_ADDRLEN),
-		   EISCONN);
+	ASSERT_ERRNO(sendto(sk_unbound, buf, 1, 0, &LISTEN_ADDR,
+			    LISTEN_ADDRLEN),
+		     EOPNOTSUPP);
+	ASSERT_ERRNO(sendto(sk_bound, buf, 1, 0, &LISTEN_ADDR2,
+			    LISTEN_ADDRLEN2),
+		     EOPNOTSUPP);
+	ASSERT_ERRNO(sendto(sk_listen, buf, 1, 0, &BOUND_ADDR, BOUND_ADDRLEN),
+		     EOPNOTSUPP);
+	ASSERT_ERRNO(sendto(sk_accepted, buf, 1, 0, &UNNAMED_ADDR,
+			    UNNAMED_ADDRLEN),
+		     EISCONN);
 }
-END_TEST()
 
 FN_TEST(scm_rights)
 {
@@ -30,7 +31,8 @@ FN_TEST(scm_rights)
 	int *cdata;
 	int cfds[2];
 
-	TEST_SUCC(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fildes));
+	ASSERT_SUCC(
+		socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fildes));
 
 	memset(&mhdr, 0, sizeof(mhdr));
 	mhdr.msg_iov = &iov;
@@ -47,7 +49,7 @@ FN_TEST(scm_rights)
 	chdr->cmsg_len = CMSG_SPACE(sizeof(int) * 3);
 
 	cdata = (int *)CMSG_DATA(chdr);
-	TEST_SUCC(pipe(cfds));
+	ASSERT_SUCC(pipe(cfds));
 	cdata[0] = cfds[0];
 	cdata[1] = cfds[0];
 	cdata[2] = cfds[1];
@@ -56,16 +58,16 @@ FN_TEST(scm_rights)
 	// seems to "succeed". However, no data or control messages can
 	// be transmitted.
 	mhdr.msg_iovlen = 0;
-	TEST_SUCC(sendmsg(fildes[0], &mhdr, 0));
+	ASSERT_SUCC(sendmsg(fildes[0], &mhdr, 0));
 	mhdr.msg_iovlen = 1;
 
 	// > (1)  sendmsg(2) of four bytes, with no ancillary data.
 	// > (2)  sendmsg(2) of one byte, with ancillary data.
 	// > (3)  sendmsg(2) of four bytes, with no ancillary data.
 	//  -- https://man7.org/linux/man-pages/man7/unix.7.html
-	TEST_RES(send(fildes[0], buf, 4, 0), _ret == 4);
-	TEST_RES(sendmsg(fildes[0], &mhdr, 0), _ret == 1);
-	TEST_RES(send(fildes[0], buf, 4, 0), _ret == 4);
+	ASSERT_RES(send(fildes[0], buf, 4, 0), _ret == 4);
+	ASSERT_RES(sendmsg(fildes[0], &mhdr, 0), _ret == 1);
+	ASSERT_RES(send(fildes[0], buf, 4, 0), _ret == 4);
 
 	memset(&mhdr, 0, sizeof(mhdr));
 	mhdr.msg_iov = &iov;
@@ -82,64 +84,63 @@ FN_TEST(scm_rights)
 	// > a buffer size of 20 bytes.  The first call will receive five bytes
 	// > of data, along with the ancillary data sent by the second
 	// > sendmsg(2) call.
-	TEST_RES(recvmsg(fildes[1], &mhdr, 0),
-		 _ret == 5 &&
-			 mhdr.msg_controllen == CMSG_SPACE(sizeof(int) * 2) &&
-			 (chdr = CMSG_FIRSTHDR(&mhdr)) &&
-			 chdr->cmsg_level == SOL_SOCKET &&
-			 chdr->cmsg_type == SCM_RIGHTS &&
-			 chdr->cmsg_len == CMSG_SPACE(sizeof(int) * 2) &&
-			 (cdata = (int *)CMSG_DATA(chdr)) &&
-			 cdata[0] == cfds[1] + 1 && cdata[1] == cfds[1] + 2);
+	ASSERT_RES(recvmsg(fildes[1], &mhdr, 0),
+		   _ret == 5 &&
+			   mhdr.msg_controllen == CMSG_SPACE(sizeof(int) * 2) &&
+			   (chdr = CMSG_FIRSTHDR(&mhdr)) &&
+			   chdr->cmsg_level == SOL_SOCKET &&
+			   chdr->cmsg_type == SCM_RIGHTS &&
+			   chdr->cmsg_len == CMSG_SPACE(sizeof(int) * 2) &&
+			   (cdata = (int *)CMSG_DATA(chdr)) &&
+			   cdata[0] == cfds[1] + 1 && cdata[1] == cfds[1] + 2);
 	// > The next call will receive the remaining four
 	// > bytes of data.
-	TEST_RES(recv(fildes[1], buf, sizeof(buf), 0), _ret == 4);
+	ASSERT_RES(recv(fildes[1], buf, sizeof(buf), 0), _ret == 4);
 
 	// The purpose of the tests below is to verify that the received file
 	// descriptors are functional.
-	TEST_RES(write(cfds[1], "x", 1), _ret == 1);
-	TEST_RES(read(cdata[0], buf, 1), _ret == 1 && buf[0] == 'x');
-	TEST_RES(write(cfds[1], "y", 1), _ret == 1);
-	TEST_RES(read(cdata[1], buf, 1), _ret == 1 && buf[0] == 'y');
+	ASSERT_RES(write(cfds[1], "x", 1), _ret == 1);
+	ASSERT_RES(read(cdata[0], buf, 1), _ret == 1 && buf[0] == 'x');
+	ASSERT_RES(write(cfds[1], "y", 1), _ret == 1);
+	ASSERT_RES(read(cdata[1], buf, 1), _ret == 1 && buf[0] == 'y');
 
-	TEST_SUCC(close(cdata[0]));
-	TEST_SUCC(close(cdata[1]));
-	TEST_SUCC(close(cfds[0]));
+	ASSERT_SUCC(close(cdata[0]));
+	ASSERT_SUCC(close(cdata[1]));
+	ASSERT_SUCC(close(cfds[0]));
 
-	TEST_ERRNO(write(cfds[1], "y", 1), EPIPE);
-	TEST_SUCC(close(cfds[1]));
+	ASSERT_ERRNO(write(cfds[1], "y", 1), EPIPE);
+	ASSERT_SUCC(close(cfds[1]));
 
-	TEST_SUCC(close(fildes[0]));
-	TEST_SUCC(close(fildes[1]));
+	ASSERT_SUCC(close(fildes[0]));
+	ASSERT_SUCC(close(fildes[1]));
 }
-END_TEST()
 
-#define MAKE_SOCKOPTION_INHERIT_TEST(before_listen, after_listen,           \
-				     after_connect, after_accept)           \
-	int sk2_listen, sk2_connected, sk2_accepted;                        \
-                                                                            \
-	sk2_listen = TEST_SUCC(socket(PF_UNIX, SOCK_STREAM, 0));            \
-	TEST_SUCC(bind(sk2_listen, &UNIX_ADDR("\0abcd"), PATH_OFFSET + 5)); \
-                                                                            \
-	before_listen;                                                      \
-                                                                            \
-	TEST_SUCC(listen(sk2_listen, 0));                                   \
-                                                                            \
-	after_listen;                                                       \
-                                                                            \
-	sk2_connected = TEST_SUCC(socket(PF_UNIX, SOCK_STREAM, 0));         \
-	TEST_SUCC(connect(sk2_connected, &UNIX_ADDR("\0abcd"),              \
-			  PATH_OFFSET + 5));                                \
-                                                                            \
-	after_connect;                                                      \
-                                                                            \
-	sk2_accepted = TEST_SUCC(accept(sk2_listen, NULL, NULL));           \
-                                                                            \
-	after_accept;                                                       \
-                                                                            \
-	TEST_SUCC(close(sk2_listen));                                       \
-	TEST_SUCC(close(sk2_connected));                                    \
-	TEST_SUCC(close(sk2_accepted));
+#define MAKE_SOCKOPTION_INHERIT_TEST(before_listen, after_listen,             \
+				     after_connect, after_accept)             \
+	int sk2_listen, sk2_connected, sk2_accepted;                          \
+                                                                              \
+	sk2_listen = ASSERT_SUCC(socket(PF_UNIX, SOCK_STREAM, 0));            \
+	ASSERT_SUCC(bind(sk2_listen, &UNIX_ADDR("\0abcd"), PATH_OFFSET + 5)); \
+                                                                              \
+	before_listen;                                                        \
+                                                                              \
+	ASSERT_SUCC(listen(sk2_listen, 0));                                   \
+                                                                              \
+	after_listen;                                                         \
+                                                                              \
+	sk2_connected = ASSERT_SUCC(socket(PF_UNIX, SOCK_STREAM, 0));         \
+	ASSERT_SUCC(connect(sk2_connected, &UNIX_ADDR("\0abcd"),              \
+			    PATH_OFFSET + 5));                                \
+                                                                              \
+	after_connect;                                                        \
+                                                                              \
+	sk2_accepted = ASSERT_SUCC(accept(sk2_listen, NULL, NULL));           \
+                                                                              \
+	after_accept;                                                         \
+                                                                              \
+	ASSERT_SUCC(close(sk2_listen));                                       \
+	ASSERT_SUCC(close(sk2_connected));                                    \
+	ASSERT_SUCC(close(sk2_accepted));
 
 static int val;
 static socklen_t val_len = sizeof(val);
@@ -150,35 +151,33 @@ FN_TEST(passcred_in_listen_wont_inherit)
 {
 	MAKE_SOCKOPTION_INHERIT_TEST(
 		/* before_listen */
-		TEST_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED, &one,
-				     sizeof(one))),
+		ASSERT_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED,
+				       &one, sizeof(one))),
 		/* after_listen */
-		TEST_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED, &zero,
-				     sizeof(zero))),
+		ASSERT_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED,
+				       &zero, sizeof(zero))),
 		/* after_connect */,
 		/* after_accept */
-		TEST_RES(getsockopt(sk2_accepted, SOL_SOCKET, SO_PASSCRED, &val,
-				    &val_len),
-			 val_len == sizeof(val) && val == 0));
+		ASSERT_RES(getsockopt(sk2_accepted, SOL_SOCKET, SO_PASSCRED,
+				      &val, &val_len),
+			   val_len == sizeof(val) && val == 0));
 }
-END_TEST()
 
 FN_TEST(passcred_in_connect_will_inherit)
 {
 	MAKE_SOCKOPTION_INHERIT_TEST(
 		/* before_listen */,
 		/* after_listen */
-		TEST_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED, &one,
-				     sizeof(one))),
+		ASSERT_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED,
+				       &one, sizeof(one))),
 		/* after_connect */
-		TEST_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED, &zero,
-				     sizeof(zero))),
+		ASSERT_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED,
+				       &zero, sizeof(zero))),
 		/* after_accept */
-		TEST_RES(getsockopt(sk2_accepted, SOL_SOCKET, SO_PASSCRED, &val,
-				    &val_len),
-			 val_len == sizeof(val) && val == 1));
+		ASSERT_RES(getsockopt(sk2_accepted, SOL_SOCKET, SO_PASSCRED,
+				      &val, &val_len),
+			   val_len == sizeof(val) && val == 1));
 }
-END_TEST()
 
 FN_TEST(passcred_in_accept_wont_inherit)
 {
@@ -186,14 +185,13 @@ FN_TEST(passcred_in_accept_wont_inherit)
 		/* before_listen */,
 		/* after_listen */,
 		/* after_connect */
-		TEST_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED, &one,
-				     sizeof(one))),
+		ASSERT_SUCC(setsockopt(sk2_listen, SOL_SOCKET, SO_PASSCRED,
+				       &one, sizeof(one))),
 		/* after_accept */
-		TEST_RES(getsockopt(sk2_accepted, SOL_SOCKET, SO_PASSCRED, &val,
-				    &val_len),
-			 val_len == sizeof(val) && val == 0));
+		ASSERT_RES(getsockopt(sk2_accepted, SOL_SOCKET, SO_PASSCRED,
+				      &val, &val_len),
+			   val_len == sizeof(val) && val == 0));
 }
-END_TEST()
 
 #undef MAKE_SOCKOPTION_INHERIT_TEST
 

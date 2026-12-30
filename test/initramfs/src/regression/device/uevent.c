@@ -45,7 +45,10 @@ static unsigned long long read_seqnum(void)
 	if (len <= 0)
 		return 0;
 	buffer[len] = '\0';
-	return strtoull(buffer, NULL, 10);
+	errno = 0;
+	unsigned long long seqnum = strtoull(buffer, NULL, 10);
+	ASSERT(errno == 0);
+	return seqnum;
 }
 
 static ssize_t receive_event(char *buffer, size_t capacity)
@@ -79,57 +82,54 @@ static ssize_t receive_event(char *buffer, size_t capacity)
 	}
 }
 
-FN_SETUP(prepare)
+FN_BEFORE_ALL(prepare)
 {
-	readonly_uevent_fd = CHECK(open(UEVENT_PATH, O_RDONLY));
-	writeonly_uevent_fd = CHECK(open(UEVENT_PATH, O_WRONLY));
+	readonly_uevent_fd = ASSERT_SUCC(open(UEVENT_PATH, O_RDONLY));
+	writeonly_uevent_fd = ASSERT_SUCC(open(UEVENT_PATH, O_WRONLY));
 
-	seqnum_fd = CHECK(open("/sys/kernel/uevent_seqnum", O_RDONLY));
+	seqnum_fd = ASSERT_SUCC(open("/sys/kernel/uevent_seqnum", O_RDONLY));
 
-	uevent_socket =
-		CHECK(socket(AF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT));
+	uevent_socket = ASSERT_SUCC(
+		socket(AF_NETLINK, SOCK_DGRAM, NETLINK_KOBJECT_UEVENT));
 	struct sockaddr_nl address = {
 		.nl_family = AF_NETLINK,
 		.nl_groups = 1,
 	};
-	CHECK(bind(uevent_socket, (struct sockaddr *)&address,
-		   sizeof(address)));
+	ASSERT_SUCC(bind(uevent_socket, (struct sockaddr *)&address,
+			 sizeof(address)));
 }
-END_SETUP()
 
 FN_TEST(sysfs_environment_and_netlink_delivery)
 {
 	// 1. Read the device's environment through sysfs.
 	char buffer[8192];
-	TEST_RES(read(readonly_uevent_fd, buffer, sizeof(buffer)),
-		 _ret > 0 && has_field(buffer, _ret, '\n', "DEVNAME=null"));
+	ASSERT_RES(read(readonly_uevent_fd, buffer, sizeof(buffer)),
+		   _ret > 0 && has_field(buffer, _ret, '\n', "DEVNAME=null"));
 
 	// 2. Snapshot the sequence number and request a change event with the UUID.
 	unsigned long long seqnum_before = read_seqnum();
-	TEST_RES(write(writeonly_uevent_fd, CHANGE_ACTION,
-		       sizeof(CHANGE_ACTION) - 1),
-		 _ret == sizeof(CHANGE_ACTION) - 1);
+	ASSERT_RES(write(writeonly_uevent_fd, CHANGE_ACTION,
+			 sizeof(CHANGE_ACTION) - 1),
+		   _ret == sizeof(CHANGE_ACTION) - 1);
 
 	// 3. The counter advances at least once after the write.
-	TEST_RES(read_seqnum(), _ret > seqnum_before);
+	ASSERT(read_seqnum() > seqnum_before);
 
 	// 4. The synchronous write has already queued the target event.
 	static const char prefix[] = "change@/devices/virtual/mem/null";
-	TEST_RES(receive_event(buffer, sizeof(buffer)),
-		 _ret >= (ssize_t)sizeof(prefix) &&
-			 memcmp(buffer, prefix, sizeof(prefix)) == 0 &&
-			 has_field(buffer, _ret, '\0', "ACTION=change") &&
-			 has_field(buffer, _ret, '\0',
-				   "DEVPATH=/devices/virtual/mem/null") &&
-			 has_field(buffer, _ret, '\0', "SUBSYSTEM=mem"));
+	ASSERT_RES(receive_event(buffer, sizeof(buffer)),
+		   _ret >= (ssize_t)sizeof(prefix) &&
+			   memcmp(buffer, prefix, sizeof(prefix)) == 0 &&
+			   has_field(buffer, _ret, '\0', "ACTION=change") &&
+			   has_field(buffer, _ret, '\0',
+				     "DEVPATH=/devices/virtual/mem/null") &&
+			   has_field(buffer, _ret, '\0', "SUBSYSTEM=mem"));
 }
-END_TEST()
 
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(close(uevent_socket));
-	CHECK(close(seqnum_fd));
-	CHECK(close(writeonly_uevent_fd));
-	CHECK(close(readonly_uevent_fd));
+	ASSERT_SUCC(close(uevent_socket));
+	ASSERT_SUCC(close(seqnum_fd));
+	ASSERT_SUCC(close(writeonly_uevent_fd));
+	ASSERT_SUCC(close(readonly_uevent_fd));
 }
-END_SETUP()

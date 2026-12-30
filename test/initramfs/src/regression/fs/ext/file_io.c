@@ -12,11 +12,10 @@
 
 #define BASE_DIR EXT_TEST_ROOT "/file_io_test"
 
-FN_SETUP(create_base_dir)
+FN_BEFORE_ALL(create_base_dir)
 {
-	CHECK(mkdir(BASE_DIR, 0755));
+	ASSERT_SUCC(mkdir(BASE_DIR, 0755));
 }
-END_SETUP()
 
 FN_TEST(write_close_reopen_read)
 {
@@ -24,19 +23,18 @@ FN_TEST(write_close_reopen_read)
 	const char *msg = "hello world";
 	char buf[64] = { 0 };
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
-	TEST_RES(write(fd, msg, strlen(msg)), _ret == (ssize_t)strlen(msg));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
+	ASSERT_RES(write(fd, msg, strlen(msg)), _ret == (ssize_t)strlen(msg));
+	ASSERT_SUCC(close(fd));
 
-	fd = TEST_SUCC(open(path, O_RDONLY));
-	TEST_RES(read(fd, buf, sizeof(buf)),
-		 _ret == (ssize_t)strlen(msg) &&
-			 memcmp(buf, msg, strlen(msg)) == 0);
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(path, O_RDONLY));
+	ASSERT_RES(read(fd, buf, sizeof(buf)),
+		   _ret == (ssize_t)strlen(msg) &&
+			   memcmp(buf, msg, strlen(msg)) == 0);
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(write_partial_block)
 {
@@ -46,18 +44,18 @@ FN_TEST(write_partial_block)
 
 	memset(wbuf, 'A', sizeof(wbuf));
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
-	TEST_RES(write(fd, wbuf, sizeof(wbuf)), _ret == sizeof(wbuf));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
+	ASSERT_RES(write(fd, wbuf, sizeof(wbuf)), _ret == sizeof(wbuf));
+	ASSERT_SUCC(close(fd));
 
-	fd = TEST_SUCC(open(path, O_RDONLY));
-	TEST_RES(read(fd, rbuf, sizeof(rbuf)),
-		 _ret == sizeof(rbuf) && memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(path, O_RDONLY));
+	ASSERT_RES(read(fd, rbuf, sizeof(rbuf)),
+		   _ret == sizeof(rbuf) &&
+			   memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(write_cross_block)
 {
@@ -68,35 +66,33 @@ FN_TEST(write_cross_block)
 	for (int i = 0; i < (int)sizeof(wbuf); i++)
 		wbuf[i] = (char)(i & 0xff);
 
-	int fd = TEST_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
-	TEST_RES(write(fd, wbuf, sizeof(wbuf)), _ret == sizeof(wbuf));
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644));
+	ASSERT_RES(write(fd, wbuf, sizeof(wbuf)), _ret == sizeof(wbuf));
+	ASSERT_SUCC(close(fd));
 
-	fd = TEST_SUCC(open(path, O_RDONLY));
-	TEST_RES(read(fd, rbuf, sizeof(rbuf)),
-		 _ret == sizeof(rbuf) && memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
-	TEST_SUCC(close(fd));
+	fd = ASSERT_SUCC(open(path, O_RDONLY));
+	ASSERT_RES(read(fd, rbuf, sizeof(rbuf)),
+		   _ret == sizeof(rbuf) &&
+			   memcmp(rbuf, wbuf, sizeof(wbuf)) == 0);
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(unlink(path));
+	ASSERT_SUCC(unlink(path));
 }
-END_TEST()
 
 FN_TEST(write_dir_fd_ebadf)
 {
 	const char *dir_path = BASE_DIR "/test_dir_write";
 
-	TEST_SUCC(mkdir(dir_path, 0755));
+	ASSERT_SUCC(mkdir(dir_path, 0755));
 
-	int fd = TEST_SUCC(open(dir_path, O_RDONLY | O_DIRECTORY));
-	TEST_ERRNO(write(fd, "x", 1), EBADF);
-	TEST_SUCC(close(fd));
+	int fd = ASSERT_SUCC(open(dir_path, O_RDONLY | O_DIRECTORY));
+	ASSERT_ERRNO(write(fd, "x", 1), EBADF);
+	ASSERT_SUCC(close(fd));
 
-	TEST_SUCC(rmdir(dir_path));
+	ASSERT_SUCC(rmdir(dir_path));
 }
-END_TEST()
 
-FN_SETUP(cleanup_base_dir)
+FN_AFTER_ALL(cleanup_base_dir)
 {
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
-END_SETUP()

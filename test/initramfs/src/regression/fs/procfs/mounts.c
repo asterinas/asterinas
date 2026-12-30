@@ -13,11 +13,10 @@ FN_TEST(mounts_symlink_size)
 	struct stat st;
 	char buf[32];
 
-	TEST_RES(lstat("/proc/mounts", &st),
-		 _ret == 0 && S_ISLNK(st.st_mode) &&
-			 st.st_size == expected_size);
-	TEST_RES(readlink("/proc/mounts", buf, sizeof(buf)),
-		 _ret == expected_size &&
-			 memcmp(buf, expected_target, expected_size) == 0);
+	ASSERT_RES(lstat("/proc/mounts", &st),
+		   _ret == 0 && S_ISLNK(st.st_mode) &&
+			   st.st_size == expected_size);
+	ASSERT_RES(readlink("/proc/mounts", buf, sizeof(buf)),
+		   _ret == expected_size &&
+			   memcmp(buf, expected_target, expected_size) == 0);
 }
-END_TEST()

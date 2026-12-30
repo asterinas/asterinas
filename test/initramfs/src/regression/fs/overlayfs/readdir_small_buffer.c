@@ -38,7 +38,7 @@ static void setup_overlay_tree(void)
 
 	write_file(UPPER_DIR "/normal_file", "data");
 	/* A char-device 0:0 whiteout named like a deleted file hides itself and the lower entry. */
-	CHECK(mknod(UPPER_DIR "/deleted", S_IFCHR | 0644, makedev(0, 0)));
+	ASSERT_SUCC(mknod(UPPER_DIR "/deleted", S_IFCHR | 0644, makedev(0, 0)));
 	write_file(UPPER_DIR "/normal_extra_0", "data");
 	write_file(UPPER_DIR "/normal_extra_1", "data");
 	write_file(UPPER_DIR "/normal_extra_2", "data");
@@ -54,45 +54,43 @@ static void setup_overlay_tree(void)
 
 static void cleanup_overlay_tree(void)
 {
-	CHECK(unlink(UPPER_DIR "/normal_file"));
-	CHECK(unlink(UPPER_DIR "/deleted"));
-	CHECK(unlink(UPPER_DIR "/normal_extra_0"));
-	CHECK(unlink(UPPER_DIR "/normal_extra_1"));
-	CHECK(unlink(UPPER_DIR "/normal_extra_2"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/normal_file"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/deleted"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/normal_extra_0"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/normal_extra_1"));
+	ASSERT_SUCC(unlink(UPPER_DIR "/normal_extra_2"));
 
-	CHECK(unlink(LOWER_DIR "/deleted"));
-	CHECK(unlink(LOWER_DIR "/another_file"));
-	CHECK(unlink(LOWER_DIR "/another_extra_0"));
-	CHECK(unlink(LOWER_DIR "/another_extra_1"));
-	CHECK(unlink(LOWER_DIR "/another_extra_2"));
-	CHECK(unlink(LOWER_DIR "/another_extra_3"));
-	CHECK(unlink(LOWER_DIR "/another_extra_4"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/deleted"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/another_file"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/another_extra_0"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/another_extra_1"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/another_extra_2"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/another_extra_3"));
+	ASSERT_SUCC(unlink(LOWER_DIR "/another_extra_4"));
 
 	remove_overlay_dirs();
-	CHECK(rmdir(LOWER_DIR));
-	CHECK(rmdir(BASE_DIR));
+	ASSERT_SUCC(rmdir(LOWER_DIR));
+	ASSERT_SUCC(rmdir(BASE_DIR));
 }
 
-FN_SETUP(init)
+FN_BEFORE_ALL(init)
 {
 	setup_overlay_tree();
 	mount_overlay();
 }
 
-END_SETUP()
-
 FN_TEST(readdir_small_buffer)
 {
-	int fd = TEST_SUCC(open(MERGED_DIR, O_RDONLY | O_DIRECTORY));
+	int fd = ASSERT_SUCC(open(MERGED_DIR, O_RDONLY | O_DIRECTORY));
 
 	/* A one-dirent buffer must still yield the full view: whiteout and hidden lower excluded. */
 	char buf[ONE_LONG_DIRENT_BUF_SIZE];
 	struct readdir_result result = { 0 };
 
 	for (;;) {
-		int nread =
-			TEST_RES(syscall(SYS_getdents64, fd, buf, sizeof(buf)),
-				 _ret >= 0);
+		int nread = ASSERT_RES(syscall(SYS_getdents64, fd, buf,
+					       sizeof(buf)),
+				       _ret >= 0);
 		if (nread == 0)
 			break;
 
@@ -120,23 +118,19 @@ FN_TEST(readdir_small_buffer)
 		}
 	}
 
-	TEST_SUCC(close(fd));
-	TEST_RES(result.deleted, _ret == 0);
-	TEST_RES(result.whiteout, _ret == 0);
-	TEST_RES(result.normal_file, _ret == 1);
-	TEST_RES(result.normal_extra, _ret == NUM_UPPER_EXTRA);
-	TEST_RES(result.another_file, _ret == 1);
-	TEST_RES(result.another_extra, _ret == NUM_LOWER_EXTRA);
-	TEST_RES(result.total_entries,
-		 _ret == 2 + 1 + NUM_UPPER_EXTRA + 1 + NUM_LOWER_EXTRA);
+	ASSERT_SUCC(close(fd));
+	ASSERT(result.deleted == 0);
+	ASSERT(result.whiteout == 0);
+	ASSERT(result.normal_file == 1);
+	ASSERT(result.normal_extra == NUM_UPPER_EXTRA);
+	ASSERT(result.another_file == 1);
+	ASSERT(result.another_extra == NUM_LOWER_EXTRA);
+	ASSERT(result.total_entries ==
+	       2 + 1 + NUM_UPPER_EXTRA + 1 + NUM_LOWER_EXTRA);
 }
 
-END_TEST()
-
-FN_SETUP(cleanup)
+FN_AFTER_ALL(cleanup)
 {
-	CHECK(umount(MERGED_DIR));
+	ASSERT_SUCC(umount(MERGED_DIR));
 	cleanup_overlay_tree();
 }
-
-END_SETUP()

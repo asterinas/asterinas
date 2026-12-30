@@ -43,8 +43,8 @@ FN_TEST(tcp_read_wrap_receive_buffer_tail)
 		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
 		.sin_port = htons(LISTEN_PORT),
 	};
-	int listen_fd = TEST_SUCC(socket(AF_INET, SOCK_STREAM, 0));
-	int client_fd = TEST_SUCC(socket(AF_INET, SOCK_STREAM, 0));
+	int listen_fd = ASSERT_SUCC(socket(AF_INET, SOCK_STREAM, 0));
+	int client_fd = ASSERT_SUCC(socket(AF_INET, SOCK_STREAM, 0));
 	int server_fd;
 	int tcp_recv_buf_len = 0;
 	socklen_t optlen = sizeof(tcp_recv_buf_len);
@@ -52,44 +52,44 @@ FN_TEST(tcp_read_wrap_receive_buffer_tail)
 	size_t two_thirds_buf_len;
 	char *buf;
 
-	TEST_SUCC(bind(listen_fd, (struct sockaddr *)&listen_addr,
-		       sizeof(listen_addr)));
-	TEST_SUCC(listen(listen_fd, LISTEN_BACKLOG));
-	TEST_SUCC(connect(client_fd, (struct sockaddr *)&listen_addr,
-			  sizeof(listen_addr)));
-	server_fd = TEST_SUCC(accept(listen_fd, NULL, NULL));
+	ASSERT_SUCC(bind(listen_fd, (struct sockaddr *)&listen_addr,
+			 sizeof(listen_addr)));
+	ASSERT_SUCC(listen(listen_fd, LISTEN_BACKLOG));
+	ASSERT_SUCC(connect(client_fd, (struct sockaddr *)&listen_addr,
+			    sizeof(listen_addr)));
+	server_fd = ASSERT_SUCC(accept(listen_fd, NULL, NULL));
 
-	TEST_RES(getsockopt(client_fd, SOL_SOCKET, SO_RCVBUF, &tcp_recv_buf_len,
-			    &optlen),
-		 _ret == 0 && tcp_recv_buf_len >= 3);
+	ASSERT_RES(getsockopt(client_fd, SOL_SOCKET, SO_RCVBUF,
+			      &tcp_recv_buf_len, &optlen),
+		   _ret == 0 && tcp_recv_buf_len >= 3);
 	one_third_buf_len = tcp_recv_buf_len / 3;
 	two_thirds_buf_len = one_third_buf_len * 2;
 
-	buf = TEST_RES(malloc(two_thirds_buf_len), _ret != NULL);
+	buf = malloc(two_thirds_buf_len);
+	ASSERT(buf != NULL);
 	memset(buf, 'a', two_thirds_buf_len);
 
-	TEST_RES(send(server_fd, buf, two_thirds_buf_len, 0),
-		 _ret == (ssize_t)two_thirds_buf_len);
+	ASSERT_RES(send(server_fd, buf, two_thirds_buf_len, 0),
+		   _ret == (ssize_t)two_thirds_buf_len);
 	usleep(TCP_SETTLE_USEC);
-	TEST_RES(recv(client_fd, buf, one_third_buf_len, 0),
-		 _ret == (ssize_t)one_third_buf_len);
+	ASSERT_RES(recv(client_fd, buf, one_third_buf_len, 0),
+		   _ret == (ssize_t)one_third_buf_len);
 	usleep(TCP_SETTLE_USEC);
 
 	for (int i = 0; i < RECEIVE_BUFFER_FILL_DRAIN_ROUNDS; i++) {
-		TEST_RES(send(server_fd, buf, two_thirds_buf_len, 0),
-			 _ret == (ssize_t)two_thirds_buf_len);
+		ASSERT_RES(send(server_fd, buf, two_thirds_buf_len, 0),
+			   _ret == (ssize_t)two_thirds_buf_len);
 		usleep(TCP_SETTLE_USEC);
-		TEST_RES(recv(client_fd, buf, two_thirds_buf_len, 0),
-			 _ret == (ssize_t)two_thirds_buf_len);
+		ASSERT_RES(recv(client_fd, buf, two_thirds_buf_len, 0),
+			   _ret == (ssize_t)two_thirds_buf_len);
 		usleep(TCP_SETTLE_USEC);
 	}
 
-	TEST_RES(recv(client_fd, buf, two_thirds_buf_len, 0),
-		 _ret == (ssize_t)one_third_buf_len);
+	ASSERT_RES(recv(client_fd, buf, two_thirds_buf_len, 0),
+		   _ret == (ssize_t)one_third_buf_len);
 
 	free(buf);
-	TEST_SUCC(close(client_fd));
-	TEST_SUCC(close(server_fd));
-	TEST_SUCC(close(listen_fd));
+	ASSERT_SUCC(close(client_fd));
+	ASSERT_SUCC(close(server_fd));
+	ASSERT_SUCC(close(listen_fd));
 }
-END_TEST()

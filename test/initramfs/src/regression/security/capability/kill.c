@@ -2,7 +2,7 @@
 
 #define _GNU_SOURCE
 
-#include "../../common/capability.h"
+#include "../../common/by_subsystem/capability.h"
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -15,39 +15,38 @@ FN_TEST(kill_requires_cap_kill_for_other_uid)
 	char ready_byte;
 	int status;
 
-	TEST_SUCC(pipe(ready_pipe));
-	TEST_SUCC(pipe(release_pipe));
+	ASSERT_SUCC(pipe(ready_pipe));
+	ASSERT_SUCC(pipe(release_pipe));
 
-	pid = TEST_SUCC(fork());
+	pid = ASSERT_SUCC(fork());
 	if (pid == 0) {
 		char byte;
 
-		CHECK(close(ready_pipe[0]));
-		CHECK(close(release_pipe[1]));
-		CHECK(setresgid(1000, 1000, 1000));
-		CHECK(setresuid(1000, 1000, 1000));
-		CHECK(write(ready_pipe[1], "r", 1));
-		CHECK(close(ready_pipe[1]));
-		CHECK(read(release_pipe[0], &byte, sizeof(byte)));
-		CHECK(close(release_pipe[0]));
+		ASSERT_SUCC(close(ready_pipe[0]));
+		ASSERT_SUCC(close(release_pipe[1]));
+		ASSERT_SUCC(setresgid(1000, 1000, 1000));
+		ASSERT_SUCC(setresuid(1000, 1000, 1000));
+		ASSERT_SUCC(write(ready_pipe[1], "r", 1));
+		ASSERT_SUCC(close(ready_pipe[1]));
+		ASSERT_SUCC(read(release_pipe[0], &byte, sizeof(byte)));
+		ASSERT_SUCC(close(release_pipe[0]));
 		_exit(EXIT_SUCCESS);
 	}
 
-	TEST_SUCC(close(ready_pipe[1]));
-	TEST_SUCC(close(release_pipe[0]));
-	TEST_SUCC(read(ready_pipe[0], &ready_byte, sizeof(ready_byte)));
-	TEST_SUCC(close(ready_pipe[0]));
+	ASSERT_SUCC(close(ready_pipe[1]));
+	ASSERT_SUCC(close(release_pipe[0]));
+	ASSERT_SUCC(read(ready_pipe[0], &ready_byte, sizeof(ready_byte)));
+	ASSERT_SUCC(close(ready_pipe[0]));
 
-	TEST_SUCC(kill(pid, 0));
+	ASSERT_SUCC(kill(pid, 0));
 
 	drop_capability(CAP_KILL);
-	TEST_ERRNO(kill(pid, 0), EPERM);
+	ASSERT_ERRNO(kill(pid, 0), EPERM);
 
-	TEST_SUCC(write(release_pipe[1], "x", 1));
-	TEST_SUCC(close(release_pipe[1]));
+	ASSERT_SUCC(write(release_pipe[1], "x", 1));
+	ASSERT_SUCC(close(release_pipe[1]));
 
-	TEST_RES(waitpid(pid, &status, 0),
-		 _ret == pid && WIFEXITED(status) &&
-			 WEXITSTATUS(status) == EXIT_SUCCESS);
+	ASSERT_RES(waitpid(pid, &status, 0),
+		   _ret == pid && WIFEXITED(status) &&
+			   WEXITSTATUS(status) == EXIT_SUCCESS);
 }
-END_TEST()
