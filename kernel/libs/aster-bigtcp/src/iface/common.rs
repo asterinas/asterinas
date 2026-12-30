@@ -21,10 +21,7 @@ use smoltcp::{
 };
 
 use super::{
-    Iface, InterfaceName,
-    poll::{PollContext, SocketTableAction},
-    poll_iface::PollableIface,
-    port::BindPortConfig,
+    Iface, InterfaceName, poll::PollContext, poll_iface::PollableIface, port::BindPortConfig,
     time::get_network_timestamp,
 };
 use crate::{
@@ -319,24 +316,9 @@ impl<E: Ext> IfaceCommon<E> {
         interface.context_mut().now = get_network_timestamp();
 
         let mut sockets = self.sockets.lock();
-        let mut socket_actions = Vec::new();
-
-        let mut context = PollContext::new(interface.as_mut(), &sockets, &mut socket_actions);
+        let mut context = PollContext::new(interface.as_mut(), &mut sockets);
         let is_rx_exhausted = context.poll_ingress(device, phy, rx_budget);
         let is_tx_saturated = context.poll_egress(device, phy);
-
-        // Insert new connections and remove dead connections.
-        for action in socket_actions.into_iter() {
-            match action {
-                SocketTableAction::AddTcpConn(new_tcp_conn) => {
-                    let res = sockets.insert_connection(new_tcp_conn);
-                    debug_assert!(res.is_ok());
-                }
-                SocketTableAction::DelTcpConn(dead_conn_key) => {
-                    sockets.remove_dead_tcp_connection(&dead_conn_key);
-                }
-            }
-        }
 
         let next_poll = interface.next_poll_at_ms(is_tx_saturated);
         let should_wake_poller = self.sched_poll.schedule_next_poll(next_poll);

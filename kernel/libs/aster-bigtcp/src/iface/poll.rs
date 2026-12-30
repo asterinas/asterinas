@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::{sync::Arc, vec::Vec};
-
 use ostd::mm::{Infallible, VmReader};
 use smoltcp::{
     phy::ChecksumCapabilities,
@@ -34,30 +32,12 @@ use crate::{
 
 pub(super) struct PollContext<'a, E: Ext> {
     iface: PollableIfaceMut<'a, E>,
-    sockets: &'a SocketTable<E>,
-    actions: &'a mut Vec<SocketTableAction<E>>,
-}
-
-/// Socket table actions such as adding or removing TCP connections.
-///
-/// Note that they must be performed in order. This is because the same connection key can occur
-/// multiple times, but with different types of operations (e.g., add or remove).
-pub(super) enum SocketTableAction<E: Ext> {
-    AddTcpConn(Arc<TcpConnectionBg<E>>),
-    DelTcpConn(ConnectionKey),
+    sockets: &'a mut SocketTable<E>,
 }
 
 impl<'a, E: Ext> PollContext<'a, E> {
-    pub(super) fn new(
-        iface: PollableIfaceMut<'a, E>,
-        sockets: &'a SocketTable<E>,
-        actions: &'a mut Vec<SocketTableAction<E>>,
-    ) -> Self {
-        Self {
-            iface,
-            sockets,
-            actions,
-        }
+    pub(super) fn new(iface: PollableIfaceMut<'a, E>, sockets: &'a mut SocketTable<E>) -> Self {
+        Self { iface, sockets }
     }
 }
 
@@ -211,59 +191,36 @@ impl<E: Ext> PollContext<'_, E> {
             ip_repr.src_addr(),
             tcp_repr.src_port,
         );
-        let mut connection_in_table = self.sockets.lookup_connection(&connection_key);
-
-        loop {
-            // First try the connection in the socket table, as this is the most common. If it
-            // fails, it might mean that the connection is dead, the next step is to try the new
-            // connections instead.
-            let (should_break, connection) = if let Some(conn) = connection_in_table.take() {
-                (false, Some(conn))
-            } else {
-                // Find in reverse order because old connections must have been dead.
-                (
-                    true,
-                    self.actions
-                        .iter()
-                        .rev()
-                        .flat_map(|action| match action {
-                            SocketTableAction::AddTcpConn(conn) => Some(conn),
-                            SocketTableAction::DelTcpConn(_) => None,
-                        })
-                        .find(|conn| conn.connection_key() == &connection_key),
-                )
-            };
-
-            if let Some(connection) = connection {
-                let (process_result, became_dead) =
-                    connection.process(&mut self.iface, ip_repr, tcp_repr, payload.clone());
-                if *became_dead {
-                    self.actions
-                        .push(SocketTableAction::DelTcpConn(*connection.connection_key()));
-                }
-                match process_result {
-                    TcpProcessResult::NotProcessed => {}
-                    TcpProcessResult::Processed => return None,
-                    TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr) => {
-                        return Some((ip_repr, tcp_repr));
-                    }
-                }
+        if let Some(connection) = self.sockets.lookup_connection(&connection_key) {
+            let (result, became_dead) =
+                connection.process(&mut self.iface, ip_repr, tcp_repr, payload.clone());
+            if *became_dead {
+                self.sockets.remove_dead_tcp_connection(&connection_key);
             }
 
-            if should_break {
-                break;
+            match result {
+                TcpProcessResult::NotProcessed => {}
+                TcpProcessResult::Processed => return None,
+                TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr) => {
+                    return Some((ip_repr, tcp_repr));
+                }
             }
         }
 
         // Process packets that request to create new connections second.
-        if tcp_repr.control == TcpControl::Syn && tcp_repr.ack_number.is_none() {
+        if tcp_repr.control == TcpControl::Syn
+            && tcp_repr.ack_number.is_none()
+            // A closed socket awaiting RST transmission still owns the tuple.
+            && self.sockets.lookup_connection(&connection_key).is_none()
+        {
             let listener_key = ListenerKey::new(ip_repr.dst_addr(), tcp_repr.dst_port);
             if let Some(listener) = self.sockets.lookup_listener(&listener_key) {
                 let (processed, new_tcp_conn) =
                     listener.process(&mut self.iface, ip_repr, tcp_repr, payload.clone());
 
                 if let Some(tcp_conn) = new_tcp_conn {
-                    self.actions.push(SocketTableAction::AddTcpConn(tcp_conn));
+                    let res = self.sockets.insert_connection(tcp_conn);
+                    debug_assert!(res.is_ok());
                 }
 
                 match processed {
@@ -519,7 +476,7 @@ impl<E: Ext> PollContext<'_, E> {
 
             let (reply, became_dead) =
                 TcpConnectionBg::dispatch(&socket, &mut self.iface, |iface, ip_repr, tcp_repr| {
-                    let mut this = PollContext::new(iface, self.sockets, self.actions);
+                    let mut this = PollContext::new(iface, self.sockets);
 
                     if !this.iface.context().is_unicast_local(ip_repr.dst_addr()) {
                         tx_packet = this.emit_tcp(phy, ip_repr, tcp_repr);
@@ -546,8 +503,11 @@ impl<E: Ext> PollContext<'_, E> {
                 });
 
             if *became_dead {
-                self.actions
-                    .push(SocketTableAction::DelTcpConn(*socket.connection_key()));
+                // `TcpConnection::connect_state` checks the reference count when the table notifies
+                // the observer.
+                let key = *socket.connection_key();
+                drop(socket);
+                self.sockets.remove_dead_tcp_connection(&key);
             }
 
             match (deferred, reply) {
