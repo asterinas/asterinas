@@ -122,11 +122,13 @@ impl ExfatChain {
         self.fs.upgrade().unwrap()
     }
 
-    pub(super) fn physical_cluster_start_offset(&self) -> usize {
-        let cluster_num = (self.current - EXFAT_RESERVED_CLUSTERS) as usize;
-        (cluster_num * self.cluster_size())
+    pub(super) fn physical_cluster_start_offset(&self) -> Result<usize> {
+        let Some(cluster_num) = self.current.checked_sub(EXFAT_RESERVED_CLUSTERS) else {
+            return Err(errno!(EINVAL, "invalid cluster ID"));
+        };
+        Ok((cluster_num as usize * self.cluster_size())
             + self.fs().super_block().data_start_sector as usize
-                * self.fs().super_block().sector_size as usize
+                * self.fs().super_block().sector_size as usize)
     }
 
     // Walk to the cluster at the given offset, return the new relative offset
@@ -374,5 +376,27 @@ impl ClusterAllocator for ExfatChain {
         self.num_clusters -= drop_num;
 
         Ok(())
+    }
+}
+
+#[cfg(ktest)]
+mod test {
+    use ostd::prelude::ktest;
+
+    use super::*;
+
+    #[ktest]
+    fn physical_cluster_start_offset_rejects_reserved_clusters() {
+        for current in 0..EXFAT_RESERVED_CLUSTERS {
+            let chain = ExfatChain {
+                current,
+                num_clusters: 1,
+                flags: FatChainFlags::ALLOC_POSSIBLE,
+                fs: Weak::default(),
+            };
+
+            let err = chain.physical_cluster_start_offset().unwrap_err();
+            assert_eq!(err.error(), Errno::EINVAL);
+        }
     }
 }
