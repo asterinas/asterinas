@@ -428,10 +428,12 @@ pub(crate) fn last_tid() -> Tid {
 }
 
 /// The maximum allowed process ID.
+///
+/// Linux limits the maximum PID to `PID_MAX_LIMIT`, which is `4 * 1024 * 1024`
+/// on 64-bit systems, and reports the limit through `/proc/sys/kernel/pid_max`.
 //
-// FIXME: The current value is chosen arbitrarily.
-// This value can be modified by the user by writing to `/proc/sys/kernel/pid_max`.
-pub(crate) const PID_MAX: u32 = u32::MAX / 2;
+// FIXME: Writing to `/proc/sys/kernel/pid_max` is not supported yet.
+pub(crate) const PID_MAX: u32 = 4 * 1024 * 1024;
 
 /// The sleeping state of a thread.
 #[derive(Clone, Copy, Debug)]
