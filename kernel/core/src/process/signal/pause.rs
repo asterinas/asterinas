@@ -10,10 +10,7 @@ use crate::{
         signal::HandlePendingSignal,
     },
     thread::AsThread,
-    time::{
-        timer::TimerGuard,
-        wait::{ManagedTimeout, TimeoutExt},
-    },
+    time::wait::{ManagedTimeout, TimeoutExt},
 };
 
 /// `Pause` is an extension trait to make [`Waiter`] and [`WaitQueue`] signal aware.
@@ -169,12 +166,9 @@ impl Pause for Waiter {
     }
 
     fn pause_timeout(&self, timeout: &TimeoutExt<'_>) -> Result<()> {
-        let timer = timeout.check_expired()?.map(|timeout| {
-            let waker = self.waker();
-            timeout.create_timer(move |_guard: TimerGuard| {
-                waker.wake_up();
-            })
-        });
+        let timer = timeout
+            .check_expired()?
+            .map(|timeout| timeout.create_timer(self.waker()));
 
         let posix_thread_opt = self
             .task()
