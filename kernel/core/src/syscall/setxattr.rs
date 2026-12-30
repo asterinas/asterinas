@@ -86,6 +86,11 @@ pub(super) fn sys_fsetxattr(
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
 
+    // A descriptor opened with `O_PATH` does not refer to an open file.
+    if file.status_flags().contains(StatusFlags::O_PATH) {
+        return Err(errno!(EBADF, "the file is opened as a path"));
+    }
+
     let user_space = ctx.user_space();
     setxattr(
         XattrFileCtx::FileHandle(file),

@@ -3,7 +3,10 @@
 use super::SyscallReturn;
 use crate::{
     fs::{
-        file::file_table::{RawFileDesc, get_file_fast},
+        file::{
+            StatusFlags,
+            file_table::{RawFileDesc, get_file_fast},
+        },
         utils::PATH_MAX,
         vfs::path::{AT_FDCWD, EmptyPathStr, FsPath},
     },
@@ -24,6 +27,12 @@ pub(super) fn sys_fchown(
 
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
+
+    // A descriptor opened with `O_PATH` does not refer to an open file.
+    if file.status_flags().contains(StatusFlags::O_PATH) {
+        return Err(errno!(EBADF, "the file is opened as a path"));
+    }
+
     file.path().chown(uid, gid, ctx)?;
     Ok(SyscallReturn::Return(0))
 }
