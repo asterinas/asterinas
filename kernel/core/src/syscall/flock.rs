@@ -12,6 +12,13 @@ use crate::{
 pub(super) fn sys_flock(raw_fd: RawFileDesc, ops: i32, ctx: &Context) -> Result<SyscallReturn> {
     debug!("flock: raw_fd: {}, ops: {:?}", raw_fd, ops);
 
+    // The legacy `LOCK_MAND` mode has been removed from Linux, which silently
+    // ignores any request carrying this bit and returns 0 without touching any
+    // lock (see `fs/locks.c`). Mirror that before resolving the file descriptor.
+    if (ops & FlockOps::LOCK_MAND) != 0 {
+        return Ok(SyscallReturn::Return(0));
+    }
+
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
     let inode_file = file.as_inode_handle_or_err()?;
@@ -56,6 +63,13 @@ bitflags! {
 }
 
 impl FlockOps {
+    /// The legacy `LOCK_MAND` flag (0x20), whose support has been removed.
+    ///
+    /// Linux ignores it at the syscall entry, so it is deliberately kept out of
+    /// the `bitflags` set above: requests carrying this bit must never be parsed
+    /// into `FlockOps` and never reach the lock-acquisition path.
+    const LOCK_MAND: i32 = 0x20;
+
     fn from_i32(bits: i32) -> Result<Self> {
         if let Some(ops) = Self::from_bits(bits) {
             if ops.contains(Self::LOCK_SH) {
