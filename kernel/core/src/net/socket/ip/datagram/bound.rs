@@ -5,7 +5,7 @@ use aster_bigtcp::{
         IoError,
         udp::{RecvError, SendError},
     },
-    wire::IpEndpoint,
+    wire::{IpAddress, IpEndpoint},
 };
 
 use crate::{
@@ -43,21 +43,22 @@ impl BoundDatagram {
         &mut self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, IpEndpoint)> {
-        let result = self
-            .bound_socket
-            .recv(flags.receive_behavior(), |mut packet, endpoint| {
+    ) -> Result<(RecvOutput, IpEndpoint, IpAddress)> {
+        let result = self.bound_socket.recv(
+            flags.receive_behavior(),
+            |mut packet, src_endpoint, dst_addr| {
                 let message_len = packet.remain();
                 let copied_res = writer.write(&mut packet);
-                (copied_res, endpoint, message_len)
-            });
+                (copied_res, src_endpoint, dst_addr, message_len)
+            },
+        );
 
         match result {
-            Ok((Ok(copied_len), endpoint, message_len)) => {
+            Ok((Ok(copied_len), src_endpoint, dst_addr, message_len)) => {
                 let output = RecvOutput::new_for_packet(flags, copied_len, message_len);
-                Ok((output, endpoint))
+                Ok((output, src_endpoint, dst_addr))
             }
-            Ok((Err(err), _, _)) => Err(err.into()),
+            Ok((Err(err), _, _, _)) => Err(err.into()),
             Err(RecvError::Exhausted) => Err(errno!(EAGAIN, "the receive buffer is empty")),
         }
     }

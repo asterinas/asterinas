@@ -637,3 +637,32 @@ FN_TEST(ip_recverr)
 		 recverr == 1 && recverr_len == 4);
 }
 END_TEST()
+
+FN_TEST(ip_pktinfo)
+{
+	int pktinfo;
+	socklen_t pktinfo_len = sizeof(pktinfo);
+
+	// 1. Check default value
+	TEST_RES(getsockopt(sk_unbound, IPPROTO_IP, IP_PKTINFO, &pktinfo,
+			    &pktinfo_len),
+		 pktinfo == 0 && pktinfo_len == 4);
+	TEST_RES(getsockopt(sk_udp, IPPROTO_IP, IP_PKTINFO, &pktinfo,
+			    &pktinfo_len),
+		 pktinfo == 0 && pktinfo_len == 4);
+
+	// 2. Set and get value
+	pktinfo = 100;
+	TEST_SUCC(setsockopt(sk_unbound, IPPROTO_IP, IP_PKTINFO, &pktinfo,
+			     pktinfo_len));
+	TEST_RES(getsockopt(sk_unbound, IPPROTO_IP, IP_PKTINFO, &pktinfo,
+			    &pktinfo_len),
+		 pktinfo == 1 && pktinfo_len == 4);
+	pktinfo = -1;
+	TEST_SUCC(setsockopt(sk_udp, IPPROTO_IP, IP_PKTINFO, &pktinfo,
+			     pktinfo_len));
+	TEST_RES(getsockopt(sk_udp, IPPROTO_IP, IP_PKTINFO, &pktinfo,
+			    &pktinfo_len),
+		 pktinfo == 1 && pktinfo_len == 4);
+}
+END_TEST()
