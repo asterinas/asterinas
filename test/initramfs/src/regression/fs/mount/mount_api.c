@@ -218,3 +218,26 @@ FN_TEST(move_mount_empty_path_nonempty_from_path)
 	TEST_SUCC(rmdir(dst));
 }
 END_TEST()
+
+FN_TEST(mount_disk_fs_rejects_non_block_source_with_enotblk)
+{
+	const char *target = "/tmp/mount_enotblk_target";
+	const char *reg_src = "/tmp/mount_enotblk_regular";
+	int fd;
+
+	unlink(reg_src);
+	rmdir(target);
+	ensure_dir(target);
+
+	fd = CHECK(open(reg_src, O_CREAT | O_RDWR, 0644));
+	TEST_SUCC(close(fd));
+
+	TEST(mount(reg_src, target, "ext2", 0, NULL), ENOTBLK, _ret == -1);
+	if (access("/dev/zero", F_OK) == 0)
+		TEST(mount("/dev/zero", target, "ext2", 0, NULL), ENOTBLK,
+		     _ret == -1);
+
+	TEST_SUCC(unlink(reg_src));
+	TEST_SUCC(rmdir(target));
+}
+END_TEST()
