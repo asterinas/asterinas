@@ -3,6 +3,7 @@
 //! Platform-specific code for the x86 platform.
 
 pub(crate) mod boot;
+pub(crate) mod code_patch;
 pub mod cpu;
 pub mod device;
 pub(crate) mod io;
@@ -97,6 +98,22 @@ pub(crate) unsafe fn late_init_on_bsp() {
 
     kernel::tsc::init_tsc_freq();
     timer::init_on_bsp();
+
+    let boot_patches = {
+        #[cfg(ktest)]
+        {
+            let mut patches = alloc::vec::Vec::new();
+            code_patch::stage_boot_test_patches(&mut patches);
+            patches
+        }
+        #[cfg(not(ktest))]
+        {
+            alloc::vec::Vec::new()
+        }
+    };
+    // SAFETY: Kernel mapping and heap are active on the BSP before APs start,
+    // and modified boot slots are unreachable from asynchronous handlers.
+    unsafe { crate::code_patch::apply_boot_patches(&boot_patches) };
 
     // SAFETY: We're on the BSP and we're ready to boot all APs.
     unsafe { crate::boot::smp::boot_all_aps() };

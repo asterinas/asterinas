@@ -160,8 +160,18 @@ pub(crate) unsafe fn do_inter_processor_call(_trapframe: &TrapFrame) {
     // No races because we are in IRQs.
     let this_cpu_id = crate::cpu::CpuId::current_racy();
 
-    let mut queue = CALL_QUEUES.get_on_cpu(this_cpu_id).lock();
-    while let Some(call_fn) = queue.pop_front() {
+    loop {
+        let mut queue = CALL_QUEUES.get_on_cpu(this_cpu_id).lock();
+        let Some(call_fn) = queue.pop_front() else {
+            // Clear the pending flag before dropping the lock to avoid races.
+            HAS_PENDING_IPIS
+                .get_on_cpu(this_cpu_id)
+                .store(false, Ordering::Release);
+            break;
+        };
+        // Drop the queue lock before invoking `call_fn` so callbacks that wait
+        // on cross-CPU barriers cannot deadlock other CPUs enqueueing new IPIs.
+        drop(queue);
         crate::debug!(
             "Performing inter-processor call to {:#?} on CPU {:#?}",
             call_fn,
@@ -169,10 +179,6 @@ pub(crate) unsafe fn do_inter_processor_call(_trapframe: &TrapFrame) {
         );
         call_fn();
     }
-    // Clear the pending flag before dropping the lock to avoid races.
-    HAS_PENDING_IPIS
-        .get_on_cpu(this_cpu_id)
-        .store(false, Ordering::Release);
 }
 
 pub(super) fn init() {
