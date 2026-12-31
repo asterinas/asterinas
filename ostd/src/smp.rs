@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use spin::Once;
 
+pub(crate) use self::init::APS_BOOTED;
 use crate::{
     arch::{irq::HwCpuId, trap::TrapFrame},
     cpu::{CpuSet, PinCurrentCpu},
@@ -180,6 +181,15 @@ pub(super) fn init() {
         let hw_cpu_ids = crate::boot::smp::construct_hw_cpu_id_mapping();
         IpiSender { hw_cpu_ids }
     });
+}
+
+mod init {
+    use crate::bootstrap::Condition;
+
+    /// APs have been booted, so more than one CPU may be running.
+    ///
+    /// This condition also holds if there are no APs to boot.
+    pub(crate) const APS_BOOTED: Condition = Condition::global("smp::APS_BOOTED");
 }
 
 #[cfg(ktest)]

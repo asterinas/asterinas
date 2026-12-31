@@ -34,6 +34,8 @@ macro_rules! __log_prefix {
 pub mod arch;
 
 pub mod boot;
+#[expect(dead_code, unused_imports)] // TODO: Use the module to bootstrap OSTD.
+mod bootstrap;
 pub mod console;
 pub mod cpu;
 mod error;
