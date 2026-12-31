@@ -2,7 +2,10 @@
 
 use core::sync::atomic::Ordering;
 
-use super::{INIT_PROCESS_PID, Pid, Process, pid_table};
+use super::{
+    INIT_PROCESS_PID, Pid, Process, pid_table, posix_thread::AsPosixThread,
+    signal::constants::SIGCHLD,
+};
 use crate::{
     events::IoEvents, fs::cgroupfs::CgroupMembership, prelude::*,
     process::signal::signals::kernel::KernelSignal,
@@ -33,11 +36,30 @@ pub(super) fn exit_process(current_process: &Process) {
     //
     // This must happen after `move_children_to_reaper_process`. See the comments in
     // `find_reaper_process` for details.
-    current_process.status().set_zombie();
+    //
+    // Synchronize marking the process as a zombie with tracer detachment so a
+    // detaching tracer either observes the zombie or leaves notification to us.
+    let mut tracer = None;
+    current_process
+        .main_thread()
+        .as_posix_thread()
+        .unwrap()
+        .with_tracer(|current_tracer| {
+            current_process.status().set_zombie();
+            tracer = current_tracer.map(|tracer| tracer.as_posix_thread().unwrap().process());
+        });
 
     current_process.pidfile_pollee.notify(IoEvents::IN);
 
-    send_child_death_signal(current_process);
+    // A tracer outside the parent process can only collect the leader's exit
+    // after the whole process becomes a zombie.
+    if let Some(tracer) = tracer
+        && tracer.pid() != current_process.parent().pid()
+    {
+        send_tracee_death_signal(&tracer);
+    } else {
+        send_child_death_signal(current_process);
+    }
 
     // Remove the process from the cgroup.
     let mut cgroup_guard = CgroupMembership::write_lock();
@@ -175,13 +197,19 @@ fn send_parent_death_signal(children: &BTreeMap<Pid, Arc<Process>>) {
 }
 
 /// Sends a child-death signal to the parent.
-fn send_child_death_signal(current_process: &Process) {
-    let Some(parent) = current_process.parent().lock().process().upgrade() else {
+pub(super) fn send_child_death_signal(child: &Process) {
+    let Some(parent) = child.parent().lock().process().upgrade() else {
         return;
     };
 
-    if let Some(signal) = current_process.exit_signal().map(KernelSignal::new) {
+    if let Some(signal) = child.exit_signal().map(KernelSignal::new) {
         parent.enqueue_signal(Box::new(signal));
     };
     parent.children_wait_queue().wake_all();
+}
+
+/// Sends a tracee-death signal to the tracer.
+pub(super) fn send_tracee_death_signal(tracer: &Process) {
+    tracer.enqueue_signal(Box::new(KernelSignal::new(SIGCHLD)));
+    tracer.children_wait_queue().wake_all();
 }
