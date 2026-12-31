@@ -180,7 +180,7 @@ enum PrctlCmd {
     PR_GET_DUMPABLE,
     PR_SET_DUMPABLE(Dumpable),
     PR_GET_KEEPCAPS,
-    PR_SET_KEEPCAPS(u32),
+    PR_SET_KEEPCAPS(u64),
     PR_SET_NAME(Vaddr),
     PR_GET_NAME(Vaddr),
     PR_CAPBSET_READ(CapSet),
