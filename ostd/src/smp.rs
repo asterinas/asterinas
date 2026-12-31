@@ -262,3 +262,9 @@ mod test {
         assert_eq!(IPI_CALL_COUNT.load(Ordering::Relaxed) - before, 2);
     }
 }
+
+#[cfg(all(feature = "dynamic_debug", target_arch = "x86_64"))]
+pub(crate) fn send_debug_ipi(cpu: usize, vector: u8, guard: &dyn PinCurrentCpu) {
+    let sender = IPI_SENDER.get().expect("SMP sender is not initialized");
+    crate::arch::irq::send_ipi_on_vector(sender.hw_cpu_ids[cpu], vector, guard);
+}

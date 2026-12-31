@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod cap_last_cap;
+mod dynamic_debug;
 mod overflow_gid;
 mod overflow_uid;
 mod pid_max;
@@ -51,6 +52,11 @@ impl KernelDirOps {
             "cap_last_cap",
             InodeType::File,
             CapLastCapFileOps::new_inode,
+        ),
+        (
+            "dynamic_debug",
+            InodeType::File,
+            dynamic_debug::DynamicDebugFileOps::new_inode,
         ),
         ("domainname", InodeType::File, DomainnameFileOps::new_inode),
         ("hostname", InodeType::File, HostnameFileOps::new_inode),

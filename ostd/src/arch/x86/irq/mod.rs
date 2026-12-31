@@ -15,6 +15,8 @@ mod ops;
 mod remapping;
 
 pub use chip::{IRQ_CHIP, IrqChip, MappedIrqLine};
+#[cfg(feature = "dynamic_debug")]
+pub(crate) use ipi::send_ipi_on_vector;
 pub(crate) use ipi::{HwCpuId, send_ipi};
 pub(crate) use ops::{
     disable_local, disable_local_and_halt, enable_local, enable_local_and_halt, is_local_enabled,

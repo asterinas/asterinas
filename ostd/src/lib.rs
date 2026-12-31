@@ -17,6 +17,8 @@
 #![warn(missing_docs)]
 
 extern crate alloc;
+#[doc(hidden)]
+pub extern crate core as __core;
 #[macro_use]
 extern crate ostd_pod;
 
@@ -140,6 +142,8 @@ unsafe fn init() {
     arch::irq::enable_local();
 
     invoke_ffi_init_funcs();
+
+    log::dynamic_debug::init();
 
     IN_BOOTSTRAP_CONTEXT.store(false, Ordering::Relaxed);
 }

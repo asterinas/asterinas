@@ -142,6 +142,10 @@ pub(crate) unsafe fn init_on_cpu() {
 // SAFETY: The name does not collide with other symbols.
 #[unsafe(no_mangle)]
 unsafe extern "sysv64" fn trap_handler(f: &mut TrapFrame) {
+    #[cfg(feature = "dynamic_debug")]
+    if matches!(f.trap_num, 2 | 18) {
+        crate::arch::static_branch::critical_exception();
+    }
     fn enable_local_if(cond: bool) {
         if cond {
             enable_local();

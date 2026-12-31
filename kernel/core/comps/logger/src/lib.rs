@@ -27,11 +27,13 @@ macro_rules! __log_prefix {
 
 mod aster_logger;
 mod console;
+pub mod dynamic_debug;
 
 pub use console::_print;
 
 #[init_component]
 fn init() -> Result<(), ComponentInitError> {
+    dynamic_debug::init();
     aster_logger::init();
     Ok(())
 }

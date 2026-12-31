@@ -72,9 +72,9 @@ pub fn __write_log_record(record: &Record) {
 pub trait Log: Sync + Send {
     /// Logs a record.
     ///
-    /// The caller (the `log!` macro) has already verified that the record's
-    /// level passes both the compile-time and runtime level filters. The
-    /// backend does not need to re-check the level.
+    /// The logging macros verify the applicable level or dynamic call-site
+    /// policy. An explicitly enabled debug site may override the runtime
+    /// global threshold. The backend must preserve that decision.
     fn log(&self, record: &Record);
 }
 
@@ -177,11 +177,32 @@ static DYNAMIC_MAX_LEVEL: AtomicU8 = {
 /// This function is intended to be called sequentially:
 /// concurrent calls to this function may cause the maximum levels
 /// kept by OSTD and `log` to diverge.
-pub fn set_max_level(mut filter: LevelFilter) {
-    if filter > STATIC_MAX_LEVEL {
-        filter = STATIC_MAX_LEVEL;
-    }
+///
+/// With dynamic debugging initialized, this operation also recomputes call
+/// sites and requires task context with IRQs enabled.
+///
+/// # Panics
+///
+/// Panics if synchronizing dynamic call sites fails. Use [`try_set_max_level`]
+/// when the caller needs to handle an update failure.
+pub fn set_max_level(filter: LevelFilter) {
+    try_set_max_level(filter).expect("global log-level update failed");
+}
 
+/// Updates the global threshold together with unmatched dynamic call sites.
+pub fn try_set_max_level(filter: LevelFilter) -> Result<(), super::dynamic_debug::UpdateError> {
+    let filter = filter.min(STATIC_MAX_LEVEL);
+    if super::dynamic_debug::is_ready() {
+        super::dynamic_debug::update_level(filter)
+    } else {
+        commit_max_level(filter);
+        Ok(())
+    }
+}
+
+/// Publishes a threshold after the rule manager has synchronized call sites.
+#[doc(hidden)]
+pub fn commit_max_level(filter: LevelFilter) {
     DYNAMIC_MAX_LEVEL.store(filter as u8, Ordering::Relaxed);
     sync_log_crate_max_level(filter);
 }

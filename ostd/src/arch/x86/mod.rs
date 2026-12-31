@@ -12,6 +12,8 @@ pub mod kernel;
 pub(crate) mod mm;
 pub mod power;
 pub mod serial;
+#[cfg(feature = "dynamic_debug")]
+pub(crate) mod static_branch;
 pub(crate) mod task;
 mod timer;
 pub mod trap;
