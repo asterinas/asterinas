@@ -71,10 +71,12 @@ fn handle_getfd(fd: FileDesc, ctx: &Context) -> Result<SyscallReturn> {
 }
 
 fn handle_setfd(fd: FileDesc, arg: u64, ctx: &Context) -> Result<SyscallReturn> {
-    let flags = if arg > u64::from(u8::MAX) {
-        return Err(errno!(EINVAL, "invalid fd flags"));
+    // Linux's `F_SETFD` only inspects the `FD_CLOEXEC` bit and ignores all
+    // other bits.
+    let flags = if (arg & u64::from(FdFlags::CLOEXEC.bits())) != 0 {
+        FdFlags::CLOEXEC
     } else {
-        FdFlags::from_bits(arg as u8).ok_or_else(|| errno!(EINVAL, "invalid fd flags"))?
+        FdFlags::empty()
     };
 
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
