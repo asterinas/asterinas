@@ -143,6 +143,7 @@ endif
 $(ROOTFS_IMAGE):
 	@nix-build \
 		$(BOOT_IMAGE_NIX_ARGS) \
+		--argstr rootfsExt4Features "$(EXT4_JOURNALED_FEATURES)" \
 		--out-link $@ \
 		nix -A rootfs-image
 
@@ -238,9 +239,13 @@ $(EXT2_IMAGE):
 	@truncate -s 2G $(EXT2_IMAGE)
 	@mke2fs -t ext2 -F $(EXT2_IMAGE)
 
-$(EXT4_IMAGE):
+$(EXT4_IMAGE): IMAGE_SIZE := 128M
+$(LTP_DEV_IMAGE): IMAGE_SIZE := 512M
+# The unmounted LTP device is independent of the /ext4 test matrix.
+$(LTP_DEV_IMAGE): EXT4_SUPPORTED_FEATURES := $(EXT4_JOURNALED_FEATURES)
+$(EXT4_IMAGE) $(LTP_DEV_IMAGE):
 	@mkdir -p $(BUILD_DIR)
-	@truncate -s 128M $@
+	@truncate -s $(IMAGE_SIZE) $@
 	@mke2fs -q -F -t ext4 -b 4096 -I 256 \
 		-O $(EXT4_SUPPORTED_FEATURES) $@
 
@@ -248,11 +253,6 @@ $(EXFAT_IMAGE):
 	@mkdir -p $(BUILD_DIR)
 	@truncate -s 512M $(EXFAT_IMAGE)
 	@mkfs.exfat $(EXFAT_IMAGE)
-
-$(LTP_DEV_IMAGE):
-	@mkdir -p $(BUILD_DIR)
-	@truncate -s 512M $(LTP_DEV_IMAGE)
-	@mke2fs -t ext2 -F $(LTP_DEV_IMAGE)
 
 $(SSD_IMAGE):
 	@mkdir -p $(BUILD_DIR)

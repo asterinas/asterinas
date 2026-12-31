@@ -25,7 +25,7 @@
 enum block_device {
 	BLOCK_VDA_EXT2,
 	BLOCK_VDB_EXFAT,
-	BLOCK_VDC_EXT2,
+	BLOCK_VDC_EXT4,
 };
 
 #ifdef __asterinas__
@@ -37,7 +37,7 @@ static int open_block_device(enum block_device dev)
 		return open("/dev/vda", O_RDWR);
 	case BLOCK_VDB_EXFAT:
 		return open("/dev/vdb", O_RDWR);
-	case BLOCK_VDC_EXT2:
+	case BLOCK_VDC_EXT4:
 		return open("/dev/vdc", O_RDWR);
 	}
 
@@ -72,7 +72,7 @@ static int open_block_device(enum block_device dev)
 		img_fd =
 			CHECK(open("./test/initramfs/build/exfat.img", O_RDWR));
 		break;
-	case BLOCK_VDC_EXT2:
+	case BLOCK_VDC_EXT4:
 		img_fd = CHECK(
 			open("./test/initramfs/build/ltp_dev.img", O_RDWR));
 		break;
