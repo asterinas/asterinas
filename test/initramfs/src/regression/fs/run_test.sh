@@ -127,6 +127,7 @@ TEST_TMPDIR=/tmp ./rename/replaced_link_count
 TEST_TMPDIR=/ext2 ./rename/replaced_link_count
 
 ./statx/btime
+./statfs
 
 ./symlink/symlink
 
