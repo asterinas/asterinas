@@ -466,10 +466,7 @@ pub(crate) unsafe fn init() -> Segment<MetaPageMeta> {
         paddr_range
     );
 
-    // In RISC-V and AArch64, the boot page table has mapped the 512GB memory,
-    // so we don't need to add temporary linear mapping.
-    // In LoongArch, the DWM0 has mapped the whole memory,
-    // so we don't need to add temporary linear mapping.
+    // Only x86_64 extends the initial linear mapping during early allocation.
     #[cfg(target_arch = "x86_64")]
     add_temp_linear_mapping(max_paddr);
 
@@ -498,14 +495,12 @@ pub(crate) unsafe fn init() -> Segment<MetaPageMeta> {
 
     let meta_page_range = meta_pages..meta_pages + nr_meta_pages * PAGE_SIZE;
 
-    let early_allocated_ranges = allocator::EARLY_ALLOCATOR
+    for range in allocator::EARLY_ALLOCATOR
         .lock()
         .as_ref()
         .unwrap()
-        .allocated_regions();
-    for range in early_allocated_ranges
-        .iter()
-        .flat_map(|range| range_difference(range, &meta_page_range))
+        .allocated_regions()
+        .flat_map(|range| range_difference(&range, &meta_page_range))
     {
         let early_seg = Segment::from_unused(range, |_| EarlyAllocatedFrameMeta).unwrap();
         let _ = ManuallyDrop::new(early_seg);
@@ -628,17 +623,13 @@ fn mark_unusable_ranges() {
 fn add_temp_linear_mapping(max_paddr: Paddr) {
     use crate::mm::kspace::LINEAR_MAPPING_BASE_VADDR;
 
-    const PADDR4G: Paddr = 0x1_0000_0000;
-
-    if max_paddr <= PADDR4G {
+    if max_paddr <= allocator::BOOT_MAPPING_END {
         return;
     }
 
-    // TODO: We don't know if the allocator would allocate from low to high or
-    // not. So we prepare all linear mappings in the boot page table. Hope it
-    // won't drag the boot performance much.
+    // TODO: Map only the memory needed for early allocations above 4 GiB.
     let end_paddr = max_paddr.align_up(PAGE_SIZE);
-    let prange = PADDR4G..end_paddr;
+    let prange = allocator::BOOT_MAPPING_END..end_paddr;
     let prop = PageProperty {
         flags: PageFlags::RW,
         cache: CachePolicy::Writeback,
@@ -648,9 +639,15 @@ fn add_temp_linear_mapping(max_paddr: Paddr) {
     // SAFETY: We are doing the linear mapping for the kernel.
     unsafe {
         boot_pt::with_borrow(|boot_pt| {
-            for paddr in prange.step_by(PAGE_SIZE) {
+            // Grow the mapping downwards so that top-down page table
+            // allocations stay contiguous as more memory becomes accessible.
+            for paddr in prange.step_by(PAGE_SIZE).rev() {
                 let vaddr = LINEAR_MAPPING_BASE_VADDR + paddr;
                 boot_pt.map_base_page(vaddr, paddr, prop);
+
+                if paddr.is_multiple_of(page_size::<PagingConsts>(2)) {
+                    allocator::extend_linear_mapping(paddr);
+                }
             }
         })
         .unwrap();

@@ -8,14 +8,18 @@ use align_ext::AlignExt;
 
 #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
 use super::unaccepted;
-use super::{Frame, meta::AnyFrameMeta, segment::Segment};
+use super::{
+    Frame,
+    meta::{self, AnyFrameMeta},
+    segment::Segment,
+};
 use crate::{
-    boot::memory_region::MemoryRegionType,
+    boot::memory_region::{self, MemoryRegion, MemoryRegionType},
     error::Error,
     impl_frame_meta_for,
     mm::{PAGE_SIZE, paddr_to_vaddr},
     prelude::*,
-    util::ops::range_difference,
+    util::ops,
 };
 
 /// Options for allocating physical memory frames.
@@ -106,28 +110,6 @@ impl FrameAllocOptions {
     }
 }
 
-#[cfg(ktest)]
-#[ktest(expect_redundant_test_prefix)]
-fn test_alloc_dealloc() {
-    // Here we allocate and deallocate frames in random orders to test the allocator.
-    // We expect the test to fail if the underlying implementation panics.
-    let single_options = FrameAllocOptions::new();
-    let mut contiguous_options = FrameAllocOptions::new();
-    contiguous_options.zeroed(false);
-    let mut remember_vec = Vec::new();
-    for _ in 0..10 {
-        for i in 0..10 {
-            let single_frame = single_options.alloc_frame().unwrap();
-            if i % 3 == 0 {
-                remember_vec.push(single_frame);
-            }
-        }
-        let contiguous_segment = contiguous_options.alloc_segment(10).unwrap();
-        drop(contiguous_segment);
-        remember_vec.pop();
-    }
-}
-
 /// The trait for the global frame allocator.
 ///
 /// OSTD allows a customized frame allocator by the [`global_frame_allocator`]
@@ -203,58 +185,72 @@ fn alloc_usable_memory(layout: Layout) -> Result<Paddr> {
 
 /// Initializes the global frame allocator.
 ///
-/// It just does adds the frames to the global frame allocator. Calling it
-/// multiple times would be not safe.
-///
 /// # Safety
 ///
 /// This function should be called only once.
 pub(crate) unsafe fn init() {
     // Retire the early allocator.
-    let early_allocator = EARLY_ALLOCATOR.lock().take().unwrap();
-    let early_allocated_ranges = early_allocator.allocated_regions();
-
+    let allocator = EARLY_ALLOCATOR.lock().take().unwrap();
     #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
-    let unaccepted_range = crate::if_tdx_enabled!({
-        unaccepted::init_unaccepted_memory_state(&early_allocated_ranges)
+    let deferred = crate::if_tdx_enabled!({
+        unaccepted::eager_acceptance_range()
     } else {
-        0..0
+        None
     });
     #[cfg(not(all(target_arch = "x86_64", feature = "cvm_guest")))]
-    let unaccepted_range: Range<Paddr> = 0..0;
+    let deferred = None;
 
-    let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-    let [range_1, range_2] = &early_allocated_ranges;
+    let excluded = deferred.clone().unwrap_or_default();
+    publish_free_regions(
+        allocator
+            .free_regions()
+            .flat_map(|r| ops::range_difference(&r, &excluded)),
+    );
 
-    for region in regions
-        .iter()
-        .filter(|region| region.typ() == MemoryRegionType::Usable)
-    {
-        debug_assert!(region.base().is_multiple_of(PAGE_SIZE));
-        debug_assert!(region.len().is_multiple_of(PAGE_SIZE));
-
-        let region_range = region.base()..region.end();
-        for free_range in range_difference(&region_range, range_1)
-            .flat_map(|range| range_difference(&range, range_2))
-            .flat_map(|range| range_difference(&range, &unaccepted_range))
-        {
-            crate::info!("Adding free frames to the allocator: {:x?}", free_range);
-            get_global_frame_allocator().add_free_memory(free_range.start, free_range.len());
-        }
+    // Early allocations are disabled after metadata initialization. Keep
+    // the records in the same storage until eager acceptance finishes.
+    #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
+    if deferred.is_some() {
+        *EARLY_ALLOCATOR.lock() = Some(allocator);
     }
 }
 
+#[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
+pub(super) fn publish_deferred_memory(deferred: Range<Paddr>) {
+    let allocator = EARLY_ALLOCATOR.lock().take().unwrap();
+    publish_free_regions(
+        allocator
+            .free_regions()
+            .filter_map(|r| ops::range_intersection(&r, &deferred)),
+    );
+}
+
+fn publish_free_regions(ranges: impl Iterator<Item = Range<Paddr>>) {
+    for range in ranges {
+        crate::info!("Adding free frames to the allocator: {:x?}", range);
+        get_global_frame_allocator().add_free_memory(range.start, range.len());
+    }
+}
+
+// The normalized boot map merges adjacent usable regions. A page-aligned
+// allocation can split at most one region at the initial mapping boundary.
+const MAX_EARLY_REGIONS: usize = memory_region::MAX_REGIONS.div_ceil(2) + 1;
+
 /// An allocator in the early boot phase when frame metadata is not available.
 pub(super) struct EarlyFrameAllocator {
-    // We need to allocate from under 4G first since the linear mapping for
-    // the higher region is not constructed yet.
-    under_4g_range: Range<Paddr>,
-    under_4g_end: Paddr,
+    regions: [EarlyRegion; MAX_EARLY_REGIONS],
+    len: usize,
+    // The physical address range not covered by the boot linear mapping.
+    // On x86_64, this range shrinks as the linear mapping grows downwards.
+    unmapped: Range<Paddr>,
+}
 
-    // And also sometimes 4G is not enough for early phase. This, if not `0..0`,
-    // is the largest region above 4G.
-    max_range: Range<Paddr>,
-    max_end: Paddr,
+/// A usable region consists of a free prefix and an allocated suffix.
+#[derive(Clone, Copy, Default)]
+struct EarlyRegion {
+    start: Paddr,
+    free_end: Paddr,
+    end: Paddr,
 }
 
 /// The global frame allocator in the early boot phase.
@@ -262,7 +258,7 @@ pub(super) struct EarlyFrameAllocator {
 /// It is used to allocate frames before the frame metadata is initialized.
 /// The allocated frames are not tracked by the frame metadata. After the
 /// metadata is initialized with [`super::meta::init`], the frames are tracked
-/// with metadata and the early allocator is no longer used.
+/// with metadata. Allocation stops, but TDX can still query the free ranges.
 ///
 /// This is protected by the [`spin::Mutex`] rather than [`crate::sync::SpinLock`]
 /// since the latter uses CPU-local storage, which isn't available in the early
@@ -272,77 +268,74 @@ pub(super) static EARLY_ALLOCATOR: spin::Mutex<Option<EarlyFrameAllocator>> =
     spin::Mutex::new(None);
 
 impl EarlyFrameAllocator {
-    /// Creates a new early frame allocator.
+    /// Creates an early frame allocator from the normalized boot memory map.
     ///
-    /// It uses at most 2 regions, the first is the maximum usable region below
-    /// 4 GiB. The other is the maximum usable region above 4 GiB and is only
-    /// usable when linear mapping is constructed.
-    pub(crate) fn new() -> Self {
-        let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-
-        let mut under_4g_range = 0..0;
-        let mut max_range = 0..0;
-        for region in regions.iter() {
-            if region.typ() != MemoryRegionType::Usable {
-                continue;
-            }
-            const PADDR4G: Paddr = 0x1_0000_0000;
-            if region.base() < PADDR4G {
-                let range = region.base()..region.end().min(PADDR4G);
-                if range.len() > under_4g_range.len() {
-                    under_4g_range = range;
-                }
-            }
-            if region.end() >= PADDR4G {
-                let range = region.base().max(PADDR4G)..region.end();
-                if range.len() > max_range.len() {
-                    max_range = range;
-                }
-            }
+    /// `limit` is the exclusive end of the initial boot linear mapping.
+    pub(crate) fn new(regions: &[MemoryRegion], limit: Paddr) -> Self {
+        let mut allocator = Self {
+            regions: [EarlyRegion::default(); MAX_EARLY_REGIONS],
+            len: 0,
+            unmapped: limit..Paddr::MAX,
+        };
+        for region in regions
+            .iter()
+            .filter(|r| r.typ() == MemoryRegionType::Usable)
+        {
+            allocator.regions[allocator.len] = EarlyRegion {
+                start: region.base(),
+                free_end: region.end(),
+                end: region.end(),
+            };
+            allocator.len += 1;
         }
-
-        crate::debug!(
-            "Early frame allocator (below 4G) at: {:#x?}",
-            under_4g_range
-        );
-        if !max_range.is_empty() {
-            crate::debug!("Early frame allocator (above 4G) at: {:#x?}", max_range);
-        }
-
-        Self {
-            under_4g_range: under_4g_range.clone(),
-            under_4g_end: under_4g_range.start,
-            max_range: max_range.clone(),
-            max_end: max_range.start,
-        }
+        allocator
     }
 
-    /// Allocates a contiguous range of frames.
+    /// Allocates contiguous frames at the highest aligned address that fits
+    /// within the current linear mapping.
     pub(super) fn alloc(&mut self, layout: Layout) -> Option<Paddr> {
-        let size = layout.size().align_up(PAGE_SIZE);
+        let size = layout.size().checked_next_multiple_of(PAGE_SIZE)?;
         let align = layout.align().max(PAGE_SIZE);
+        for i in (0..self.len).rev() {
+            let region = self.regions[i];
+            let free = region.start..region.free_end;
+            // A region can have mapped memory on both sides of the gap.
+            let start = ops::range_difference(&free, &self.unmapped)
+                .filter_map(|mapped| {
+                    let start = mapped.end.checked_sub(size)?.align_down(align);
+                    (start >= mapped.start).then_some(start)
+                })
+                .last();
+            let Some(start) = start else { continue };
 
-        for (tail, end) in [
-            (&mut self.under_4g_end, self.under_4g_range.end),
-            (&mut self.max_end, self.max_range.end),
-        ] {
-            let allocated = tail.align_up(align);
-            if let Some(allocated_end) = allocated.checked_add(size)
-                && allocated_end <= end
-            {
-                *tail = allocated_end;
-                return Some(allocated);
+            // Preserve any higher frames skipped due to alignment or the
+            // mapping boundary, including frames that will be mapped later.
+            let end = start + size;
+            if end < region.free_end {
+                if self.len == self.regions.len() {
+                    continue;
+                }
+                self.regions.copy_within(i..self.len, i + 1);
+                self.len += 1;
+                self.regions[i + 1].start = end;
+                self.regions[i].end = end;
             }
+            self.regions[i].free_end = start;
+            return Some(start);
         }
-
         None
     }
 
-    pub(super) fn allocated_regions(&self) -> [Range<Paddr>; 2] {
-        [
-            self.under_4g_range.start..self.under_4g_end,
-            self.max_range.start..self.max_end,
-        ]
+    pub(super) fn allocated_regions(&self) -> impl Iterator<Item = Range<Paddr>> {
+        self.regions[..self.len]
+            .iter()
+            .filter_map(|r| (r.free_end < r.end).then_some(r.free_end..r.end))
+    }
+
+    fn free_regions(&self) -> impl Iterator<Item = Range<Paddr>> {
+        self.regions[..self.len]
+            .iter()
+            .filter_map(|r| (r.start < r.free_end).then_some(r.start..r.free_end))
     }
 }
 
@@ -365,10 +358,10 @@ impl_frame_meta_for!(EarlyAllocatedFrameMeta);
 ///
 /// This function panics if:
 ///  - it is called before [`init_early_allocator`],
-///  - or if is called after [`init`].
+///  - or after frame metadata has been initialized.
 pub(crate) fn early_alloc(layout: Layout) -> Option<Paddr> {
-    let mut early_allocator = EARLY_ALLOCATOR.lock();
-    let paddr = early_allocator.as_mut().unwrap().alloc(layout)?;
+    assert!(!meta::is_initialized());
+    let paddr = EARLY_ALLOCATOR.lock().as_mut().unwrap().alloc(layout)?;
 
     #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
     crate::if_tdx_enabled!({
@@ -380,13 +373,112 @@ pub(crate) fn early_alloc(layout: Layout) -> Option<Paddr> {
 
 /// Initializes the early frame allocator.
 ///
-/// [`early_alloc`] should be used after this initialization. After [`init`], the
-/// early allocator.
+/// [`early_alloc`] can be used from this point until [`init`].
 ///
 /// # Safety
 ///
 /// This function should be called only once after the memory regions are ready.
 pub(crate) unsafe fn init_early_allocator() {
-    let mut early_allocator = EARLY_ALLOCATOR.lock();
-    *early_allocator = Some(EarlyFrameAllocator::new());
+    let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
+    *EARLY_ALLOCATOR.lock() = Some(EarlyFrameAllocator::new(regions, BOOT_MAPPING_END));
+}
+
+/// End of the initial linear mapping set up in each architecture's `bsp_boot.S`.
+pub(super) const BOOT_MAPPING_END: Paddr = if cfg!(target_arch = "x86_64") {
+    4 << 30
+} else if cfg!(target_arch = "loongarch64") {
+    // The direct mapping window covers all physical memory.
+    Paddr::MAX
+} else if cfg!(all(target_arch = "riscv64", feature = "riscv_sv39_mode")) {
+    128 << 30
+} else {
+    // RISC-V Sv48 and AArch64.
+    512 << 30
+};
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn extend_linear_mapping(start: Paddr) {
+    EARLY_ALLOCATOR.lock().as_mut().unwrap().unmapped.end = start;
+}
+
+#[cfg(ktest)]
+mod test {
+    use super::*;
+
+    #[ktest]
+    fn alloc_dealloc() {
+        // Here we allocate and deallocate frames in random orders to test the allocator.
+        // We expect the test to fail if the underlying implementation panics.
+        let single_options = FrameAllocOptions::new();
+        let mut contiguous_options = FrameAllocOptions::new();
+        contiguous_options.zeroed(false);
+        let mut remember_vec = Vec::new();
+        for _ in 0..10 {
+            for i in 0..10 {
+                let single_frame = single_options.alloc_frame().unwrap();
+                if i % 3 == 0 {
+                    remember_vec.push(single_frame);
+                }
+            }
+            let contiguous_segment = contiguous_options.alloc_segment(10).unwrap();
+            drop(contiguous_segment);
+            remember_vec.pop();
+        }
+    }
+
+    fn usable_region(range: Range<Paddr>) -> MemoryRegion {
+        MemoryRegion::new(range.start, range.len(), MemoryRegionType::Usable)
+    }
+
+    #[ktest]
+    fn early_alloc_uses_smaller_regions() {
+        // In #4643, metadata left only two pages in the largest region,
+        // but mapping it required three more pages for page tables.
+        let regions = [
+            usable_region(PAGE_SIZE..3 * PAGE_SIZE),
+            MemoryRegion::new(3 * PAGE_SIZE, PAGE_SIZE, MemoryRegionType::Reserved),
+            usable_region(4 * PAGE_SIZE..9 * PAGE_SIZE),
+        ];
+        let mut allocator = EarlyFrameAllocator::new(&regions, BOOT_MAPPING_END);
+        let metadata = Layout::from_size_align(3 * PAGE_SIZE, PAGE_SIZE).unwrap();
+        let page = Layout::from_size_align(PAGE_SIZE, PAGE_SIZE).unwrap();
+        assert_eq!(allocator.alloc(metadata), Some(6 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(page), Some(5 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(page), Some(4 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(page), Some(2 * PAGE_SIZE));
+
+        let mut allocated = allocator.allocated_regions();
+        assert_eq!(allocated.next(), Some(2 * PAGE_SIZE..3 * PAGE_SIZE));
+        assert_eq!(allocated.next(), Some(4 * PAGE_SIZE..9 * PAGE_SIZE));
+        assert_eq!(allocated.next(), None);
+
+        let mut free = allocator.free_regions();
+        assert_eq!(free.next(), Some(PAGE_SIZE..2 * PAGE_SIZE));
+        assert_eq!(free.next(), None);
+    }
+
+    #[ktest]
+    fn early_alloc_uses_highest_mapped_frames() {
+        let regions = [
+            usable_region(PAGE_SIZE..5 * PAGE_SIZE),
+            usable_region(6 * PAGE_SIZE..12 * PAGE_SIZE),
+        ];
+        let mut allocator = EarlyFrameAllocator::new(&regions, 8 * PAGE_SIZE);
+        let page = Layout::from_size_align(PAGE_SIZE, PAGE_SIZE).unwrap();
+        let pair = Layout::from_size_align(2 * PAGE_SIZE, PAGE_SIZE).unwrap();
+
+        assert_eq!(allocator.alloc(page), Some(7 * PAGE_SIZE));
+        allocator.unmapped.end = 11 * PAGE_SIZE;
+        assert_eq!(allocator.alloc(pair), Some(3 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(page), Some(11 * PAGE_SIZE));
+
+        allocator.unmapped.end = 8 * PAGE_SIZE;
+        // A stronger alignment leaves two free pages above the allocation.
+        let aligned = Layout::from_size_align(PAGE_SIZE, 4 * PAGE_SIZE).unwrap();
+        assert_eq!(allocator.alloc(aligned), Some(8 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(pair), Some(9 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(page), Some(6 * PAGE_SIZE));
+        assert_eq!(allocator.alloc(pair), Some(PAGE_SIZE));
+        assert_eq!(allocator.alloc(page), None);
+    }
 }

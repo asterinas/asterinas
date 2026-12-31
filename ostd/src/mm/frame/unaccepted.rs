@@ -26,15 +26,7 @@ use linux_boot_params::{BootParams, EfiInfo};
 use spin::Once;
 use tdx_guest::unaccepted_memory::EfiUnacceptedMemory;
 
-use crate::{
-    boot::AcceptMemoryMode,
-    cpu::CpuId,
-    mm::Paddr,
-    util::{
-        id_set::Id,
-        ops::{range_difference, range_intersection},
-    },
-};
+use crate::{boot::AcceptMemoryMode, cpu::CpuId, mm::Paddr, util::id_set::Id};
 
 /// Initializes the unaccepted-memory table from the EFI stub boot parameters.
 pub(crate) fn init(boot_params: &BootParams) {
@@ -100,7 +92,8 @@ pub(crate) unsafe fn accept_memory_on_bsp() {
     while FINISHED_CPU_COUNT.load(Ordering::Acquire) != num_cpus {
         core::hint::spin_loop();
     }
-    publish_accepted_memory(table);
+    let range = table.coverage_range();
+    super::allocator::publish_deferred_memory(range.start as Paddr..range.end as Paddr);
 }
 
 /// Accepts the calling AP's disjoint slice of unaccepted memory and marks completion.
@@ -125,22 +118,14 @@ pub(crate) unsafe fn accept_memory_on_ap() {
     FINISHED_CPU_COUNT.fetch_add(1, Ordering::Release);
 }
 
-/// Records the early-allocated ranges and returns the unaccepted-memory coverage range.
-/// It may include memory that has already been accepted.
-pub(super) fn init_unaccepted_memory_state(
-    early_allocated_ranges: &[Range<Paddr>; 2],
-) -> Range<Paddr> {
+/// Returns the range withheld from the global allocator until eager acceptance finishes.
+pub(super) fn eager_acceptance_range() -> Option<Range<Paddr>> {
     if crate::boot::early_cmdline().accept_memory_mode != AcceptMemoryMode::Eager {
-        return 0..0;
+        return None;
     }
 
-    let Some(&table) = UNACCEPTED_TABLE.get() else {
-        return 0..0;
-    };
-    EARLY_ALLOCATED_RANGES.call_once(|| early_allocated_ranges.clone());
-
-    let coverage_range = table.coverage_range();
-    coverage_range.start as Paddr..coverage_range.end as Paddr
+    let range = UNACCEPTED_TABLE.get()?.coverage_range();
+    Some(range.start as Paddr..range.end as Paddr)
 }
 
 /// Ensures that all unaccepted-memory units overlapping `range` have been accepted.
@@ -164,36 +149,6 @@ pub(super) fn load_total_unaccepted_bytes() -> usize {
     UNACCEPTED_TABLE
         .get()
         .map_or(0, |table| table.unaccepted_bytes())
-}
-
-/// Publishes accepted memory regions to the global frame allocator.
-fn publish_accepted_memory(table: &EfiUnacceptedMemory) {
-    let coverage_range = table.coverage_range();
-    let coverage_range = coverage_range.start as Paddr..coverage_range.end as Paddr;
-    let early_allocated_ranges = EARLY_ALLOCATED_RANGES
-        .get()
-        .expect("early allocated ranges are unavailable");
-
-    let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-    let [early_range_1, early_range_2] = early_allocated_ranges;
-
-    for region in regions
-        .iter()
-        .filter(|region| region.typ() == crate::boot::memory_region::MemoryRegionType::Usable)
-    {
-        let region_range = region.base()..region.end();
-        for accepted_range in range_difference(&region_range, early_range_1)
-            .flat_map(|range| range_difference(&range, early_range_2))
-            .filter_map(|range| range_intersection(&range, &coverage_range))
-        {
-            crate::info!(
-                "Adding accepted free frames to the allocator: {:x?}",
-                accepted_range
-            );
-            super::allocator::get_global_frame_allocator()
-                .add_free_memory(accepted_range.start, accepted_range.len());
-        }
-    }
 }
 
 /// Returns the physical address range assigned to one CPU within the table coverage.
@@ -228,7 +183,6 @@ fn partition_units(total_units: u64, index: usize, num_cpus: usize) -> Range<u64
 }
 
 static UNACCEPTED_TABLE: Once<&'static EfiUnacceptedMemory> = Once::new();
-static EARLY_ALLOCATED_RANGES: Once<[Range<Paddr>; 2]> = Once::new();
 static FINISHED_CPU_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(ktest)]
