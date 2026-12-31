@@ -232,8 +232,16 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     let total_sectors = gpt.nr_partition_entries as usize / entries_per_sector;
     for i in 0..total_sectors {
         let mut buf = [0u8; SECTOR_SIZE];
-        let offset = (gpt.partition_entry_lba as usize + i) * SECTOR_SIZE;
-        device.read_bytes(offset, buf.as_mut_slice()).unwrap();
+        let Some(offset) = usize::try_from(gpt.partition_entry_lba)
+            .ok()
+            .and_then(|lba| lba.checked_add(i))
+            .and_then(|lba| lba.checked_mul(SECTOR_SIZE))
+        else {
+            return partitions;
+        };
+        if device.read_bytes(offset, buf.as_mut_slice()).is_err() {
+            return partitions;
+        }
 
         for j in 0..entries_per_sector {
             let entry_offset = j * gpt.size_of_partition_entry as usize;
