@@ -223,6 +223,11 @@ impl PathResolver {
             return AbsPathResult::Unreachable(path.name());
         }
 
+        // A parentless mount root has no mountpoint name to add to the path.
+        if path.is_mount_root() && path.mount_node().parent().is_none() {
+            return AbsPathResult::Unreachable("/".to_string());
+        }
+
         // TODO: The paths reported via `/proc/<pid>/fd/<fd>` are currently
         // incorrect for unlinked-but-open ("deleted") and anonymous
         // (`O_TMPFILE`) dentries. Linux unhashes such dentries and renders the
@@ -368,21 +373,11 @@ impl PathResolver {
         let new_root = self
             .root
             .find_corresponding_mount(mnt_ns, &topology_guard)
-            .ok_or_else(|| {
-                errno!(
-                    EINVAL,
-                    "the root directory does not exist in the target mount namespace",
-                )
-            })?;
+            .unwrap_or_else(|| self.root.clone());
         let new_cwd = self
             .cwd
             .find_corresponding_mount(mnt_ns, &topology_guard)
-            .ok_or_else(|| {
-                errno!(
-                    EINVAL,
-                    "the current working directory does not exist in the target mount namespace",
-                )
-            })?;
+            .unwrap_or_else(|| self.cwd.clone());
 
         self.root = new_root;
         self.cwd = new_cwd;

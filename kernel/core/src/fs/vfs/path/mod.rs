@@ -421,6 +421,14 @@ impl Path {
         topology: &MountTopology,
     ) -> Option<Self> {
         let corresponding_mount = self.mount.find_corresponding_mount(mnt_ns, topology)?;
+        if !Arc::ptr_eq(corresponding_mount.fs(), &self.dentry.inode().fs())
+            || (!self.dentry.is_pseudo()
+                && !self
+                    .dentry
+                    .is_equal_or_descendant_of(corresponding_mount.root_dentry()))
+        {
+            return None;
+        }
         let corresponding_path = Self::new(corresponding_mount, self.dentry.clone());
 
         Some(corresponding_path)
