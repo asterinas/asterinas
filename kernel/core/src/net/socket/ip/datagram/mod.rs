@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use aster_bigtcp::wire::IpEndpoint;
+use aster_bigtcp::wire::{IpAddress, IpEndpoint};
 use bound::BoundDatagram;
 use unbound::{BindOptions, UnboundDatagram};
 
@@ -14,13 +14,14 @@ use crate::{
             Socket,
             ip::{
                 common::map_unspecified_to_localhost,
+                ctrl_msg::IpControlMessage,
                 options::{IpOptionSet, SetIpLevelOption},
             },
             new_socket_common,
             options::{Error as SocketError, SocketOption, macros::sock_option_mut},
             private::SocketPrivate,
             util::{
-                MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
+                ControlMessage, MessageHeader, RecvFlags, RecvOutput, SendFlags, SocketAddr,
                 datagram_common::{Inner, select_remote_and_bind_mut},
                 options::{
                     GetSocketLevelOption, SetSocketLevelOption, SocketOptionSet, SocketTimeouts,
@@ -78,16 +79,26 @@ impl DatagramSocket {
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, SocketAddr)> {
+    ) -> Result<(RecvOutput, MessageHeader)> {
         let result = {
             let mut inner = self.inner.lock();
             let Inner::Bound(bound_datagram) = &mut *inner else {
                 return Err(errno!(EAGAIN, "the socket is not bound"));
             };
 
-            bound_datagram
-                .try_recv(writer, flags)
-                .map(|(output, remote_endpoint)| (output, remote_endpoint.into()))?
+            let (output, remote_endpoint, dst_addr) = bound_datagram.try_recv(writer, flags)?;
+
+            let mut control_messages = Vec::new();
+            if self.options.read().ip.pktinfo()
+                && let IpAddress::Ipv4(dst_addr) = dst_addr
+            {
+                let pktinfo =
+                    IpControlMessage::new_pktinfo(bound_datagram.iface().as_ref(), dst_addr);
+                control_messages.push(ControlMessage::Ip(pktinfo));
+            }
+
+            let message_header = MessageHeader::new(Some(remote_endpoint.into()), control_messages);
+            (output, message_header)
         };
 
         self.pollee.invalidate();
@@ -239,16 +250,9 @@ impl Socket for DatagramSocket {
             warn!("unsupported flags: {:?}", flags);
         }
 
-        let (output, peer_addr) =
-            self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
-                self.try_recv(writer, flags)
-            })?;
-
-        // TODO: Receive control message
-
-        let message_header = MessageHeader::new(Some(peer_addr), Vec::new());
-
-        Ok((output, message_header))
+        self.block_on(IoEvents::IN, self.timeouts.recv_timeout(), || {
+            self.try_recv(writer, flags)
+        })
     }
 
     fn get_option(&self, option: &mut dyn SocketOption) -> Result<()> {

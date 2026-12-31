@@ -32,15 +32,16 @@ pub type UdpSocket<E> = Socket<UdpSocketInner, E>;
 
 /// States needed by [`UdpSocketBg`].
 pub struct UdpSocketInner {
-    recv_queue: SpinLock<VecDeque<RxPacketWithSrc>, BottomHalfDisabled>,
+    recv_queue: SpinLock<VecDeque<RxPacketWithAddrs>, BottomHalfDisabled>,
     src_addr: IpAddress,
     recv_mem: AtomicUsize,
     send_mem: AtomicUsize,
 }
 
-struct RxPacketWithSrc {
+struct RxPacketWithAddrs {
     packet: RxPacket<ApplicationLayer>,
     src_addr: IpEndpoint,
+    dst_addr: IpAddress,
 }
 
 impl<E: Ext> Inner<E> for UdpSocketInner {
@@ -103,9 +104,10 @@ impl<E: Ext> UdpSocketBg<E> {
             .recv_mem
             .store(old_mem + to_recv.memory_usage(), Ordering::Relaxed);
 
-        recv_queue.push_back(RxPacketWithSrc {
+        recv_queue.push_back(RxPacketWithAddrs {
             packet: to_recv,
             src_addr: IpEndpoint::new(ip_repr.src_addr(), udp_repr.src_port),
+            dst_addr: ip_repr.dst_addr(),
         });
 
         drop(recv_queue);
@@ -115,7 +117,7 @@ impl<E: Ext> UdpSocketBg<E> {
         result
     }
 
-    fn account_recv_buffer(&self, delta: isize, _locked_queue: &mut VecDeque<RxPacketWithSrc>) {
+    fn account_recv_buffer(&self, delta: isize, _locked_queue: &mut VecDeque<RxPacketWithAddrs>) {
         let old_mem = self.inner.recv_mem.load(Ordering::Relaxed);
 
         let (new_mem, is_overflowed) = old_mem.overflowing_add_signed(delta);
@@ -254,6 +256,9 @@ impl<E: Ext> UdpSocket<E> {
 
     /// Receives some data.
     ///
+    /// `copy_fn` is called with the payload, the source endpoint, and the destination address of the
+    /// received packet.
+    ///
     /// Polling the iface is _not_ required after this method succeeds.
     pub fn recv<CopyFn, R>(
         &mut self,
@@ -261,7 +266,7 @@ impl<E: Ext> UdpSocket<E> {
         copy_fn: CopyFn,
     ) -> Result<R, RecvError>
     where
-        CopyFn: FnOnce(VmReader<Infallible>, IpEndpoint) -> R,
+        CopyFn: FnOnce(VmReader<Infallible>, IpEndpoint, IpAddress) -> R,
     {
         let packet = {
             let mut recv_queue = self.0.inner.recv_queue.lock();
@@ -271,7 +276,7 @@ impl<E: Ext> UdpSocket<E> {
             packet
         };
 
-        let result = copy_fn(packet.packet.reader(), packet.src_addr);
+        let result = copy_fn(packet.packet.reader(), packet.src_addr, packet.dst_addr);
 
         if !behavior.will_consume_data() {
             // No races due to `&mut self`. We're the only ones who can pop the received packets.

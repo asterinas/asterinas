@@ -46,7 +46,7 @@ impl From<CSocketAddrInet> for (Ipv4Address, PortNum) {
 /// IPv4 4-byte address.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod)]
-struct CInetAddr {
+pub(crate) struct CInetAddr {
     s_addr: [u8; 4],
 }
 

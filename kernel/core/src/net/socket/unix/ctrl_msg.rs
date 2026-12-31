@@ -222,8 +222,11 @@ impl AuxiliaryData {
         let mut cred = None;
 
         for ctrl_msg in ctrl_msgs.into_iter() {
-            let ControlMessage::Unix(unix_ctrl_msg) = ctrl_msg;
-            // TODO: What should we do if there are control messages of other protocols?
+            let ControlMessage::Unix(unix_ctrl_msg) = ctrl_msg else {
+                // Linux skips control messages whose level is not `SOL_SOCKET`. Reference:
+                // <https://elixir.bootlin.com/linux/v6.15/source/net/core/scm.c#L168-L169>.
+                continue;
+            };
 
             match unix_ctrl_msg.0 {
                 Message::Files(FileMessage {
