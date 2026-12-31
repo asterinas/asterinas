@@ -53,7 +53,7 @@ let
     chmod 0666 /dev/pts/ptmx
     ln -s pts/ptmx /dev/ptmx
     mkdir -p /sysroot
-    mount -t ext2 "$NEW_ROOT" /sysroot
+    mount -t ext4 "$NEW_ROOT" /sysroot
     mount -t proc none /sysroot/proc
     mount --move /dev /sysroot/dev
 
