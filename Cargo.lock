@@ -422,6 +422,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aster-tpm"
+version = "0.1.0"
+dependencies = [
+ "aster-core",
+ "aster-device",
+ "component",
+ "device-id",
+ "ostd",
+ "tpm-core",
+]
+
+[[package]]
 name = "aster-uart"
 version = "0.1.0"
 dependencies = [
@@ -494,6 +506,7 @@ dependencies = [
  "aster-drm",
  "aster-i8042",
  "aster-simpledrm",
+ "aster-tpm",
  "aster-uart",
  "ostd",
 ]
@@ -1873,6 +1886,12 @@ dependencies = [
  "toml_datetime",
  "winnow",
 ]
+
+[[package]]
+name = "tpm-core"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1d3c0a8a2fbdfc5bc9202a2f7475c20bd501a6319c363fbd0cae7902386a7a2"
 
 [[package]]
 name = "typeflags"

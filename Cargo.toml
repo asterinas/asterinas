@@ -30,6 +30,7 @@ members = [
     "kernel/comps/drm",
     "kernel/comps/i8042",
     "kernel/comps/simpledrm",
+    "kernel/comps/tpm",
     "kernel/comps/uart",
     "kernel/core",
     "kernel/core/comps/block",
@@ -85,6 +86,7 @@ default-members = [
     "kernel/comps/drm",
     "kernel/comps/i8042",
     "kernel/comps/simpledrm",
+    "kernel/comps/tpm",
     "kernel/comps/uart",
     "kernel/core",
     "kernel/core/comps/block",
@@ -171,6 +173,7 @@ aster-core = { path = "kernel/core", default-features = false }
 aster-drm = { path = "kernel/comps/drm" }
 aster-i8042 = { path = "kernel/comps/i8042" }
 aster-simpledrm = { path = "kernel/comps/simpledrm" }
+aster-tpm = { path = "kernel/comps/tpm" }
 aster-uart = { path = "kernel/comps/uart" }
 
 # Crates under kernel/core/comps
@@ -207,6 +210,7 @@ logo-ascii-art = { path = "kernel/libs/logo-ascii-art" }
 ring-buffer = { path = "kernel/libs/ring-buffer" }
 short-vis-path = { path = "kernel/libs/short-vis-path" }
 sparse-id-alloc = { path = "kernel/libs/sparse-id-alloc" }
+tpm-core = "0.1.4"
 typeflags = { path = "kernel/libs/typeflags" }
 typeflags-util = { path = "kernel/libs/typeflags-util" }
 xarray = { path = "kernel/libs/xarray" }
