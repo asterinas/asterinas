@@ -7,6 +7,5 @@ RenameTest.FileNameTooLong
 RenameTest.OverwriteFailsWhenNewParentNotWritable
 RenameTest.PathEndingWithDots
 RenameTest.RootToAnything
-RenameTest.SysfsDirectoryToSelf
 RenameTest.SysfsFileToSelf
 RenameTest.SysfsPathEndingWithDots
