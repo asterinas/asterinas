@@ -17,6 +17,10 @@ pub(super) fn sys_getsockopt(
     optlen_addr: Vaddr,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
+    let socket = file.as_socket_or_err()?;
+
     let level = CSocketOptionLevel::try_from(level).map_err(|_| Errno::EOPNOTSUPP)?;
 
     let user_space = ctx.user_space();
@@ -27,10 +31,6 @@ pub(super) fn sys_getsockopt(
     let optlen = optlen.cast_unsigned();
 
     debug!("level = {level:?}, sockfd = {sockfd}, optname = {optname:?}, optlen = {optlen}");
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
 
     let mut raw_option = new_raw_socket_option(level, optname)?;
     debug!("raw option: {:?}", raw_option);

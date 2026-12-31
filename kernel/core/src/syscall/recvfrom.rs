@@ -17,19 +17,18 @@ pub(super) fn sys_recvfrom(
     addrlen_ptr: Vaddr,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
+    let socket = file.as_socket_or_err()?;
+
     let flags = RecvFlags::from_bits_truncate(flags);
     debug!(
         "sockfd = {sockfd}, buf = 0x{buf:x}, len = {len}, flags = {flags:?}, src_addr = 0x{src_addr:x}, addrlen_ptr = 0x{addrlen_ptr:x}"
     );
 
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
-
     let user_space = ctx.user_space();
-    let mut writers = user_space.writer(buf, len)?;
-
-    let (output, message_header) = socket.recvmsg(&mut writers, flags)?;
+    let mut writer = user_space.writer(buf, len)?;
+    let (output, message_header) = socket.recvmsg(&mut writer, flags)?;
 
     if let Some(socket_addr) = message_header.addr()
         && src_addr != 0

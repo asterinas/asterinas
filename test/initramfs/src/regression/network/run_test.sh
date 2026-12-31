@@ -16,6 +16,7 @@ sleep 0.2
 sleep 0.2
 ./unix_client
 
+./bad_sockfd
 ./broadcast_complex
 ./listen_backlog
 ./msg_peek

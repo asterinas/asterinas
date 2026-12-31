@@ -17,6 +17,15 @@ pub(super) fn sys_sendmmsg(
     flags: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let file = {
+        // Reading control messages may access the file table,
+        // so we have to clone the file and drop the file table reference here.
+        let file_table = ctx.thread_local.borrow_file_table();
+        let file_table_locked = file_table.read();
+        file_table_locked.get_file(sockfd.try_into()?)?.clone()
+    };
+    let socket = file.as_socket_or_err()?;
+
     let flags = SendFlags::from_bits(flags).ok_or_else(|| errno!(EINVAL, "invalid send flags"))?;
 
     debug!(
@@ -27,15 +36,6 @@ pub(super) fn sys_sendmmsg(
     if !flags.is_empty() {
         warn!("sendmmsg flags {:?} are not supported", flags);
     }
-
-    let file = {
-        // Reading control messages may access the file table,
-        // so we have to clone the file and drop the file table reference here.
-        let file_table = ctx.thread_local.borrow_file_table();
-        let file_table_locked = file_table.read();
-        file_table_locked.get_file(sockfd.try_into()?)?.clone()
-    };
-    let socket = file.as_socket_or_err()?;
 
     let mut sent_msgs = 0;
     match send_mmsg_hdrs(socket, mmsghdrs_addr, count, flags, &mut sent_msgs, ctx) {
