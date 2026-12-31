@@ -143,26 +143,45 @@ impl ExfatChain {
     }
 
     // When the num_clusters is unknown, we need to count it from the begin.
+    // A cyclic FAT otherwise spins in the cache for the whole mount.
     fn count_clusters(&self) -> Result<u32> {
         if !self.fat_in_use() {
-            Err(errno!(
+            return Err(errno!(
                 EIO,
                 "unable to count clusters when FAT table not in use"
-            ))
-        } else {
-            let mut cluster = self.current;
-            let mut cnt = 1;
-            loop {
-                let fat = self.fs().read_next_fat(cluster)?;
-                match fat {
-                    FatValue::Next(next_fat) => {
-                        cluster = next_fat;
-                        cnt += 1;
+            ));
+        }
+
+        let max_clusters = self
+            .fs()
+            .super_block()
+            .num_clusters
+            .saturating_sub(EXFAT_RESERVED_CLUSTERS)
+            .saturating_add(1);
+        let mut cluster = self.current;
+        let mut cnt = 1;
+        // Floyd pointer. A chain that returns to it is a cycle.
+        let mut slow = self.current;
+        let mut advance_slow = false;
+        loop {
+            if cnt > max_clusters {
+                return Err(errno!(EIO, "FAT chain is longer than the volume"));
+            }
+            match self.fs().read_next_fat(cluster)? {
+                FatValue::Next(next_fat) => {
+                    cluster = next_fat;
+                    cnt += 1;
+                    if cluster == slow {
+                        return Err(errno!(EIO, "cycle in FAT chain"));
                     }
-                    _ => {
-                        return Ok(cnt);
+                    if advance_slow
+                        && let FatValue::Next(next_slow) = self.fs().read_next_fat(slow)?
+                    {
+                        slow = next_slow;
                     }
+                    advance_slow = !advance_slow;
                 }
+                _ => return Ok(cnt),
             }
         }
     }
