@@ -46,6 +46,10 @@ if [ -b /dev/vdb ]; then
     mount -t exfat /dev/vdb /exfat
 fi
 
+if [ -b /dev/vdd ]; then
+    mount -t ext4 /dev/vdd /ext4
+fi
+
 mkdir /ramfs
 
 # When the init process starts,
