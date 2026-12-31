@@ -145,10 +145,19 @@ fn do_sys_writev(
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
 
-    let mut total_len = 0;
-
     let user_space = ctx.user_space();
     let mut reader_array = VmReaderArray::from_user_io_vecs(&user_space, io_vec_ptr, io_vec_count)?;
+
+    // Probe with a zero-length write so non-writable descriptors still return
+    // EBADF even when all iovec entries are empty, matching sys_write.
+    if reader_array.readers_mut().is_empty() {
+        let empty = [0u8; 0];
+        let mut reader = VmReader::from(empty.as_slice()).to_fallible();
+        file.write(&mut reader)?;
+        return Ok(0);
+    }
+
+    let mut total_len = 0;
     for reader in reader_array.readers_mut() {
         debug_assert!(reader.has_remain());
 
