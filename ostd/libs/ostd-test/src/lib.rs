@@ -197,6 +197,7 @@ macro_rules! ktest_array {
         let l = unsafe { array_end_ptr.offset_from(array_ptr) as usize };
         // SAFETY: `array_ptr` points to a valid static section with `l`
         // `KtestItem` elements, and there are no write accesses.
+        // The linker script aligns its start to 8 bytes, even if the array is empty.
         unsafe { core::slice::from_raw_parts(array_ptr, l) }
     }};
 }

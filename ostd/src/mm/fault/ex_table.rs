@@ -65,6 +65,7 @@ impl ExTable {
         let table_size = (__ex_table_end as *const () as usize - __ex_table as *const () as usize)
             / size_of::<ExTableItem>();
         // SAFETY: `__ex_table` is a static section consisting of `ExTableItem`.
+        // The linker script aligns its start to 8 bytes, even if the table is empty.
         let ex_table =
             unsafe { core::slice::from_raw_parts(__ex_table as *const ExTableItem, table_size) };
         for item in ex_table {
