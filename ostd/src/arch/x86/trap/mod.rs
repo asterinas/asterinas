@@ -177,6 +177,8 @@ unsafe extern "sysv64" fn trap_handler(f: &mut TrapFrame) {
             crate::mm::fault::handle_user_page_fault(f, &page_fault, raw_page_fault_info.addr);
             disable_local_if(was_irq_enabled);
         }
+        Some(CpuException::GeneralProtectionFault(None))
+            if super::pmu::probe::recover_msr_fault(f) => {}
         Some(exception) => {
             enable_local_if(was_irq_enabled);
             panic!(
