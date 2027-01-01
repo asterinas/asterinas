@@ -26,7 +26,6 @@ pub(super) fn sys_waitid(
     ctx: &Context,
 ) -> Result<SyscallReturn> {
     // FIXME: what does rusage use for?
-    let process_filter = ProcessFilter::from_which_and_id(which, upid as _, ctx)?;
     let wait_options =
         WaitOptions::from_bits(options as u32).ok_or_else(|| errno!(EINVAL, "invalid options"))?;
 
@@ -39,6 +38,8 @@ pub(super) fn sys_waitid(
             "at least one of WSTOPPED, WCONTINUED, or WEXITED should be specified"
         ));
     }
+
+    let process_filter = ProcessFilter::from_which_and_id(which, upid as _, ctx)?;
 
     let wait_status = do_wait(process_filter, wait_options, ctx)?;
 
