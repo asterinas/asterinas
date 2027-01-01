@@ -31,13 +31,16 @@ pub(super) fn sys_setitimer(
         itimer_type, new_itimerval_addr, old_itimerval_addr
     );
 
-    if new_itimerval_addr == 0 {
-        return Err(errno!(EINVAL, "invalid pointer to new value"));
-    }
     let user_space = ctx.user_space();
-    let new_itimerval = user_space.read_val::<itimerval_t>(new_itimerval_addr)?;
-    let interval = Duration::try_from(new_itimerval.it_interval)?;
-    let expire_time = Duration::try_from(new_itimerval.it_value)?;
+    let new_timeout = (new_itimerval_addr != 0)
+        .then(|| {
+            let new_itimerval = user_space.read_val::<itimerval_t>(new_itimerval_addr)?;
+            Ok::<_, Error>((
+                Duration::try_from(new_itimerval.it_interval)?,
+                Duration::try_from(new_itimerval.it_value)?,
+            ))
+        })
+        .transpose()?;
 
     let process_timer_manager = ctx.process.timer_manager();
     let timer = match ItimerType::try_from(itimer_type)? {
@@ -50,12 +53,14 @@ pub(super) fn sys_setitimer(
 
     let (old_interval, remain) = (timer_guard.interval(), timer_guard.remain());
 
-    timer_guard.set_interval(interval);
-    if expire_time == Duration::ZERO {
-        // Clear previous timer
-        timer_guard.cancel();
-    } else {
-        timer_guard.set_timeout(Timeout::After(expire_time));
+    if let Some((interval, expire_time)) = new_timeout {
+        timer_guard.set_interval(interval);
+        if expire_time == Duration::ZERO {
+            // Clear previous timer
+            timer_guard.cancel();
+        } else {
+            timer_guard.set_timeout(Timeout::After(expire_time));
+        }
     }
 
     drop(timer_guard);
