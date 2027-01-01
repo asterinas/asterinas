@@ -22,6 +22,17 @@ use crate::{
     },
 };
 
+/// A per-operation override for a file's append status.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WriteAppendMode {
+    /// Use the file description's `O_APPEND` status.
+    UseFileStatus,
+    /// Append this operation regardless of the file description's status.
+    Append,
+    /// Do not append this operation even if the file description has `O_APPEND`.
+    NoAppend,
+}
+
 /// The basic operations defined on a file
 pub(crate) trait FileLike: Pollable + Send + Sync + Any {
     /// Reads data from this file.
@@ -62,6 +73,24 @@ pub(crate) trait FileLike: Pollable + Send + Sync + Any {
             return Err(errno!(EBADF, "the file is not opened for writing"));
         }
         Err(errno!(EINVAL, "write is not supported for this file type"))
+    }
+
+    /// Writes with a per-operation append override. A `None` offset uses the
+    /// file cursor as in [`Self::write`]. An explicit offset leaves the cursor
+    /// unchanged as in [`Self::write_at`].
+    fn write_with_flags(
+        &self,
+        offset: Option<usize>,
+        reader: &mut VmReader,
+        append_mode: WriteAppendMode,
+    ) -> Result<usize> {
+        if append_mode != WriteAppendMode::UseFileStatus {
+            return Err(errno!(EOPNOTSUPP, "per-operation append is not supported"));
+        }
+        match offset {
+            Some(pos) => self.write_at(pos, reader),
+            None => self.write(reader),
+        }
     }
 
     /// Read at the given file offset.

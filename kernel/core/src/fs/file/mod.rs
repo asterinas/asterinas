@@ -17,7 +17,7 @@ pub(crate) use file_attr::{
     status_flags::AtomicStatusFlags,
 };
 pub(crate) use file_common::FileCommon;
-pub(crate) use file_handle::{FileLike, StatusFlagsUpdate};
+pub(crate) use file_handle::{FileLike, StatusFlagsUpdate, WriteAppendMode};
 pub use file_handle::{Mappable, MappableObject, MappedObject, SyncMode};
 pub(crate) use fs_config_file::{DetachedMountFile, FsConfigFile};
 pub use inode_attr::r#type::InodeType;

@@ -75,6 +75,68 @@ FN_TEST(preadv2_pwritev2_invalid_flags)
 }
 END_TEST()
 
+#ifndef RWF_APPEND
+#define RWF_APPEND 0x10
+#endif
+#ifndef RWF_NOAPPEND
+#define RWF_NOAPPEND 0x20
+#endif
+
+FN_TEST(pwritev2_append_overrides)
+{
+	const char *file_path = "/tmp/pwritev2_append_overrides";
+	struct iovec iov[] = {
+		{ .iov_base = "X", .iov_len = 1 },
+		{ .iov_base = "Y", .iov_len = 1 },
+	};
+	char contents[8];
+	int fd;
+
+	fd = TEST_SUCC(open(file_path, O_RDWR | O_CREAT | O_TRUNC, 0600));
+	TEST_RES(write(fd, "base", 4), _ret == 4);
+	TEST_SUCC(lseek(fd, 1, SEEK_SET));
+	TEST_RES(syscall(SYS_pwritev2, fd, iov, 2, 0L, 0L, RWF_APPEND),
+		 _ret == 2);
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 1);
+	TEST_RES(fcntl(fd, F_GETFL), !(_ret & O_APPEND));
+	TEST_RES(syscall(SYS_pwritev2, fd, iov, 2, -1L, 0L, RWF_APPEND),
+		 _ret == 2);
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 8);
+	TEST_RES(pread(fd, contents, 8, 0),
+		 _ret == 8 && !memcmp(contents, "baseXYXY", 8));
+	// The caller's range is checked before an append can redirect the write.
+	TEST_SUCC(lseek(fd, INT64_MAX, SEEK_SET));
+	TEST_ERRNO(syscall(SYS_pwritev2, fd, iov, 1, -1L, 0L, RWF_APPEND),
+		   EINVAL);
+	TEST_ERRNO(syscall(SYS_pwritev2, fd, iov, 1, INT64_MAX, 0L, RWF_APPEND),
+		   EINVAL);
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == INT64_MAX);
+	TEST_RES(lseek(fd, 0, SEEK_END), _ret == 8);
+	TEST_SUCC(close(fd));
+
+	fd = TEST_SUCC(open(file_path, O_RDWR | O_TRUNC | O_APPEND));
+	TEST_RES(write(fd, "base", 4), _ret == 4);
+	TEST_RES(syscall(SYS_pwritev2, fd, iov, 2, 1L, 0L, RWF_NOAPPEND),
+		 _ret == 2);
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 4);
+	TEST_RES(pread(fd, contents, 4, 0),
+		 _ret == 4 && !memcmp(contents, "bXYe", 4));
+	TEST_SUCC(lseek(fd, 0, SEEK_SET));
+	TEST_RES(syscall(SYS_pwritev2, fd, iov, 2, -1L, 0L, RWF_NOAPPEND),
+		 _ret == 2);
+	TEST_RES(lseek(fd, 0, SEEK_CUR), _ret == 2);
+	TEST_RES(fcntl(fd, F_GETFL), _ret & O_APPEND);
+	TEST_RES(write(fd, "!", 1), _ret == 1);
+	TEST_RES(pread(fd, contents, 5, 0),
+		 _ret == 5 && !memcmp(contents, "XYYe!", 5));
+	TEST_ERRNO(syscall(SYS_pwritev2, fd, iov, 2, 0L, 0L,
+			   RWF_APPEND | RWF_NOAPPEND),
+		   EINVAL);
+	TEST_SUCC(close(fd));
+	TEST_SUCC(unlink(file_path));
+}
+END_TEST()
+
 FN_TEST(sendmsg_recvmsg)
 {
 	int fds[2];
