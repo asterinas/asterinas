@@ -172,7 +172,14 @@ pub(crate) unsafe trait PageTableConfig:
 impl<C: PageTableConfig> PagingConstsTrait for C {
     const BASE_PAGE_SIZE: usize = C::C::BASE_PAGE_SIZE;
     const NR_LEVELS: PagingLevel = C::C::NR_LEVELS;
-    const HIGHEST_TRANSLATION_LEVEL: PagingLevel = C::C::HIGHEST_TRANSLATION_LEVEL;
+    const HIGHEST_TRANSLATION_LEVEL: PagingLevel = {
+        let level = C::C::HIGHEST_TRANSLATION_LEVEL;
+        if !C::TOP_LEVEL_CAN_UNMAP && level == C::C::NR_LEVELS {
+            level - 1
+        } else {
+            level
+        }
+    };
     const PTE_SIZE: usize = C::C::PTE_SIZE;
     const ADDRESS_WIDTH: usize = C::C::ADDRESS_WIDTH;
     const VA_SIGN_EXT: bool = C::C::VA_SIGN_EXT;
