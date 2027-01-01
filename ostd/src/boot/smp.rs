@@ -8,11 +8,17 @@ use spin::Once;
 
 use crate::{
     arch::irq::HwCpuId,
+    boot::init::{self, AP_INHERITED_CONDS},
+    bootstrap::{BootstrapStep, Condition},
+    cpu::{CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
     mm::{
         FrameAllocOptions, HasPaddrRange, PAGE_SIZE,
         frame::{Segment, meta::KernelMeta},
+        kspace::KERNEL_PAGE_TABLE_ACTIVE,
         paddr_to_vaddr,
+        page_table::boot_pt::BOOT_PAGE_TABLE_IN_USE,
     },
+    smp::{ALL_APS_ONLINE, APS_BOOTED},
     sync::SpinLock,
     task::Task,
     util::id_set::Id,
@@ -59,61 +65,87 @@ unsafe impl Sync for PerApRawInfo {}
 
 static HW_CPU_ID_MAP: SpinLock<BTreeMap<u32, HwCpuId>> = SpinLock::new(BTreeMap::new());
 
-/// Boots all application processors.
+/// A step that boots all application processors.
 ///
-/// This function should be called late in the system startup. The system must at
-/// least ensure that the scheduler, ACPI table, memory allocation, and IPI module
-/// have been initialized.
-///
-/// # Safety
-///
-/// This function can only be called in the boot context of the BSP where APs have
-/// not yet been booted.
-pub(crate) unsafe fn boot_all_aps() {
-    // Mark the BSP as started.
-    report_online_and_hw_cpu_id(crate::cpu::CpuId::bsp().as_usize().try_into().unwrap());
+/// This step should be run late in the system startup
+/// because it requires everything that APs rely on when they are booted.
+pub(crate) struct BootAllAps;
 
-    let num_cpus = crate::cpu::num_cpus();
+// SAFETY:
+// 1. The conditions that APs rely on are `AP_INHERITED_CONDS`.
+//    In addition, `run_once` allocates stacks for APs,
+//    passes the boot page table to them, and may access the MMIO of the interrupt controllers.
+// 2. `run_once` waits until all APs are online. They are never shut down afterwards.
+unsafe impl BootstrapStep for BootAllAps {
+    type Output = ();
 
-    if num_cpus == 1 {
-        return;
-    }
-    crate::info!("Booting {} processors", num_cpus - 1);
+    const NAME: &'static str = "boot::smp::BootAllAps";
+    const REQUIRED_CONDS: &'static [Condition] = &Condition::concat::<
+        { BSP_ONLY_CONDS.len() + AP_INHERITED_CONDS.len() },
+    >(BSP_ONLY_CONDS, AP_INHERITED_CONDS);
+    const WILL_ADD_CONDS: &'static [Condition] = &[APS_BOOTED, ALL_APS_ONLINE];
 
-    let mut per_ap_raw_info = Vec::with_capacity(num_cpus);
-    let mut per_ap_info = Vec::with_capacity(num_cpus);
+    unsafe fn run_once(self) {
+        // Mark the BSP as started.
+        report_online_and_hw_cpu_id(crate::cpu::CpuId::bsp().as_usize().try_into().unwrap());
 
-    for ap in 1..num_cpus {
-        let boot_stack_pages = FrameAllocOptions::new()
-            .zeroed(false)
-            .alloc_segment_with(AP_BOOT_STACK_SIZE / PAGE_SIZE, |_| KernelMeta)
-            .unwrap();
+        let num_cpus = crate::cpu::num_cpus();
 
-        per_ap_raw_info.push(PerApRawInfo {
-            stack_top: paddr_to_vaddr(boot_stack_pages.end_paddr()) as *mut u8,
-            cpu_local: paddr_to_vaddr(crate::cpu::local::get_ap(ap.try_into().unwrap())) as *mut u8,
+        if num_cpus == 1 {
+            return;
+        }
+        crate::info!("Booting {} processors", num_cpus - 1);
+
+        let mut per_ap_raw_info = Vec::with_capacity(num_cpus);
+        let mut per_ap_info = Vec::with_capacity(num_cpus);
+
+        for ap in 1..num_cpus {
+            let boot_stack_pages = FrameAllocOptions::new()
+                .zeroed(false)
+                .alloc_segment_with(AP_BOOT_STACK_SIZE / PAGE_SIZE, |_| KernelMeta)
+                .unwrap();
+
+            per_ap_raw_info.push(PerApRawInfo {
+                stack_top: paddr_to_vaddr(boot_stack_pages.end_paddr()) as *mut u8,
+                cpu_local: paddr_to_vaddr(crate::cpu::local::get_ap(ap.try_into().unwrap()))
+                    as *mut u8,
+            });
+            per_ap_info.push(PerApInfo { boot_stack_pages });
+        }
+
+        assert!(!AP_BOOT_INFO.is_completed());
+        AP_BOOT_INFO.call_once(move || ApBootInfo {
+            per_ap_raw_info: per_ap_raw_info.into_boxed_slice(),
+            per_ap_info: per_ap_info.into_boxed_slice(),
         });
-        per_ap_info.push(PerApInfo { boot_stack_pages });
+
+        crate::info!("Booting all application processors...");
+
+        let info_ptr = AP_BOOT_INFO.get().unwrap().per_ap_raw_info.as_ptr();
+        let pt_ptr = crate::mm::page_table::boot_pt::with_borrow(|pt| pt.root_address()).unwrap();
+        // SAFETY:
+        // 1. We're in the boot context of the BSP because this step runs there.
+        // 2. No APs have been booted because this step, which runs only once, is the only one
+        //    that boots them.
+        // 3. `info_ptr` points to `num_cpus - 1` elements in `AP_BOOT_INFO`, which is never freed
+        //    or modified. Each AP has its own stack and CPU-local storage.
+        // 4. `pt_ptr` is the address of the boot page table, which is not freed until all APs
+        //    dismiss it (see `BOOT_PAGE_TABLE_IN_USE`).
+        unsafe { crate::arch::boot::smp::bringup_all_aps(info_ptr, pt_ptr, num_cpus as u32) };
+
+        wait_for_all_aps_started(num_cpus);
+
+        crate::info!("All application processors started. The BSP continues to run.");
     }
-
-    assert!(!AP_BOOT_INFO.is_completed());
-    AP_BOOT_INFO.call_once(move || ApBootInfo {
-        per_ap_raw_info: per_ap_raw_info.into_boxed_slice(),
-        per_ap_info: per_ap_info.into_boxed_slice(),
-    });
-
-    crate::info!("Booting all application processors...");
-
-    let info_ptr = AP_BOOT_INFO.get().unwrap().per_ap_raw_info.as_ptr();
-    let pt_ptr = crate::mm::page_table::boot_pt::with_borrow(|pt| pt.root_address()).unwrap();
-    // SAFETY: It's the right time to boot APs (guaranteed by the caller) and
-    // the arguments are valid to boot APs (generated above).
-    unsafe { crate::arch::boot::smp::bringup_all_aps(info_ptr, pt_ptr, num_cpus as u32) };
-
-    wait_for_all_aps_started(num_cpus);
-
-    crate::info!("All application processors started. The BSP continues to run.");
 }
+
+/// The conditions that [`BootAllAps`] requires on the BSP but APs do not inherit.
+const BSP_ONLY_CONDS: &[Condition] = &[
+    CPU_FEATURES_ENABLED,
+    CPU_LOCAL_READY,
+    KERNEL_PAGE_TABLE_ACTIVE,
+    BOOT_PAGE_TABLE_IN_USE,
+];
 
 static AP_LATE_ENTRY: Once<fn()> = Once::new();
 
@@ -129,36 +161,20 @@ pub fn register_ap_entry(entry: fn()) {
 ///
 /// # Safety
 ///
-/// - This function must be called only once on each AP at a proper timing in the AP's boot
-///   assembly code, or via a thin Rust wrapper that does not access uninitialized AP states.
+/// - This function must be called only once on each AP in the AP's boot assembly code, or via a
+///   thin Rust wrapper that does not access uninitialized AP states.
+/// - The AP must have been booted by [`BootAllAps`], `cpu_id` must be its CPU ID, and no other APs
+///   can have the same ID.
+/// - The boot page table must be active, local IRQs must be disabled, and the stack and the
+///   CPU-local storage must be those in the AP's [`PerApRawInfo`].
 /// - The caller must follow C calling conventions and put the right arguments in registers.
 // SAFETY: The name does not collide with other symbols.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn ap_early_entry(cpu_id: u32) -> ! {
-    // SAFETY:
-    // 1. We're in the boot context of an AP.
-    // 2. The CPU ID of the AP is correct.
-    unsafe { crate::cpu::init_on_ap(cpu_id) };
-
-    crate::arch::enable_cpu_features();
-
-    // SAFETY: This is called only once on this AP in the boot context.
-    unsafe { crate::arch::trap::init_on_cpu() };
-
-    // SAFETY: This function is only called once on this AP.
-    unsafe { crate::mm::kspace::activate_kernel_page_table() };
-
-    // SAFETY: This function is only called once on this AP, after the BSP has
-    // done the architecture-specific initialization.
-    unsafe { crate::arch::init_on_ap() };
-
-    crate::arch::irq::enable_local();
-
-    // SAFETY:
-    // 1. The kernel page table is activated on this AP.
-    // 2. The function is called only once on this AP.
-    // 3. No remaining `with_borrow` invocations on this CPU from now on.
-    unsafe { crate::mm::page_table::boot_pt::dismiss() };
+    // SAFETY: This function is called only once on each AP that is booted by `BootAllAps`.
+    // It is called early enough and `cpu_id` is correct (guaranteed by the caller).
+    // The boot code of the AP does not enable local IRQs.
+    unsafe { init::init_on_ap(cpu_id) };
 
     crate::info!("Processor {} started. Spinning for tasks.", cpu_id);
 

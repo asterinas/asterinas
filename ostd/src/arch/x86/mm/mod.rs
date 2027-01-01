@@ -313,6 +313,7 @@ pub(super) fn enable_essential_features() {
     // `cpu::extension::has_extensions(IsaExtensions::PAT)` before programming it.
     configure_pat();
 
+    // SAFETY: Existing page table entries do not have the no-execute bit unless it is enabled.
     unsafe {
         // Enable non-executable page protection.
         Efer::update(|efer| {

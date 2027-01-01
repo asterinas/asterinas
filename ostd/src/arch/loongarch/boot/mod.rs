@@ -184,7 +184,11 @@ unsafe extern "C" fn loongarch_boot(
         memory_regions: parse_memory_regions(device_tree_paddr),
     });
 
-    // SAFETY: The safety is guaranteed by the safety preconditions and the fact that we call it
-    // once after setting up necessary resources.
+    // SAFETY: This is called only once because the caller calls us only once. The early boot
+    // information is initialized above. The boot assembly code has activated the boot page table.
+    // It does not enable local IRQs, boot APs, or use CPU-local storage, and neither do we.
+    //
+    // FIXME: The memory of the kernel command line and the EFI system table is not reserved, so it
+    // may be in the usable regions.
     unsafe { start_kernel() };
 }

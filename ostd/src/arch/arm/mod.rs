@@ -17,54 +17,45 @@ pub(crate) mod task;
 mod timer;
 pub mod trap;
 
+use self::{
+    irq::chip::InitIrqChip,
+    power::InitPower,
+    timer::{InitTimerOnAp, InitTimerOnBsp},
+};
+use crate::{
+    boot::smp::BootAllAps,
+    bootstrap::{BootstrapCtx, Condition, History},
+    io::{CreateIoMemAllocatorBuilder, InitIoAllocators},
+    power::POWER_READY,
+};
+
 #[cfg(feature = "cvm_guest")]
 pub(crate) fn init_cvm_guest() {
     // Unimplemented, no-op
 }
 
-/// Architecture-specific initialization on the bootstrapping processor.
-///
-/// It should be called when the heap and frame allocators are available.
-///
-/// # Safety
-///
-/// 1. This function must be called only once in the boot context of the
-///    bootstrapping processor.
-/// 2. This function must be called after the kernel page table is activated on
-///    the bootstrapping processor.
-pub(crate) unsafe fn late_init_on_bsp() {
-    // SAFETY: This is only called once on this BSP in the boot context.
-    unsafe { trap::init_on_cpu() };
+/// The architecture-specific part of [`crate::boot::init::AP_INHERITED_CONDS`].
+pub(crate) const AP_INHERITED_CONDS: &[Condition] = &[];
 
-    // SAFETY: The caller ensures that this function is only called once on BSP,
-    // after the kernel page table is activated.
-    let mut io_mem_builder = unsafe { io::construct_io_mem_allocator_builder() };
+/// The architecture-specific part of `boot::init::ULTIMATE_GLOBAL_CONDS`.
+pub(crate) const ULTIMATE_GLOBAL_CONDS: &[Condition] = &[POWER_READY];
 
-    irq::chip::init(&mut io_mem_builder);
+/// The architecture-specific part of `boot::init::ULTIMATE_PER_CPU_CONDS`.
+pub(crate) const ULTIMATE_PER_CPU_CONDS: &[Condition] = &[];
 
-    timer::init();
-
-    // SAFETY: We're on the BSP and we're ready to boot all APs.
-    unsafe { crate::boot::smp::boot_all_aps() };
-
-    // SAFETY:
-    // 1. All the system device memory have been removed from the builder.
-    // 2. ARM platforms do not have port I/O.
-    unsafe { crate::io::init(io_mem_builder) };
-
-    power::init();
+/// Initializes the architecture-specific part of OSTD on the bootstrapping processor.
+pub(crate) fn late_init_on_bsp<H: History>(ctx: BootstrapCtx<H>) -> BootstrapCtx<impl History> {
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(CreateIoMemAllocatorBuilder);
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(InitIrqChip { io_mem_builder });
+    ctx.run_once(InitTimerOnBsp)
+        .run_once(BootAllAps)
+        .run_once(InitIoAllocators { io_mem_builder })
+        .run_once(InitPower)
 }
 
-/// Initializes application-processor-specific state.
-///
-/// # Safety
-///
-/// 1. This function must be called only once on each application processor.
-/// 2. This function must be called after the BSP's call to [`late_init_on_bsp`],
-///    after the AP's call to [`trap::init_on_cpu`], and before any other
-///    architecture-specific code in this module is called on this AP.
-pub(crate) unsafe fn init_on_ap() {
-    unimplemented!()
+/// Initializes the architecture-specific part of OSTD on an application processor.
+pub(crate) fn init_on_ap<H: History>(ctx: BootstrapCtx<H>) -> BootstrapCtx<impl History> {
+    ctx.run_once(InitTimerOnAp)
 }
 
 /// Returns the frequency of TSC. The unit is Hz.

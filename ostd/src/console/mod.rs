@@ -6,7 +6,10 @@ use core::fmt::{Arguments, Write};
 
 use crate::arch::serial::SERIAL_PORT;
 
+mod init;
 pub mod uart_ns16650a;
+
+pub(crate) use self::init::{EARLY_CONSOLE_PROBED, InitEarlyConsole};
 
 /// Prints formatted arguments to the console.
 pub fn early_print(args: Arguments) {

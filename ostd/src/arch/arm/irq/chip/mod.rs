@@ -9,24 +9,15 @@ use gicv3::Gic;
 use spin::Once;
 
 use super::HwIrqLine;
-use crate::{Result, arch::boot::DEVICE_TREE, io::IoMemAllocatorBuilder, irq::IrqLine};
+use crate::{Result, irq::IrqLine};
 
 mod gicv3;
+mod init;
+
+pub(in crate::arch) use self::init::InitIrqChip;
 
 /// The [`IrqChip`] singleton.
 pub static IRQ_CHIP: Once<IrqChip> = Once::new();
-
-/// Initializes the Generic Interrupt Controller.
-pub(in crate::arch) fn init(io_mem_allocator_builder: &mut IoMemAllocatorBuilder) {
-    let fdt = DEVICE_TREE.get().unwrap();
-    let Some(gic) = Gic::from_fdt(fdt, io_mem_allocator_builder) else {
-        crate::error!("No supported GICs found (only GICv3 is supported now)");
-        return;
-    };
-    crate::info!("Found and initialized GICv3");
-
-    IRQ_CHIP.call_once(|| IrqChip { gic });
-}
 
 /// An IRQ chip.
 ///

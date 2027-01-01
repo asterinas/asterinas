@@ -11,7 +11,7 @@ mod rwmutex;
 mod spin;
 mod wait;
 
-pub(crate) use self::rcu::finish_grace_period;
+pub(crate) use self::rcu::{InitRcu, RCU_READY, finish_grace_period};
 pub use self::{
     guard::{GuardTransfer, LocalIrqDisabled, PreemptDisabled, SpinGuardian, WriteIrqDisabled},
     mutex::{Mutex, MutexGuard},
@@ -22,7 +22,3 @@ pub use self::{
     spin::{SpinLock, SpinLockGuard},
     wait::{WaitQueue, Waiter, Waker},
 };
-
-pub(crate) fn init() {
-    rcu::init();
-}

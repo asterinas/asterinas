@@ -417,6 +417,14 @@ impl<C: PageTableConfig> PageTable<C> {
         }
     }
 
+    /// Activates the page table on the current CPU for the first time.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that
+    /// 1. the current page table is not a [`PageTable`], because it will not be dropped; and
+    /// 2. everything in use, such as the code and the stack, is mapped at the same addresses
+    ///    in this page table.
     pub(in crate::mm) unsafe fn first_activate_unchecked(&self) {
         // SAFETY: The safety is upheld by the caller.
         unsafe { self.root.first_activate() };

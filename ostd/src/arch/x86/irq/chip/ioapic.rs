@@ -218,6 +218,11 @@ impl IoApicAccess {
         Self { io_mem }
     }
 
+    /// Reads a register.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the register exists and that it is safe to read.
     pub(self) unsafe fn read(&mut self, register: u8) -> u32 {
         // SAFETY: This reads data from an I/O APIC register. The safety is upheld by the caller.
         unsafe {
@@ -227,6 +232,13 @@ impl IoApicAccess {
         }
     }
 
+    /// Writes a register.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the register exists and that writing the data is safe. In
+    /// particular, a redirection entry must either be masked or refer to a vector or an interrupt
+    /// remapping entry that is in use.
     pub(self) unsafe fn write(&mut self, register: u8, data: u32) {
         // SAFETY: This writes data to an I/O APIC register. The safety is upheld by the caller.
         unsafe {

@@ -105,6 +105,12 @@ impl<T: 'static> StaticStorage<T> {
     }
 }
 
+// SAFETY: `__new_static` ensures that the object resides in the `.cpu_local` section,
+// so both methods return a pointer to the object in the CPU-local storage of the
+// requested CPU. The storage is initialized before the object is used and never freed.
+//
+// FIXME: We use the address of the storage as that of the object, which Rust guarantees only if
+// the types are `repr(transparent)`.
 unsafe impl<T: 'static> AnyStorage<T> for StaticStorage<T> {
     fn get_ptr_on_current(&self, _guard: &DisabledLocalIrqGuard) -> *const T {
         self.as_ptr()
@@ -122,9 +128,9 @@ unsafe impl<T: 'static> AnyStorage<T> for StaticStorage<T> {
 
         let base = {
             // SAFETY: At this time we have a non-BSP `CpuId`, which means that
-            // `init_cpu_nums` must have been called, so `copy_bsp_for_ap` must
-            // also have been called (see the implementation of `cpu::init_on_bsp`),
-            // so `CPU_LOCAL_STORAGES` must already be initialized.
+            // the number of CPUs is greater than one. So `CPU_LOCAL_STORAGES`
+            // has been initialized for all APs, as is required by the safety
+            // conditions of `init_num_cpus`.
             let storages = unsafe { super::CPU_LOCAL_STORAGES.get_unchecked() };
             // SAFETY: `cpu_id` is guaranteed to be in range because the type
             // invariant of `CpuId`.

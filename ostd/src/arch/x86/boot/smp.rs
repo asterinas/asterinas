@@ -113,7 +113,11 @@ pub(crate) fn count_processors() -> Option<u32> {
 /// The caller must ensure that
 /// 1. we're in the boot context of the BSP,
 /// 2. all APs have not yet been booted, and
-/// 3. the arguments are valid to boot APs.
+/// 3. `info_ptr` points to an array of `num_cpus - 1` elements that is valid to read for `'static`,
+///    where the `i`-th element describes the exclusive stack and CPU-local storage of the AP whose
+///    CPU ID is `i + 1`, and
+/// 4. `pt_ptr` is the physical address of the boot page table, which must not be freed until all
+///    APs stop using it.
 pub(crate) unsafe fn bringup_all_aps(info_ptr: *const PerApRawInfo, pt_ptr: Paddr, num_cpus: u32) {
     // SAFETY: The code and data to boot AP is valid to write because
     // there are no readers and we are the only writer at this point.
@@ -317,7 +321,8 @@ unsafe fn send_init_to_all_aps(apic: &dyn Apic) {
 
 /// # Safety
 ///
-/// The caller should ensure it's valid to deassert INIT IPIs for all CPUs excluding self.
+/// The caller should ensure it's valid to deassert INIT IPIs for all CPUs. The BSP is a destination
+/// as well because the command requires this shorthand, but deasserting INIT does not reset CPUs.
 unsafe fn send_init_deassert(apic: &dyn Apic) {
     let icr = Icr::new(
         ApicId::from(0),

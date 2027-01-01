@@ -56,6 +56,7 @@ use static_cpu_local::StaticStorage;
 
 use super::CpuId;
 use crate::{
+    bootstrap::Condition,
     irq::DisabledLocalIrqGuard,
     mm::{PAGE_SIZE, Paddr, frame::allocator, paddr_to_vaddr},
     util::id_set::Id,
@@ -82,7 +83,11 @@ unsafe extern "C" {
 /// # Safety
 ///
 /// The implementor must ensure that the returned pointer refers to the
-/// variable on the correct CPU.
+/// variable on the correct CPU. The variable must be a valid `T`, properly
+/// aligned, and alive at least until `self` is dropped. It must never be
+/// mutated via the storage, except for interior mutability.
+///
+/// The methods must be safe to call concurrently on multiple CPUs.
 pub unsafe trait AnyStorage<T> {
     /// Gets the `const` pointer for the object on the current CPU.
     fn get_ptr_on_current(&self, guard: &DisabledLocalIrqGuard) -> *const T;
@@ -151,9 +156,9 @@ impl<'a, T: 'static, S: AnyStorage<T>> CpuLocalDerefGuard<'a, T, S> {
 
         let ptr = self.cpu_local.storage.get_ptr_on_current(self.guard);
         // SAFETY: `ptr` represents CPU-local data on the current CPU. It
-        // contains valid data, only the current task can reference the data
-        // (due to `self.guard`), and no one will mutably borrow it, so
-        // creating an immutable borrow here is valid.
+        // contains valid data and no one will mutably borrow it, so creating
+        // an immutable borrow here is valid. If the type is not `Sync`, only
+        // the current task can reference the data (due to `self.guard`).
         unsafe { &*ptr }
     }
 }
@@ -166,10 +171,11 @@ impl<'a, T: 'static, S: AnyStorage<T>> Deref for CpuLocalDerefGuard<'a, T, S> {
     }
 }
 
-// SAFETY: Although multiple tasks may access the inner value `T` of a CPU-local
-// variable at different times, only one task can access it at any given moment.
-// We guarantee it by disabling the reference to the inner value, or turning off
-// preemptions when creating the reference. Therefore, if `T` is `Send`, marking
+// SAFETY: If `T` is `Sync`, multiple tasks can access the inner value `T` of a
+// CPU-local variable at the same time. Otherwise, although multiple tasks may
+// access it at different times, only one task can access it at any given moment.
+// We guarantee it by only allowing access on the current CPU with local IRQs
+// disabled. Therefore, if `T` is `Send`, marking
 // `CpuLocal<T, S>` with `Sync` and `Send` only safely transfer ownership of the
 // entire `T` instance between tasks.
 unsafe impl<T: Send + 'static, S: AnyStorage<T>> Sync for CpuLocal<T, S> {}
@@ -183,6 +189,25 @@ unsafe impl<T: Send + 'static> Send for CpuLocal<T, DynamicStorage<T>> {}
 impl<T: 'static, S: AnyStorage<T>> !Copy for CpuLocal<T, S> {}
 impl<T: 'static, S: AnyStorage<T>> !Clone for CpuLocal<T, S> {}
 
+/// The CPU-local storage of the current CPU is ready, so CPU-local variables can be used.
+///
+/// The ID of the current CPU is also ready, so [`CpuId::current_racy`] can be called.
+///
+/// Before this condition holds, nothing can modify the CPU-local storage, as is required by
+/// [`copy_bsp_for_ap`]. This rules out [`PreemptDisabled`] locks, which modify the preemption
+/// counter, but not [`LocalIrqDisabled`] locks.
+///
+/// [`PreemptDisabled`]: crate::sync::PreemptDisabled
+/// [`LocalIrqDisabled`]: crate::sync::LocalIrqDisabled
+///
+/// On x86-64, variables defined with [`cpu_local!`] (but not [`cpu_local_cell!`])
+/// additionally need [`CPU_FEATURES_ENABLED`].
+///
+/// [`cpu_local!`]: crate::cpu_local
+/// [`cpu_local_cell!`]: crate::cpu_local_cell
+/// [`CPU_FEATURES_ENABLED`]: super::CPU_FEATURES_ENABLED
+pub(crate) const CPU_LOCAL_READY: Condition = Condition::per_cpu("cpu::local::CPU_LOCAL_READY");
+
 /// The static CPU-local areas for APs.
 static CPU_LOCAL_STORAGES: Once<&'static [Paddr]> = Once::new();
 
@@ -194,7 +219,7 @@ static CPU_LOCAL_STORAGES: Once<&'static [Paddr]> = Once::new();
 /// This function must be called in the boot context of the BSP, at a time
 /// when the APs have not yet booted.
 ///
-/// The CPU-local data on the BSP must not be used before calling this
+/// The CPU-local data on the BSP must not be modified before calling this
 /// function to copy it for the APs. Otherwise, the copied data will
 /// contain non-constant (also non-`Copy`) data, resulting in undefined
 /// behavior when it's loaded on the APs.
@@ -237,12 +262,18 @@ pub(crate) unsafe fn copy_bsp_for_ap(num_cpus: usize) {
         let ap_pages_ptr = paddr_to_vaddr(ap_pages) as *mut u8;
 
         // SAFETY:
-        // 1. The source is valid to read because it has not been used before,
-        //    so it contains only constants.
-        // 2. The destination is valid to write because it is just allocated.
+        // 1. The source is the CPU-local data on the BSP. It is valid to read
+        //    because it is not being accessed by others. It contains only
+        //    constants because the caller ensures that it has not been modified.
+        // 2. The destination is valid to write because it is just allocated
+        //    and early allocated frames are in the linear mapping (but see the
+        //    FIXME of `EARLY_FRAME_ALLOC_READY`).
         // 3. The memory is aligned because the alignment of `u8` is 1.
         // 4. The two memory regions do not overlap because allocated memory
         //    regions never overlap with the kernel data.
+        //
+        // FIXME: `nbytes` is rounded up, so the source may also include data
+        // that follows the CPU-local data and is being accessed by others.
         unsafe {
             core::ptr::copy_nonoverlapping(bsp_base_va as *const u8, ap_pages_ptr, nbytes);
         }

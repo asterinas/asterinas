@@ -8,22 +8,17 @@ macro_rules! __log_prefix {
 }
 
 pub(in crate::arch) mod dmar;
+mod init;
 pub(in crate::arch) mod remapping;
 
 use core::{num::NonZeroU8, ptr::NonNull};
 
-use acpi::{
-    AcpiHandler, AcpiTables,
-    address::AddressSpace,
-    fadt::{Fadt, IaPcBootArchFlags},
-    mcfg::Mcfg,
-    rsdp::Rsdp,
-};
+use acpi::{AcpiHandler, AcpiTables, fadt::IaPcBootArchFlags, rsdp::Rsdp};
 use spin::Once;
 
+pub(in crate::arch) use self::init::{ACPI_INFO_READY, InitAcpiInfo};
 use crate::{
     boot::{self, BootloaderAcpiArg},
-    info,
     mm::paddr_to_vaddr,
     warn,
 };
@@ -58,12 +53,17 @@ struct SyncAcpiTables(Option<AcpiTables<AcpiMemoryHandler>>);
 // which provides thread-safe access to read-only ACPI table data,
 // so `Sync` is sound for the wrapper.
 // FIXME: It depends on implementation details of `AcpiTables`, which should be avoided.
+// Moreover, `PhysicalMapping`, which `AcpiTables` returns, implements `DerefMut`, although
+// mappings of the same table alias. So the users must not mutate the tables.
 unsafe impl Sync for SyncAcpiTables {}
 
 static ACPI_TABLES: Once<SyncAcpiTables> = Once::new();
 
 pub(crate) fn get_acpi_tables() -> Option<&'static AcpiTables<AcpiMemoryHandler>> {
     let acpi_tables = ACPI_TABLES.call_once(|| {
+        // SAFETY (for all address-based constructors below): The address comes from the boot loader
+        // or the firmware, which we trust to provide valid ACPI tables (see also the `FIXME` in
+        // `AcpiMemoryHandler::map_physical_region`).
         let acpi_tables = match boot::EARLY_INFO.get().unwrap().acpi_arg {
             BootloaderAcpiArg::Rsdp(addr) => unsafe {
                 AcpiTables::from_rsdp(AcpiMemoryHandler {}, addr).unwrap()
@@ -129,45 +129,3 @@ pub struct PciEcamRegion {
 
 /// The [`AcpiInfo`] singleton.
 pub static ACPI_INFO: Once<AcpiInfo> = Once::new();
-
-pub(in crate::arch) fn init() {
-    let mut acpi_info = AcpiInfo {
-        century_register: None,
-        boot_flags: None,
-        reset_port_and_val: None,
-        pci_ecam_region: None,
-    };
-
-    let Some(acpi_tables) = get_acpi_tables() else {
-        ACPI_INFO.call_once(|| acpi_info);
-        return;
-    };
-
-    if let Ok(fadt) = acpi_tables.find_table::<Fadt>() {
-        // A zero means that the century register does not exist.
-        acpi_info.century_register = NonZeroU8::new(fadt.century);
-        acpi_info.boot_flags = Some(fadt.iapc_boot_arch);
-        if let Ok(reset_reg) = fadt.reset_register()
-            && reset_reg.address_space == AddressSpace::SystemIo
-            && let Ok(reset_port) = reset_reg.address.try_into()
-        {
-            acpi_info.reset_port_and_val = Some((reset_port, fadt.reset_value));
-        }
-    };
-
-    if let Ok(mcfg) = acpi_tables.find_table::<Mcfg>()
-        // TODO: Support multiple PCIe segment groups instead of assuming only one
-        // PCIe segment group is in use.
-        && let Some(mcfg_entry) = mcfg.entries().first()
-    {
-        acpi_info.pci_ecam_region = Some(PciEcamRegion {
-            base_address: mcfg_entry.base_address,
-            bus_start: mcfg_entry.bus_number_start,
-            bus_end: mcfg_entry.bus_number_end,
-        });
-    }
-
-    info!("Collected information {:?}", acpi_info);
-
-    ACPI_INFO.call_once(|| acpi_info);
-}

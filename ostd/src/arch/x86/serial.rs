@@ -76,3 +76,47 @@ pub(crate) unsafe fn init(early_cmdline: &EarlyCmdline) {
     SERIAL_PORT.call_once(|| SpinLock::new(serial));
 }
 reserve_io_port_range!(0x3F8..0x400);
+
+#[cfg(feature = "cvm_guest")]
+pub(super) use self::init::{InitTdxEarlyConsole, TDX_EARLY_CONSOLE_PROBED};
+
+#[cfg(feature = "cvm_guest")]
+mod init {
+    use super::*;
+    use crate::{
+        boot::{self, EARLY_BOOT_INFO_READY},
+        bootstrap::{BootstrapStep, Condition},
+        irq::TRAP_HANDLING_READY,
+    };
+
+    /// The early console has been probed in a TDX guest.
+    ///
+    /// This is separate from [`EARLY_CONSOLE_PROBED`],
+    /// which does not cover the console of a TDX guest.
+    ///
+    /// [`EARLY_CONSOLE_PROBED`]: crate::console::EARLY_CONSOLE_PROBED
+    pub(in crate::arch) const TDX_EARLY_CONSOLE_PROBED: Condition =
+        Condition::global("arch::serial::TDX_EARLY_CONSOLE_PROBED");
+
+    /// A step that initializes the early console if the kernel runs in a TDX guest.
+    pub(in crate::arch) struct InitTdxEarlyConsole;
+
+    // SAFETY: `run_once` accesses I/O ports,
+    // which causes virtualization exceptions in a TDX guest.
+    // No other steps access the hardware of the console.
+    unsafe impl BootstrapStep for InitTdxEarlyConsole {
+        type Output = ();
+
+        const NAME: &'static str = "arch::serial::InitTdxEarlyConsole";
+        const REQUIRED_CONDS: &'static [Condition] = &[EARLY_BOOT_INFO_READY, TRAP_HANDLING_READY];
+        const WILL_ADD_CONDS: &'static [Condition] = &[TDX_EARLY_CONSOLE_PROBED];
+
+        unsafe fn run_once(self) {
+            crate::arch::if_tdx_enabled!({
+                // SAFETY: This is called only once
+                // because this step and `InitEarlyConsole` do not both call the function.
+                unsafe { init(boot::early_cmdline()) };
+            });
+        }
+    }
+}

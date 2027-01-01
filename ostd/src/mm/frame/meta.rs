@@ -38,30 +38,18 @@ pub(crate) mod mapping {
 }
 
 use core::{
-    alloc::Layout,
     any::Any,
     cell::UnsafeCell,
     fmt::Debug,
-    mem::{ManuallyDrop, MaybeUninit},
-    ops::Range,
+    mem::MaybeUninit,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use align_ext::AlignExt;
-
 use crate::{
     arch::mm::PagingConsts,
-    boot::memory_region::{MemoryRegion, MemoryRegionType},
-    const_assert, info,
-    mm::{
-        CachePolicy, Infallible, PAGE_SIZE, Paddr, PageFlags, PageProperty, PrivilegedPageFlags,
-        Segment, Vaddr, VmReader,
-        frame::allocator::{self, EarlyAllocatedFrameMeta},
-        paddr_to_vaddr, page_size,
-        page_table::boot_pt,
-    },
+    const_assert,
+    mm::{Infallible, PAGE_SIZE, Paddr, Vaddr, VmReader, paddr_to_vaddr},
     panic::abort,
-    util::ops::range_difference,
 };
 
 /// The maximum number of bytes of the metadata of a frame.
@@ -74,7 +62,7 @@ pub const FRAME_METADATA_MAX_ALIGN: usize = META_SLOT_SIZE;
 
 const META_SLOT_SIZE: usize = 64;
 
-#[repr(C)]
+#[repr(C, align(64))]
 pub(in crate::mm) struct MetaSlot {
     /// The metadata of a frame.
     ///
@@ -129,6 +117,7 @@ type FrameMetaVtablePtr = core::ptr::DynMetadata<dyn AnyFrameMeta>;
 
 const_assert!(PAGE_SIZE.is_multiple_of(META_SLOT_SIZE));
 const_assert!(size_of::<MetaSlot>() == META_SLOT_SIZE);
+const_assert!(align_of::<MetaSlot>() == FRAME_METADATA_MAX_ALIGN);
 
 /// All frame metadata types must implement this trait.
 ///
@@ -185,6 +174,8 @@ macro_rules! impl_frame_meta_for {
 }
 
 pub use impl_frame_meta_for;
+
+pub(crate) use self::init::{FRAME_METADATA_READY, InitFrameMetadata};
 
 /// The error type for getting the frame from a physical address.
 #[derive(Debug)]
@@ -377,7 +368,7 @@ impl MetaSlot {
         // SAFETY:
         // 1. `ptr` points to the metadata storage.
         // 2. The size and the alignment of the metadata storage is large enough to hold `M`
-        //    (guaranteed by the const assertions above).
+        //    (guaranteed by the const assertions above and below the definition of `MetaSlot`).
         // 3. We have exclusive access to the metadata storage (guaranteed by the caller).
         unsafe { ptr.cast::<M>().write(metadata) };
     }
@@ -445,129 +436,15 @@ pub struct MetaPageMeta {}
 
 impl_frame_meta_for!(MetaPageMeta);
 
-/// Initializes the metadata of all physical frames.
+/// Returns whether the frame metadata is initialized.
 ///
-/// The function returns a list of `Frame`s containing the metadata.
+/// If so, frames can no longer be allocated with [`early_alloc`].
 ///
-/// # Safety
-///
-/// This function should be called only once and only on the BSP,
-/// before any APs are started.
-pub(crate) unsafe fn init() -> Segment<MetaPageMeta> {
-    let paddr_range = {
-        let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-        tracked_paddr_range(regions)
-    };
-    let min_paddr = paddr_range.start;
-    let max_paddr = paddr_range.end;
-
-    info!(
-        "Initializing frame metadata for physical memory {:x?}",
-        paddr_range
-    );
-
-    // In RISC-V and AArch64, the boot page table has mapped the 512GB memory,
-    // so we don't need to add temporary linear mapping.
-    // In LoongArch, the DWM0 has mapped the whole memory,
-    // so we don't need to add temporary linear mapping.
-    #[cfg(target_arch = "x86_64")]
-    add_temp_linear_mapping(max_paddr);
-
-    let tot_nr_frames = paddr_range.len() / page_size::<PagingConsts>(1);
-    let (nr_meta_pages, meta_pages) = alloc_meta_frames(tot_nr_frames);
-
-    // Map the metadata frames.
-    boot_pt::with_borrow(|boot_pt| {
-        for i in 0..nr_meta_pages {
-            let frame_paddr = meta_pages + i * PAGE_SIZE;
-            let vaddr = mapping::frame_to_meta::<PagingConsts>(min_paddr) + i * PAGE_SIZE;
-            let prop = PageProperty {
-                flags: PageFlags::RW,
-                cache: CachePolicy::Writeback,
-                priv_flags: PrivilegedPageFlags::GLOBAL,
-            };
-            // SAFETY: We are doing the metadata mappings for the kernel.
-            unsafe { boot_pt.map_base_page(vaddr, frame_paddr, prop) };
-        }
-    })
-    .unwrap();
-
-    // Now the metadata frames are mapped, we can initialize the metadata.
-    super::MIN_PADDR.store(min_paddr, Ordering::Relaxed);
-    super::MAX_PADDR.store(max_paddr, Ordering::Relaxed);
-
-    let meta_page_range = meta_pages..meta_pages + nr_meta_pages * PAGE_SIZE;
-
-    let early_allocated_ranges = allocator::EARLY_ALLOCATOR
-        .lock()
-        .as_ref()
-        .unwrap()
-        .allocated_regions();
-    for range in early_allocated_ranges
-        .iter()
-        .flat_map(|range| range_difference(range, &meta_page_range))
-    {
-        let early_seg = Segment::from_unused(range, |_| EarlyAllocatedFrameMeta).unwrap();
-        let _ = ManuallyDrop::new(early_seg);
-    }
-
-    mark_unusable_ranges();
-
-    Segment::from_unused(meta_page_range, |_| MetaPageMeta {}).unwrap()
-}
-
-/// Returns whether the global frame allocator is initialized.
+/// [`early_alloc`]: super::allocator::early_alloc
 pub(in crate::mm) fn is_initialized() -> bool {
-    // `init` sets it with relaxed ordering somewhere in the middle. But due
-    // to the safety requirement of the `init` function, we can assume that
-    // there is no race conditions.
+    // `InitFrameMetadata` sets it with relaxed ordering somewhere in the middle.
+    // But the step runs before APs are booted, so there are no race conditions.
     super::MAX_PADDR.load(Ordering::Relaxed) != 0
-}
-
-fn tracked_paddr_range(regions: &[MemoryRegion]) -> Range<Paddr> {
-    let physical_regions = regions.iter().filter(|region| region.typ().is_physical());
-    let min_paddr = physical_regions
-        .clone()
-        .map(|region| region.base())
-        .min()
-        .unwrap();
-    let max_paddr = physical_regions.map(|region| region.end()).max().unwrap();
-
-    // This ensures that the first metadata slot starts at a page boundary.
-    const META_PAGE_COVERAGE: usize = PAGE_SIZE * (PAGE_SIZE / META_SLOT_SIZE);
-    min_paddr.align_down(META_PAGE_COVERAGE)..max_paddr
-}
-
-fn alloc_meta_frames(tot_nr_frames: usize) -> (usize, Paddr) {
-    let nr_meta_pages = tot_nr_frames
-        .checked_mul(size_of::<MetaSlot>())
-        .unwrap()
-        .div_ceil(PAGE_SIZE);
-    let paddr = allocator::early_alloc(
-        Layout::from_size_align(nr_meta_pages * PAGE_SIZE, PAGE_SIZE).unwrap(),
-    )
-    .unwrap();
-
-    let slots = paddr_to_vaddr(paddr) as *mut MetaSlot;
-
-    // Initialize the metadata slots.
-    for i in 0..tot_nr_frames {
-        // SAFETY: The memory is successfully allocated with `tot_nr_frames`
-        // slots so the index must be within the range.
-        let slot = unsafe { slots.add(i) };
-        // SAFETY: The memory is just allocated so we have exclusive access and
-        // it's valid for writing.
-        unsafe {
-            slot.write(MetaSlot {
-                storage: UnsafeCell::new([0; FRAME_METADATA_MAX_SIZE]),
-                ref_count: AtomicU64::new(REF_COUNT_UNUSED),
-                vtable_ptr: UnsafeCell::new(MaybeUninit::uninit()),
-                in_list: AtomicU64::new(0),
-            })
-        };
-    }
-
-    (nr_meta_pages, paddr)
 }
 
 /// Unusable memory metadata. Cannot be used for any purposes.
@@ -585,72 +462,271 @@ impl_frame_meta_for!(ReservedMemoryMeta);
 pub struct KernelMeta;
 impl_frame_meta_for!(KernelMeta);
 
-macro_rules! mark_ranges {
-    ($region: expr, $typ: expr) => {{
-        debug_assert!($region.base().is_multiple_of(PAGE_SIZE));
-        debug_assert!($region.len().is_multiple_of(PAGE_SIZE));
-
-        let start = $region.base().max(super::min_paddr());
-        let seg = Segment::from_unused(start..$region.end(), |_| $typ).unwrap();
-        let _ = ManuallyDrop::new(seg);
-    }};
-}
-
-fn mark_unusable_ranges() {
-    let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-
-    for region in regions
-        .iter()
-        .rev()
-        .skip_while(|r| !r.typ().is_physical())
-        .take_while(|r| r.end() > super::min_paddr())
-    {
-        match region.typ() {
-            MemoryRegionType::BadMemory => mark_ranges!(region, UnusableMemoryMeta),
-            MemoryRegionType::Unknown => mark_ranges!(region, ReservedMemoryMeta),
-            MemoryRegionType::NonVolatileSleep => mark_ranges!(region, UnusableMemoryMeta),
-            MemoryRegionType::Reserved => mark_ranges!(region, ReservedMemoryMeta),
-            MemoryRegionType::Kernel => mark_ranges!(region, KernelMeta),
-            MemoryRegionType::Module => mark_ranges!(region, UnusableMemoryMeta),
-            MemoryRegionType::Framebuffer => mark_ranges!(region, ReservedMemoryMeta),
-            MemoryRegionType::Reclaimable => mark_ranges!(region, UnusableMemoryMeta),
-            MemoryRegionType::Usable => {} // By default it is initialized as usable.
-        }
-    }
-}
-
-/// Adds a temporary linear mapping for the metadata frames.
-///
-/// We only assume boot page table to contain 4G linear mapping. Thus if the
-/// physical memory is huge we end up depleted of linear virtual memory for
-/// initializing metadata.
-#[cfg(target_arch = "x86_64")]
-fn add_temp_linear_mapping(max_paddr: Paddr) {
-    use crate::mm::kspace::LINEAR_MAPPING_BASE_VADDR;
-
-    const PADDR4G: Paddr = 0x1_0000_0000;
-
-    if max_paddr <= PADDR4G {
-        return;
-    }
-
-    // TODO: We don't know if the allocator would allocate from low to high or
-    // not. So we prepare all linear mappings in the boot page table. Hope it
-    // won't drag the boot performance much.
-    let end_paddr = max_paddr.align_up(PAGE_SIZE);
-    let prange = PADDR4G..end_paddr;
-    let prop = PageProperty {
-        flags: PageFlags::RW,
-        cache: CachePolicy::Writeback,
-        priv_flags: PrivilegedPageFlags::GLOBAL,
+mod init {
+    use core::{
+        alloc::Layout,
+        cell::UnsafeCell,
+        mem::{ManuallyDrop, MaybeUninit},
+        ops::Range,
+        sync::atomic::{AtomicU64, Ordering},
     };
 
-    // SAFETY: We are doing the linear mapping for the kernel.
-    unsafe {
+    use align_ext::AlignExt;
+
+    use super::{
+        FRAME_METADATA_MAX_SIZE, KernelMeta, META_SLOT_SIZE, MetaPageMeta, MetaSlot,
+        REF_COUNT_UNUSED, ReservedMemoryMeta, UnusableMemoryMeta, mapping,
+    };
+    use crate::{
+        arch::mm::PagingConsts,
+        boot::{
+            EARLY_BOOT_INFO_READY,
+            memory_region::{MemoryRegion, MemoryRegionType},
+        },
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        info,
+        irq::LOCAL_IRQ_ENABLED,
+        mm::{
+            CachePolicy, PAGE_SIZE, Paddr, PageFlags, PageProperty, PrivilegedPageFlags, Segment,
+            frame::allocator::{self, EARLY_FRAME_ALLOC_READY, EarlyAllocatedFrameMeta},
+            paddr_to_vaddr, page_size,
+            page_table::boot_pt::{self, BOOT_PAGE_TABLE_IN_USE},
+        },
+        util::ops::range_difference,
+    };
+
+    /// The metadata of all physical frames is mapped and initialized.
+    ///
+    /// The tracked physical memory can also be accessed via the linear mapping.
+    /// If the kernel page table is not active, this is limited to what the boot page table maps,
+    /// such as the first 512 GiB on AArch64.
+    ///
+    /// So [`Frame`]s and [`Segment`]s can be created and dropped,
+    /// except that [`FRAME_ALLOC_READY`] is needed to
+    /// allocate free frames or return frames to the allocator.
+    ///
+    /// [`Frame`]: crate::mm::frame::Frame
+    /// [`FRAME_ALLOC_READY`]: crate::mm::frame::allocator::FRAME_ALLOC_READY
+    pub(crate) const FRAME_METADATA_READY: Condition =
+        Condition::global("mm::frame::meta::FRAME_METADATA_READY");
+
+    /// A step that initializes the metadata of all physical frames.
+    ///
+    /// This step outputs the physical address range of the frames that contain the metadata.
+    /// The frames are never freed.
+    pub(crate) struct InitFrameMetadata;
+
+    // SAFETY:
+    // 1. `run_once` allocates early frames, which must be done with IRQs disabled.
+    //    It maps them in the boot page table as non-executable pages and accesses the pages.
+    //    The boot page table is protected by a lock that disables preemption.
+    // 2. The metadata remains valid because its frames are leaked
+    //    and also mapped in the kernel page table.
+    // 3. The early frames allocated so far are tracked by the metadata.
+    //    To avoid untracked frames, `EARLY_FRAME_ALLOC_READY` is removed.
+    unsafe impl BootstrapStep for InitFrameMetadata {
+        type Output = Range<Paddr>;
+
+        const NAME: &'static str = "mm::frame::meta::InitFrameMetadata";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            EARLY_BOOT_INFO_READY,
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            EARLY_FRAME_ALLOC_READY,
+            BOOT_PAGE_TABLE_IN_USE,
+        ];
+        const CONFLICTING_CONDS: &'static [Condition] = &[LOCAL_IRQ_ENABLED];
+        const WILL_ADD_CONDS: &'static [Condition] = &[FRAME_METADATA_READY];
+        const WILL_REMOVE_CONDS: &'static [Condition] = &[EARLY_FRAME_ALLOC_READY];
+
+        unsafe fn run_once(self) -> Self::Output {
+            let paddr_range = {
+                let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
+                tracked_paddr_range(regions)
+            };
+            let min_paddr = paddr_range.start;
+            let max_paddr = paddr_range.end;
+
+            info!(
+                "Initializing frame metadata for physical memory {:x?}",
+                paddr_range
+            );
+
+            // In RISC-V and AArch64, the boot page table has mapped the 512GB memory,
+            // so we don't need to add temporary linear mapping.
+            // In LoongArch, the DWM0 has mapped the whole memory,
+            // so we don't need to add temporary linear mapping.
+            #[cfg(target_arch = "x86_64")]
+            add_temp_linear_mapping(max_paddr);
+
+            let tot_nr_frames = paddr_range.len() / page_size::<PagingConsts>(1);
+            // SAFETY: The linear mapping is ready (see above).
+            let (nr_meta_pages, meta_pages) = unsafe { alloc_meta_frames(tot_nr_frames) };
+
+            // Map the metadata frames.
+            boot_pt::with_borrow(|boot_pt| {
+                for i in 0..nr_meta_pages {
+                    let frame_paddr = meta_pages + i * PAGE_SIZE;
+                    let vaddr = mapping::frame_to_meta::<PagingConsts>(min_paddr) + i * PAGE_SIZE;
+                    let prop = PageProperty {
+                        flags: PageFlags::RW,
+                        cache: CachePolicy::Writeback,
+                        priv_flags: PrivilegedPageFlags::GLOBAL,
+                    };
+                    // SAFETY: The frame is just allocated for the metadata and never freed.
+                    // The virtual address is in the range that is dedicated to the metadata.
+                    unsafe { boot_pt.map_base_page(vaddr, frame_paddr, prop) };
+                }
+            })
+            .unwrap();
+
+            // Now the metadata frames are mapped, we can initialize the metadata.
+            crate::mm::frame::MIN_PADDR.store(min_paddr, Ordering::Relaxed);
+            crate::mm::frame::MAX_PADDR.store(max_paddr, Ordering::Relaxed);
+
+            let meta_page_range = meta_pages..meta_pages + nr_meta_pages * PAGE_SIZE;
+
+            let early_allocated_ranges = allocator::EARLY_ALLOCATOR
+                .lock()
+                .as_ref()
+                .unwrap()
+                .allocated_regions();
+            for range in early_allocated_ranges
+                .iter()
+                .flat_map(|range| range_difference(range, &meta_page_range))
+            {
+                let early_seg = Segment::from_unused(range, |_| EarlyAllocatedFrameMeta).unwrap();
+                let _ = ManuallyDrop::new(early_seg);
+            }
+
+            mark_unusable_ranges();
+
+            Segment::from_unused(meta_page_range, |_| MetaPageMeta {})
+                .unwrap()
+                .into_raw()
+        }
+    }
+
+    fn tracked_paddr_range(regions: &[MemoryRegion]) -> Range<Paddr> {
+        let physical_regions = regions.iter().filter(|region| region.typ().is_physical());
+        let min_paddr = physical_regions
+            .clone()
+            .map(|region| region.base())
+            .min()
+            .unwrap();
+        let max_paddr = physical_regions.map(|region| region.end()).max().unwrap();
+
+        // This ensures that the first metadata slot starts at a page boundary.
+        const META_PAGE_COVERAGE: usize = PAGE_SIZE * (PAGE_SIZE / META_SLOT_SIZE);
+        min_paddr.align_down(META_PAGE_COVERAGE)..max_paddr
+    }
+
+    /// Allocates frames for the metadata and initializes the metadata.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the frames from [`allocator::early_alloc`]
+    /// are accessible via the linear mapping.
+    unsafe fn alloc_meta_frames(tot_nr_frames: usize) -> (usize, Paddr) {
+        let nr_meta_pages = tot_nr_frames
+            .checked_mul(size_of::<MetaSlot>())
+            .unwrap()
+            .div_ceil(PAGE_SIZE);
+        let paddr = allocator::early_alloc(
+            Layout::from_size_align(nr_meta_pages * PAGE_SIZE, PAGE_SIZE).unwrap(),
+        )
+        .unwrap();
+
+        let slots = paddr_to_vaddr(paddr) as *mut MetaSlot;
+
+        // Initialize the metadata slots.
+        for i in 0..tot_nr_frames {
+            // SAFETY: The memory is successfully allocated with `tot_nr_frames`
+            // slots so the index must be within the range.
+            let slot = unsafe { slots.add(i) };
+            // SAFETY: The memory is just allocated so we have exclusive access. The
+            // caller ensures that it's mapped, so it's valid for writing.
+            unsafe {
+                slot.write(MetaSlot {
+                    storage: UnsafeCell::new([0; FRAME_METADATA_MAX_SIZE]),
+                    ref_count: AtomicU64::new(REF_COUNT_UNUSED),
+                    vtable_ptr: UnsafeCell::new(MaybeUninit::uninit()),
+                    in_list: AtomicU64::new(0),
+                })
+            };
+        }
+
+        (nr_meta_pages, paddr)
+    }
+
+    macro_rules! mark_ranges {
+        ($region: expr, $typ: expr) => {{
+            debug_assert!($region.base().is_multiple_of(PAGE_SIZE));
+            debug_assert!($region.len().is_multiple_of(PAGE_SIZE));
+
+            let start = $region.base().max(crate::mm::frame::min_paddr());
+            let seg = Segment::from_unused(start..$region.end(), |_| $typ).unwrap();
+            let _ = ManuallyDrop::new(seg);
+        }};
+    }
+
+    fn mark_unusable_ranges() {
+        let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
+
+        for region in regions
+            .iter()
+            .rev()
+            .skip_while(|r| !r.typ().is_physical())
+            .take_while(|r| r.end() > crate::mm::frame::min_paddr())
+        {
+            match region.typ() {
+                MemoryRegionType::BadMemory => mark_ranges!(region, UnusableMemoryMeta),
+                MemoryRegionType::Unknown => mark_ranges!(region, ReservedMemoryMeta),
+                MemoryRegionType::NonVolatileSleep => mark_ranges!(region, UnusableMemoryMeta),
+                MemoryRegionType::Reserved => mark_ranges!(region, ReservedMemoryMeta),
+                MemoryRegionType::Kernel => mark_ranges!(region, KernelMeta),
+                MemoryRegionType::Module => mark_ranges!(region, UnusableMemoryMeta),
+                MemoryRegionType::Framebuffer => mark_ranges!(region, ReservedMemoryMeta),
+                MemoryRegionType::Reclaimable => mark_ranges!(region, UnusableMemoryMeta),
+                MemoryRegionType::Usable => {} // By default it is initialized as usable.
+            }
+        }
+    }
+
+    /// Adds a temporary linear mapping for the metadata frames.
+    ///
+    /// We only assume boot page table to contain 4G linear mapping. Thus if the
+    /// physical memory is huge we end up depleted of linear virtual memory for
+    /// initializing metadata.
+    #[cfg(target_arch = "x86_64")]
+    fn add_temp_linear_mapping(max_paddr: Paddr) {
+        use crate::mm::kspace::LINEAR_MAPPING_BASE_VADDR;
+
+        const PADDR4G: Paddr = 0x1_0000_0000;
+
+        if max_paddr <= PADDR4G {
+            return;
+        }
+
+        // TODO: We don't know if the allocator would allocate from low to high or
+        // not. So we prepare all linear mappings in the boot page table. Hope it
+        // won't drag the boot performance much.
+        let end_paddr = max_paddr.align_up(PAGE_SIZE);
+        let prange = PADDR4G..end_paddr;
+        let prop = PageProperty {
+            flags: PageFlags::RW,
+            cache: CachePolicy::Writeback,
+            priv_flags: PrivilegedPageFlags::GLOBAL,
+        };
+
         boot_pt::with_borrow(|boot_pt| {
             for paddr in prange.step_by(PAGE_SIZE) {
                 let vaddr = LINEAR_MAPPING_BASE_VADDR + paddr;
-                boot_pt.map_base_page(vaddr, paddr, prop);
+                // SAFETY: This extends the linear mapping. It is safe to have the mapping
+                // because accessing memory via the linear mapping is unsafe, and the mapping
+                // is not executable.
+                unsafe { boot_pt.map_base_page(vaddr, paddr, prop) };
             }
         })
         .unwrap();

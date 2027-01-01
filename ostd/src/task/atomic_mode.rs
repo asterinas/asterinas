@@ -27,8 +27,6 @@
 //!
 //! This module provides API to detect such "sleep-like" actions.
 
-use core::sync::atomic::Ordering;
-
 /// Marks a function as one that might sleep.
 ///
 /// # Panics
@@ -57,7 +55,7 @@ pub fn might_sleep() {
 /// This function will panic if it is executed in atomic mode after bootstrap.
 #[track_caller]
 pub(crate) fn might_sleep_or_in_bootstrap() {
-    if crate::IN_BOOTSTRAP_CONTEXT.load(Ordering::Relaxed) {
+    if crate::boot::init::is_in_progress() {
         return;
     }
 

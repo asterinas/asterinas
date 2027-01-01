@@ -4,6 +4,8 @@
 
 use spin::Once;
 
+#[cfg(not(target_arch = "riscv64"))]
+use crate::bootstrap::Condition;
 use crate::{arch::irq::disable_local_and_halt, cpu::CpuSet};
 
 /// An exit code that denotes the reason for restarting or powering off.
@@ -19,6 +21,13 @@ pub enum ExitCode {
     /// The code that indicates a failed exit.
     Failure,
 }
+
+/// Architecture-specific power management is ready.
+///
+/// So [`crate::arch::power::try_poweroff`] and [`crate::arch::power::try_restart`]
+/// will work if the platform supports the operations.
+#[cfg(not(target_arch = "riscv64"))]
+pub(crate) const POWER_READY: Condition = Condition::global("power::POWER_READY");
 
 static RESTART_HANDLER: Once<fn(ExitCode)> = Once::new();
 

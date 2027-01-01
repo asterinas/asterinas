@@ -6,6 +6,9 @@ use core::{alloc::Layout, ops::Range};
 
 use align_ext::AlignExt;
 
+pub(crate) use self::init::{
+    EARLY_FRAME_ALLOC_READY, FRAME_ALLOC_READY, InitEarlyFrameAllocator, InitFrameAllocator,
+};
 #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
 use super::unaccepted;
 use super::{Frame, meta::AnyFrameMeta, segment::Segment};
@@ -15,7 +18,6 @@ use crate::{
     impl_frame_meta_for,
     mm::{PAGE_SIZE, paddr_to_vaddr},
     prelude::*,
-    util::ops::range_difference,
 };
 
 /// Options for allocating physical memory frames.
@@ -201,49 +203,6 @@ fn alloc_usable_memory(layout: Layout) -> Result<Paddr> {
     Ok(paddr)
 }
 
-/// Initializes the global frame allocator.
-///
-/// It just does adds the frames to the global frame allocator. Calling it
-/// multiple times would be not safe.
-///
-/// # Safety
-///
-/// This function should be called only once.
-pub(crate) unsafe fn init() {
-    // Retire the early allocator.
-    let early_allocator = EARLY_ALLOCATOR.lock().take().unwrap();
-    let early_allocated_ranges = early_allocator.allocated_regions();
-
-    #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
-    let unaccepted_range = crate::if_tdx_enabled!({
-        unaccepted::init_unaccepted_memory_state(&early_allocated_ranges)
-    } else {
-        0..0
-    });
-    #[cfg(not(all(target_arch = "x86_64", feature = "cvm_guest")))]
-    let unaccepted_range: Range<Paddr> = 0..0;
-
-    let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-    let [range_1, range_2] = &early_allocated_ranges;
-
-    for region in regions
-        .iter()
-        .filter(|region| region.typ() == MemoryRegionType::Usable)
-    {
-        debug_assert!(region.base().is_multiple_of(PAGE_SIZE));
-        debug_assert!(region.len().is_multiple_of(PAGE_SIZE));
-
-        let region_range = region.base()..region.end();
-        for free_range in range_difference(&region_range, range_1)
-            .flat_map(|range| range_difference(&range, range_2))
-            .flat_map(|range| range_difference(&range, &unaccepted_range))
-        {
-            crate::info!("Adding free frames to the allocator: {:x?}", free_range);
-            get_global_frame_allocator().add_free_memory(free_range.start, free_range.len());
-        }
-    }
-}
-
 /// An allocator in the early boot phase when frame metadata is not available.
 pub(super) struct EarlyFrameAllocator {
     // We need to allocate from under 4G first since the linear mapping for
@@ -261,13 +220,15 @@ pub(super) struct EarlyFrameAllocator {
 ///
 /// It is used to allocate frames before the frame metadata is initialized.
 /// The allocated frames are not tracked by the frame metadata. After the
-/// metadata is initialized with [`super::meta::init`], the frames are tracked
+/// metadata is initialized with [`InitFrameMetadata`], the frames are tracked
 /// with metadata and the early allocator is no longer used.
 ///
 /// This is protected by the [`spin::Mutex`] rather than [`crate::sync::SpinLock`]
 /// since the latter uses CPU-local storage, which isn't available in the early
 /// boot phase. So we must make sure that no interrupts are enabled when using
 /// this allocator.
+///
+/// [`InitFrameMetadata`]: super::meta::InitFrameMetadata
 pub(super) static EARLY_ALLOCATOR: spin::Mutex<Option<EarlyFrameAllocator>> =
     spin::Mutex::new(None);
 
@@ -348,8 +309,10 @@ impl EarlyFrameAllocator {
 
 /// Metadata for frames allocated in the early boot phase.
 ///
-/// Frames allocated with [`early_alloc`] are not immediately tracked with
-/// frame metadata. But [`super::meta::init`] will track them later.
+/// Frames allocated with [`early_alloc`] are not immediately tracked with frame metadata.
+/// But [`InitFrameMetadata`] will track them later.
+///
+/// [`InitFrameMetadata`]: super::meta::InitFrameMetadata
 #[derive(Debug)]
 pub(crate) struct EarlyAllocatedFrameMeta;
 
@@ -358,14 +321,18 @@ impl_frame_meta_for!(EarlyAllocatedFrameMeta);
 /// Allocates a contiguous range of frames in the early boot phase.
 ///
 /// The early allocated frames will not be reclaimable, until the metadata is
-/// initialized by [`super::meta::init`]. Then we can use [`Frame::from_raw`]
+/// initialized by [`InitFrameMetadata`]. Then we can use [`Frame::from_raw`]
 /// to free the frames.
+///
+/// This function can only be used when [`EARLY_FRAME_ALLOC_READY`] holds.
 ///
 /// # Panics
 ///
 /// This function panics if:
-///  - it is called before [`init_early_allocator`],
-///  - or if is called after [`init`].
+///  - it is called before [`InitEarlyFrameAllocator`],
+///  - or if is called after [`InitFrameAllocator`].
+///
+/// [`InitFrameMetadata`]: super::meta::InitFrameMetadata
 pub(crate) fn early_alloc(layout: Layout) -> Option<Paddr> {
     let mut early_allocator = EARLY_ALLOCATOR.lock();
     let paddr = early_allocator.as_mut().unwrap().alloc(layout)?;
@@ -378,15 +345,134 @@ pub(crate) fn early_alloc(layout: Layout) -> Option<Paddr> {
     Some(paddr)
 }
 
-/// Initializes the early frame allocator.
-///
-/// [`early_alloc`] should be used after this initialization. After [`init`], the
-/// early allocator.
-///
-/// # Safety
-///
-/// This function should be called only once after the memory regions are ready.
-pub(crate) unsafe fn init_early_allocator() {
-    let mut early_allocator = EARLY_ALLOCATOR.lock();
-    *early_allocator = Some(EarlyFrameAllocator::new());
+mod init {
+    use super::{EARLY_ALLOCATOR, EarlyFrameAllocator, get_global_frame_allocator};
+    #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
+    use crate::mm::frame::unaccepted;
+    use crate::{
+        boot::{EARLY_BOOT_INFO_READY, memory_region::MemoryRegionType},
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_COUNT_READY, CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        irq::LOCAL_IRQ_ENABLED,
+        mm::{PAGE_SIZE, frame::meta::FRAME_METADATA_READY, heap::HEAP_READY},
+        util::ops::range_difference,
+    };
+
+    /// The global frame allocator is ready, so [`FrameAllocOptions`] can be used.
+    ///
+    /// To allocate frames on a CPU,
+    /// [`CPU_LOCAL_READY`] and [`CPU_FEATURES_ENABLED`] must also hold on the CPU.
+    ///
+    /// If the kernel page table is not active, an allocated frame may be out of the linear mapping
+    /// (see [`FRAME_METADATA_READY`]).
+    /// In that case, accessing the frame is an unrecoverable fault.
+    ///
+    /// [`FrameAllocOptions`]: super::FrameAllocOptions
+    pub(crate) const FRAME_ALLOC_READY: Condition =
+        Condition::global("mm::frame::allocator::FRAME_ALLOC_READY");
+
+    /// A step that initializes the global frame allocator.
+    ///
+    /// This step retires the early allocator
+    /// and adds the remaining usable frames to the global frame allocator.
+    /// The global heap allocator becomes ready as well because it is backed by frames.
+    pub(crate) struct InitFrameAllocator;
+
+    // SAFETY:
+    // 1. `run_once` calls the global frame allocator injected by the OSTD user,
+    //    which may do anything that a frame allocator can reasonably do at this point,
+    //    including accessing CPU-local variables.
+    // 2. The global frame allocator can serve allocations after the frames are added,
+    //    and so can the global heap allocator.
+    unsafe impl BootstrapStep for InitFrameAllocator {
+        type Output = ();
+
+        const NAME: &'static str = "mm::frame::allocator::InitFrameAllocator";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            EARLY_BOOT_INFO_READY,
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            CPU_COUNT_READY,
+            FRAME_METADATA_READY,
+        ];
+        const CONFLICTING_CONDS: &'static [Condition] = &[LOCAL_IRQ_ENABLED];
+        const WILL_ADD_CONDS: &'static [Condition] = &[FRAME_ALLOC_READY, HEAP_READY];
+
+        unsafe fn run_once(self) {
+            // Retire the early allocator.
+            let early_allocator = EARLY_ALLOCATOR.lock().take().unwrap();
+            let early_allocated_ranges = early_allocator.allocated_regions();
+
+            #[cfg(all(target_arch = "x86_64", feature = "cvm_guest"))]
+            let unaccepted_range = crate::if_tdx_enabled!({
+                unaccepted::init_unaccepted_memory_state(&early_allocated_ranges)
+            } else {
+                0..0
+            });
+            #[cfg(not(all(target_arch = "x86_64", feature = "cvm_guest")))]
+            let unaccepted_range = 0..0;
+
+            let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
+            let [range_1, range_2] = &early_allocated_ranges;
+
+            for region in regions
+                .iter()
+                .filter(|region| region.typ() == MemoryRegionType::Usable)
+            {
+                debug_assert!(region.base().is_multiple_of(PAGE_SIZE));
+                debug_assert!(region.len().is_multiple_of(PAGE_SIZE));
+
+                let region_range = region.base()..region.end();
+                for free_range in range_difference(&region_range, range_1)
+                    .flat_map(|range| range_difference(&range, range_2))
+                    .flat_map(|range| range_difference(&range, &unaccepted_range))
+                {
+                    crate::info!("Adding free frames to the allocator: {:x?}", free_range);
+                    get_global_frame_allocator()
+                        .add_free_memory(free_range.start, free_range.len());
+                }
+            }
+        }
+    }
+
+    /// The early frame allocator is ready, so [`early_alloc`] can be used.
+    ///
+    /// The allocator must be used with IRQs disabled.
+    ///
+    /// This condition is removed by [`InitFrameMetadata`],
+    /// which starts to track the frames that have been allocated by then.
+    /// Frames allocated later would not be tracked.
+    ///
+    /// [`InitFrameMetadata`]: crate::mm::frame::meta::InitFrameMetadata
+    /// [`early_alloc`]: super::early_alloc
+    //
+    // FIXME: On x86-64, the boot page table only maps the first 4 GiB of the physical memory until
+    // `InitFrameMetadata` extends the mapping. If the memory below 4 GiB is exhausted before that,
+    // the allocated frames are not in the linear mapping.
+    pub(crate) const EARLY_FRAME_ALLOC_READY: Condition =
+        Condition::global("mm::frame::allocator::EARLY_FRAME_ALLOC_READY");
+
+    /// A step that initializes the early frame allocator.
+    ///
+    /// After this step, [`early_alloc`] can be used until [`InitFrameMetadata`] runs.
+    ///
+    /// [`InitFrameMetadata`]: crate::mm::frame::meta::InitFrameMetadata
+    /// [`early_alloc`]: super::early_alloc
+    pub(crate) struct InitEarlyFrameAllocator;
+
+    // SAFETY: `run_once` picks memory regions from the early boot information.
+    // The early frame allocator is not retired until `EARLY_FRAME_ALLOC_READY` is removed.
+    unsafe impl BootstrapStep for InitEarlyFrameAllocator {
+        type Output = ();
+
+        const NAME: &'static str = "mm::frame::allocator::InitEarlyFrameAllocator";
+        const REQUIRED_CONDS: &'static [Condition] = &[EARLY_BOOT_INFO_READY];
+        const CONFLICTING_CONDS: &'static [Condition] = &[LOCAL_IRQ_ENABLED];
+        const WILL_ADD_CONDS: &'static [Condition] = &[EARLY_FRAME_ALLOC_READY];
+
+        unsafe fn run_once(self) {
+            let mut early_allocator = EARLY_ALLOCATOR.lock();
+            *early_allocator = Some(EarlyFrameAllocator::new());
+        }
+    }
 }

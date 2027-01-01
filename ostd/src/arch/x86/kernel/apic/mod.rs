@@ -8,11 +8,14 @@ use spin::Once;
 use crate::{
     cpu::PinCurrentCpu,
     cpu_local,
-    io::{IoMem, IoMemAllocatorBuilder, Sensitive},
+    io::{IoMem, Sensitive},
 };
 
+mod init;
 mod x2apic;
 mod xapic;
+
+pub(in crate::arch) use self::init::{APIC_READY, InitApic};
 
 static APIC_TYPE: Once<ApicType> = Once::new();
 
@@ -115,7 +118,14 @@ pub(in crate::arch) trait Apic: ApicTimer {
     /// End of Interrupt, this function will inform APIC that this interrupt has been processed.
     fn eoi(&self);
 
-    /// Send a general inter-processor interrupt.
+    /// Sends a general inter-processor interrupt.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that the destination CPUs can receive the interrupt:
+    /// - For a fixed interrupt, its vector must be one that the CPUs can handle.
+    /// - For an INIT or STARTUP interrupt, it must be a proper time to reset or start the CPUs, and
+    ///   the boot code for them must have been prepared.
     unsafe fn send_ipi(&self, icr: Icr);
 }
 
@@ -330,12 +340,6 @@ pub(in crate::arch) enum DeliveryMode {
     StartUp = 0b110,
 }
 
-#[derive(Debug)]
-pub(in crate::arch) enum ApicInitError {
-    /// No x2APIC or xAPIC found.
-    NoApic,
-}
-
 #[expect(dead_code)]
 #[repr(u32)]
 #[derive(Debug)]
@@ -348,25 +352,4 @@ pub(in crate::arch) enum DivideConfig {
     Divide32 = 0b1000,
     Divide64 = 0b1001,
     Divide128 = 0b1010,
-}
-
-pub(in crate::arch) fn init(io_mem_builder: &IoMemAllocatorBuilder) -> Result<(), ApicInitError> {
-    if x2apic::X2Apic::has_x2apic() {
-        crate::info!("x2APIC found!");
-        APIC_TYPE.call_once(|| ApicType::X2Apic);
-        Ok(())
-    } else if xapic::XApic::has_xapic() {
-        crate::info!("xAPIC found!");
-        // SAFETY: xAPIC is present.
-        let base_address = unsafe { xapic::read_xapic_base_address() };
-        let io_mem = io_mem_builder.reserve(
-            base_address..(base_address + xapic::XAPIC_MMIO_SIZE),
-            crate::mm::CachePolicy::Uncacheable,
-        );
-        APIC_TYPE.call_once(|| ApicType::XApic(io_mem));
-        Ok(())
-    } else {
-        crate::warn!("Neither x2APIC nor xAPIC found!");
-        Err(ApicInitError::NoApic)
-    }
 }

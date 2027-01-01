@@ -45,6 +45,8 @@ pub(super) fn timer_callback() {
         Config::DeadlineMode { tsc_interval } => {
             let tsc_value = crate::arch::read_tsc();
             let next_tsc_value = tsc_interval + tsc_value;
+            // SAFETY: The deadline mode is supported. Writing the MSR only reschedules the timer
+            // interrupt of the current CPU.
             unsafe { wrmsr(IA32_TSC_DEADLINE, next_tsc_value) };
         }
         Config::PeriodicMode { .. } => {}

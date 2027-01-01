@@ -33,8 +33,8 @@ macro_rules! __log_prefix {
 #[cfg_attr(target_arch = "aarch64", path = "arch/arm/mod.rs")]
 pub mod arch;
 
+// The main workflow of the bootstrap process is in `boot::init`.
 pub mod boot;
-#[expect(dead_code, unused_imports)] // TODO: Use the module to bootstrap OSTD.
 mod bootstrap;
 pub mod console;
 pub mod cpu;
@@ -59,113 +59,12 @@ pub mod vm;
 #[cfg(feature = "coverage")]
 mod coverage;
 
-use core::sync::atomic::{AtomicBool, Ordering};
-
 pub use ostd_macros::{
     early_cmdline_parser, global_frame_allocator, global_heap_allocator,
     global_heap_allocator_slot_map, main, panic_handler,
 };
 
 pub use self::{error::Error, prelude::Result};
-
-/// Initializes OSTD.
-///
-/// This function represents the first phase booting up the system. It makes
-/// all functionalities of OSTD available after the call.
-///
-/// # Safety
-///
-/// This function should be called only once and only on the BSP.
-//
-// TODO: We need to refactor this function to make it more modular and
-// make inter-initialization-dependencies more clear and reduce usages of
-// boot stage only global variables.
-unsafe fn init() {
-    arch::enable_cpu_features();
-
-    // SAFETY: This function is called only once, before `allocator::init`
-    // and after memory regions are initialized.
-    unsafe { mm::frame::allocator::init_early_allocator() };
-
-    let early_cmdline = boot::early_cmdline();
-
-    #[cfg(target_arch = "x86_64")]
-    arch::if_tdx_enabled!({
-    } else {
-        // SAFETY: This function is called only once on the BSP.
-        unsafe { arch::serial::init(early_cmdline) };
-    });
-    #[cfg(not(target_arch = "x86_64"))]
-    arch::serial::init(early_cmdline);
-
-    log::init(early_cmdline);
-
-    // SAFETY:
-    //  1. They are only called once in the boot context of the BSP.
-    //  2. The number of CPUs are available because ACPI has been initialized.
-    //  3. CPU-local storage has NOT been used.
-    unsafe { cpu::init_on_bsp() };
-
-    // SAFETY: We are on the BSP and APs are not yet started.
-    let meta_pages = unsafe { mm::frame::meta::init() };
-    // The frame allocator should be initialized immediately after the metadata
-    // is initialized. Otherwise the boot page table can't allocate frames.
-    // SAFETY: This function is called only once.
-    unsafe { mm::frame::allocator::init() };
-
-    mm::kspace::init_kernel_page_table(meta_pages);
-
-    // SAFETY: This function is called only once on the BSP.
-    unsafe { mm::kspace::activate_kernel_page_table() };
-
-    sync::init();
-
-    boot::init_after_heap();
-
-    // SAFETY: This function is called only once on the BSP.
-    unsafe { arch::late_init_on_bsp() };
-
-    #[cfg(target_arch = "x86_64")]
-    arch::if_tdx_enabled!({
-        // SAFETY: This function is called only once on the BSP.
-        unsafe { arch::serial::init(early_cmdline) };
-    });
-
-    smp::init();
-
-    // SAFETY:
-    // 1. The kernel page table is activated on the BSP.
-    // 2. The function is called only once on the BSP.
-    // 3. No remaining `with_borrow` invocations from now.
-    unsafe { mm::page_table::boot_pt::dismiss() };
-
-    arch::irq::enable_local();
-
-    invoke_ffi_init_funcs();
-
-    IN_BOOTSTRAP_CONTEXT.store(false, Ordering::Relaxed);
-}
-
-/// Indicates whether the kernel is in bootstrap context.
-pub(crate) static IN_BOOTSTRAP_CONTEXT: AtomicBool = AtomicBool::new(true);
-
-/// Invoke the initialization functions defined in the FFI.
-/// The component system uses this function to call the initialization functions of
-/// the components.
-fn invoke_ffi_init_funcs() {
-    unsafe extern "C" {
-        fn __sinit_array();
-        fn __einit_array();
-    }
-    let call_len = (__einit_array as *const () as usize - __sinit_array as *const () as usize) / 8;
-    for i in 0..call_len {
-        unsafe {
-            let function =
-                (__sinit_array as *const () as usize + 8 * i) as *const unsafe extern "C" fn();
-            (*function)();
-        }
-    }
-}
 
 mod feature_validation {
     #[cfg(all(not(target_arch = "riscv64"), feature = "riscv_sv39_mode"))]

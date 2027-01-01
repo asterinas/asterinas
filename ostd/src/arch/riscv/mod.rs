@@ -18,72 +18,53 @@ mod timer;
 pub mod trap;
 pub mod vm;
 
+use self::{
+    irq::{
+        chip::{EXTERNAL_IRQ_UNMASKED, InitIrqChipOnAp, InitIrqChipOnBsp},
+        ipi::{InitIpiOnAp, InitIpiOnBsp, SOFTWARE_IRQ_UNMASKED},
+    },
+    timer::{InitTimerOnAp, InitTimerOnBsp},
+};
+use crate::{
+    boot::smp::BootAllAps,
+    bootstrap::{BootstrapCtx, Condition, History},
+    io::{CreateIoMemAllocatorBuilder, InitIoAllocators},
+    smp::IPI_LINE_READY,
+};
+
 #[cfg(feature = "cvm_guest")]
 pub(crate) fn init_cvm_guest() {
     // Unimplemented, no-op
 }
 
-/// Architecture-specific initialization on the bootstrapping processor.
-///
-/// It should be called when the heap and frame allocators are available.
-///
-/// # Safety
-///
-/// 1. This function must be called only once in the boot context of the
-///    bootstrapping processor.
-/// 2. This function must be called after the kernel page table is activated on
-///    the bootstrapping processor.
-pub(crate) unsafe fn late_init_on_bsp() {
-    // SAFETY: This is only called once on this BSP in the boot context.
-    unsafe { trap::init_on_cpu() };
+/// The architecture-specific part of [`crate::boot::init::AP_INHERITED_CONDS`].
+pub(crate) const AP_INHERITED_CONDS: &[Condition] = &[IPI_LINE_READY];
 
-    // SAFETY: The caller ensures that this function is only called once on BSP,
-    // after the kernel page table is activated.
-    let io_mem_builder = unsafe { io::construct_io_mem_allocator_builder() };
+/// The architecture-specific part of `boot::init::ULTIMATE_GLOBAL_CONDS`.
+pub(crate) const ULTIMATE_GLOBAL_CONDS: &[Condition] = &[];
 
-    // SAFETY: This function is called once and at most once at a proper timing
-    // in the boot context of the BSP, with no external interrupt-related
-    // operations having been performed.
-    unsafe { irq::chip::init_on_bsp(&io_mem_builder) };
+/// The architecture-specific part of `boot::init::ULTIMATE_PER_CPU_CONDS`.
+pub(crate) const ULTIMATE_PER_CPU_CONDS: &[Condition] =
+    &[EXTERNAL_IRQ_UNMASKED, SOFTWARE_IRQ_UNMASKED];
 
-    // SAFETY: This is called on the BSP and before any IPI-related operation is
-    // performed.
-    unsafe { irq::ipi::init_on_bsp() };
-
-    // SAFETY: This function is called once and at most once at a proper timing
-    // in the boot context of the BSP, with no timer-related operations having
-    // been performed.
-    unsafe { timer::init_on_bsp() };
-
-    // SAFETY: We're on the BSP and we're ready to boot all APs.
-    unsafe { crate::boot::smp::boot_all_aps() };
-
-    // SAFETY:
-    // 1. All the system device memory have been removed from the builder.
-    // 2. RISC-V platforms do not have port I/O.
-    unsafe { crate::io::init(io_mem_builder) };
+/// Initializes the architecture-specific part of OSTD on the bootstrapping processor.
+pub(crate) fn late_init_on_bsp<H: History>(ctx: BootstrapCtx<H>) -> BootstrapCtx<impl History> {
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(CreateIoMemAllocatorBuilder);
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(InitIrqChipOnBsp { io_mem_builder });
+    ctx.run_once(InitIpiOnBsp)
+        .run_once(InitTimerOnBsp)
+        .run_once(BootAllAps)
+        .run_once(InitIoAllocators { io_mem_builder })
 }
 
-/// Initializes application-processor-specific state.
+/// Initializes the architecture-specific part of OSTD on an application processor.
 ///
 /// On RISC-V, Application Processors (APs) are harts that are not the
 /// bootstrapping hart.
-///
-/// # Safety
-///
-/// 1. This function must be called only once on each application processor.
-/// 2. This function must be called after the BSP's call to [`late_init_on_bsp`],
-///    after the AP's call to [`trap::init_on_cpu`], and before any other
-///    architecture-specific code in this module is called on this AP.
-pub(crate) unsafe fn init_on_ap() {
-    // SAFETY: The safety is upheld by the caller.
-    unsafe { irq::chip::init_on_ap() };
-
-    // SAFETY: This is called before any harts can send IPIs to this AP.
-    unsafe { irq::ipi::init_on_ap() };
-
-    // SAFETY: The caller ensures that this is only called once on this AP.
-    unsafe { timer::init_on_ap() };
+pub(crate) fn init_on_ap<H: History>(ctx: BootstrapCtx<H>) -> BootstrapCtx<impl History> {
+    ctx.run_once(InitIrqChipOnAp)
+        .run_once(InitIpiOnAp)
+        .run_once(InitTimerOnAp)
 }
 
 /// Returns the frequency of TSC. The unit is Hz.
