@@ -51,9 +51,10 @@ pub(super) fn do_sys_select(
     timeout: Option<Duration>,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    if nfds < 0 || nfds as usize > FD_SETSIZE {
-        return Err(errno!(EINVAL, "nfds is negative or exceeds the FD_SETSIZE"));
+    if nfds < 0 {
+        return Err(errno!(EINVAL, "nfds is negative"));
     }
+    let nfds = nfds.min(FD_SETSIZE as RawFileDesc);
 
     let user_space = ctx.user_space();
     let get_fdset = |fdset_addr: Vaddr| -> Result<Option<FdSet>> {
