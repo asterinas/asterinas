@@ -164,6 +164,18 @@ impl Vmar {
                         }
                     }
                 }
+                // The mapping may lack the required page flags, but forced reads can use the
+                // page anyway. Forced writes need an exclusive page (i.e., a private copy
+                // after COW).
+                //
+                // Reference: <https://elixir.bootlin.com/linux/v6.16.5/source/mm/gup.c#L596-L621>
+                Some(VmQueriedItem::MappedRam { frame, .. }) => {
+                    let is_write = required_page_flags.contains(PageFlags::W);
+                    let is_exclusive = frame.reference_count() == 1;
+                    if !is_write || is_exclusive {
+                        return Ok((*frame).clone());
+                    }
+                }
                 Some(_) | None => (),
             }
 

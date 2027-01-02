@@ -574,6 +574,100 @@ FN_TEST(ptrace_peek_poke_data)
 }
 END_TEST()
 
+FN_TEST(ptrace_peek_prot_none)
+{
+	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
+
+	// `PTRACE_PEEKDATA` can read `PROT_NONE` pages,
+	// whether populated (the first) or not (the second).
+	unsigned long *pages =
+		TEST_SUCC(mmap(NULL, 2 * 4096, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	pages[0] = 0x0123456789abcdefUL;
+	TEST_SUCC(mprotect(pages, 2 * 4096, PROT_NONE));
+
+	pid_t pid = TEST_SUCC(fork());
+	if (pid == 0) {
+		CHECK(ptrace(PTRACE_TRACEME, 0, 0, 0));
+		CHECK(raise(SIGSTOP));
+		_exit(0);
+	}
+
+	int status = 0;
+	TEST_RES(waitpid(pid, &status, 0), _ret == pid && WIFSTOPPED(status) &&
+						   WSTOPSIG(status) == SIGSTOP);
+
+	TEST_RES(ptrace(PTRACE_PEEKDATA, pid, (void *)pages, 0),
+		 _ret == 0x0123456789abcdefUL);
+	TEST_RES(ptrace(PTRACE_PEEKDATA, pid, (char *)pages + 4096, 0),
+		 _ret == 0);
+
+	TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+	TEST_RES(waitpid(pid, &status, 0),
+		 _ret == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	TEST_SUCC(munmap(pages, 2 * 4096));
+}
+END_TEST()
+
+FN_TEST(ptrace_poke_read_only)
+{
+	SKIP_TEST_IF(read_yama_scope() == YAMA_SCOPE_NO_ATTACH);
+
+	const char *file_name = "/tmp/ptrace_poke_read_only";
+	int fd = TEST_SUCC(open(file_name, O_RDWR | O_CREAT | O_TRUNC, 0600));
+	TEST_SUCC(ftruncate(fd, 4096));
+
+	unsigned long *anon_page = TEST_SUCC(mmap(
+		NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+	unsigned long *file_page =
+		TEST_SUCC(mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0));
+	unsigned long *pages[] = { anon_page, file_page };
+
+	// `PTRACE_POKEDATA` can write to read-only private pages by breaking COW.
+	// The pages must stay read-only to the tracee.
+	for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
+		volatile unsigned long *page = pages[i];
+
+		pid_t pid = TEST_SUCC(fork());
+		if (pid == 0) {
+			// Populate the page so that the poke breaks COW on a mapped page.
+			(void)*page;
+			CHECK(ptrace(PTRACE_TRACEME, 0, 0, 0));
+			CHECK(raise(SIGSTOP));
+			if (*page != 0x0fedcba987654321UL)
+				_exit(1);
+			*page = 0;
+			_exit(0);
+		}
+
+		int status = 0;
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFSTOPPED(status) &&
+				 WSTOPSIG(status) == SIGSTOP);
+		TEST_SUCC(ptrace(PTRACE_POKEDATA, pid, (void *)pages[i],
+				 0x0fedcba987654321UL));
+
+		TEST_SUCC(ptrace(PTRACE_CONT, pid, 0, 0));
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFSTOPPED(status) &&
+				 WSTOPSIG(status) == SIGSEGV);
+		TEST_SUCC(kill(pid, SIGKILL));
+		TEST_RES(waitpid(pid, &status, 0),
+			 _ret == pid && WIFSIGNALED(status));
+	}
+
+	// The pokes must not reach the file.
+	unsigned long file_word = 1;
+	TEST_RES(pread(fd, &file_word, sizeof(file_word), 0),
+		 _ret == sizeof(file_word) && file_word == 0);
+
+	TEST_SUCC(munmap(anon_page, 4096));
+	TEST_SUCC(munmap(file_page, 4096));
+	TEST_SUCC(close(fd));
+	TEST_SUCC(unlink(file_name));
+}
+END_TEST()
+
 FN_TEST(ptrace_traceme_without_cap_sys_ptrace)
 {
 	int old_scope = read_yama_scope();
