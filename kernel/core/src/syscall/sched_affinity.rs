@@ -127,7 +127,7 @@ fn write_cpu_set_to(
     cpuset_size: usize,
     cpu_set_ptr: Vaddr,
 ) -> Result<usize> {
-    if cpuset_size == 0 {
+    if cpuset_size < SIZE_OF_PART {
         return Err(errno!(EINVAL, "invalid cpuset size"));
     }
 

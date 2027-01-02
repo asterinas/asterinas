@@ -17,6 +17,7 @@ fi
 
 ./cpu_affinity/cpu_affinity
 ./cpu_affinity/permission
+./cpu_affinity/cpuset_size_err
 
 ./execve/execve
 ./execve/execve_comm
