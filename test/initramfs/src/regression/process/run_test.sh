@@ -89,3 +89,4 @@ fi
 ./pidfd_getfd
 ./set_tid_address
 ./wait4
+./signal/rt_sigprocmask_err
