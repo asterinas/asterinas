@@ -2,8 +2,8 @@
 
 use macros::impl_socket_options;
 
-use super::util::{LingerOption, SocketTimeout};
-use crate::{net::socket::unix::CUserCred, prelude::*, process::Gid, util::net::SockType};
+use super::util::{CUserCred, LingerOption, SocketTimeout};
+use crate::{prelude::*, process::Gid, util::net::SockType};
 
 pub(in crate::net) mod macros;
 

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#define _GNU_SOURCE
+
 #include <errno.h>
 #include <linux/netlink.h>
 #include <stdbool.h>
@@ -7,6 +9,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../common/test.h"
@@ -183,5 +186,89 @@ FN_TEST(multicast)
 	TEST_SUCC(close(high));
 	TEST_SUCC(close(low));
 	TEST_SUCC(close(sender));
+}
+END_TEST()
+
+FN_TEST(passcred)
+{
+	static char unicast[] = "unicast";
+	static char multicast[] = "multicast";
+	int receiver =
+		TEST_SUCC(create_uevent_socket_and_join_groups(GROUP_LOW));
+
+	int passcred = -1;
+	socklen_t optlen = sizeof(passcred);
+	TEST_RES(getsockopt(receiver, SOL_SOCKET, SO_PASSCRED, &passcred,
+			    &optlen),
+		 _ret == 0 && optlen == sizeof(passcred) && passcred == 0);
+
+	unsigned int port = TEST_RES(port_of(receiver), _ret != 0);
+	pid_t child = TEST_SUCC(fork());
+	if (child == 0) {
+		if (setregid(2000, 0) < 0 || setreuid(1000, 0) < 0)
+			_exit(1);
+		int sender = create_uevent_socket_and_join_groups(0);
+		if (sender < 0)
+			_exit(2);
+		if (send_msg(sender, unicast, sizeof(unicast), 0, port, 0) !=
+		    sizeof(unicast))
+			_exit(3);
+		if (send_msg(sender, multicast, sizeof(multicast), 0, 0,
+			     GROUP_LOW) != sizeof(multicast))
+			_exit(4);
+		_exit(close(sender) == 0 ? 0 : 5);
+	}
+	int status;
+	TEST_RES(waitpid(child, &status, 0), _ret == child &&
+						     WIFEXITED(status) &&
+						     WEXITSTATUS(status) == 0);
+
+	passcred = 1;
+	TEST_SUCC(setsockopt(receiver, SOL_SOCKET, SO_PASSCRED, &passcred,
+			     sizeof(passcred)));
+
+	union {
+		struct cmsghdr align;
+		char bytes[2 * CMSG_SPACE(sizeof(struct ucred))];
+	} ancillary;
+	for (unsigned int i = 0; i < 2; i++) {
+		const char *expected = i ? multicast : unicast;
+		size_t length = i ? sizeof(multicast) : sizeof(unicast);
+		char buffer[sizeof(multicast)];
+		struct sockaddr_nl source = { 0 };
+		struct iovec iov = { .iov_base = buffer,
+				     .iov_len = sizeof(buffer) };
+		struct msghdr message = {
+			.msg_name = &source,
+			.msg_namelen = sizeof(source),
+			.msg_iov = &iov,
+			.msg_iovlen = 1,
+			.msg_control = ancillary.bytes,
+			.msg_controllen = sizeof(ancillary.bytes),
+		};
+		memset(ancillary.bytes, 0, sizeof(ancillary.bytes));
+
+		struct cmsghdr *cmsg;
+		struct ucred cred;
+		TEST_RES(recvmsg(receiver, &message, 0),
+			 _ret == (ssize_t)length &&
+				 memcmp(buffer, expected, length) == 0 &&
+				 message.msg_namelen == sizeof(source) &&
+				 source.nl_family == AF_NETLINK &&
+				 source.nl_groups == (i ? GROUP_LOW : 0) &&
+				 !(message.msg_flags &
+				   (MSG_TRUNC | MSG_CTRUNC)) &&
+				 (cmsg = CMSG_FIRSTHDR(&message)) &&
+				 cmsg->cmsg_level == SOL_SOCKET &&
+				 cmsg->cmsg_type == SCM_CREDENTIALS &&
+				 cmsg->cmsg_len == CMSG_LEN(sizeof(cred)) &&
+				 cmsg->cmsg_len <= message.msg_controllen &&
+				 !CMSG_NXTHDR(&message, cmsg) &&
+				 (memcpy(&cred, CMSG_DATA(cmsg), sizeof(cred)),
+				  cred.pid == child && cred.uid == 1000 &&
+					  cred.gid == 2000));
+	}
+
+	TEST_SUCC(close(receiver));
 }
 END_TEST()

@@ -8,9 +8,10 @@ use crate::{
             GroupIdSet, NETLINK_DEFAULT_MEM_LIMIT, NetlinkSocketAddr, common::BoundNetlink,
             options::NetlinkOptionSet,
         },
-        util::{RecvFlags, RecvOutput, SendFlags, datagram_common},
+        util::{CUserCred, RecvFlags, RecvOutput, SendFlags, datagram_common},
     },
     prelude::*,
+    process::posix_thread::AsPosixThread,
     util::{MultiRead, MultiWrite},
 };
 
@@ -41,6 +42,7 @@ impl datagram_common::Bound for BoundNetlinkUevent {
 }
 
 impl datagram_common::SendRecv for BoundNetlinkUevent {
+    type RecvMetadata = CUserCred;
     type SendOptions = NetlinkOptionSet;
 
     fn try_send(
@@ -73,7 +75,13 @@ impl datagram_common::SendRecv for BoundNetlinkUevent {
         // Include the destination group in the source address.
         let sender_port = self.handle.port();
         let src_addr = NetlinkSocketAddr::new(sender_port, dst_groups);
-        let message = UeventMessage::read_from(reader, length, src_addr)?;
+
+        let thread = current_thread!();
+        let posix_thread = thread.as_posix_thread().unwrap();
+        let cred = posix_thread.credentials();
+        let src_cred = CUserCred::new(posix_thread.process().pid(), cred.ruid(), cred.rgid());
+
+        let message = UeventMessage::read_from(reader, length, src_addr, src_cred)?;
         self.handle.send(dst_port, dst_groups, message)?;
 
         Ok(length)
@@ -83,7 +91,7 @@ impl datagram_common::SendRecv for BoundNetlinkUevent {
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, Self::Endpoint)> {
+    ) -> Result<(RecvOutput, Self::Endpoint, Self::RecvMetadata)> {
         // TODO: Deal with other flags.
         if !flags.is_all_supported() {
             warn!("unsupported flags: {:?}", flags);
@@ -99,7 +107,7 @@ impl datagram_common::SendRecv for BoundNetlinkUevent {
 
             let should_dequeue = flags.receive_behavior().will_consume_data();
             let output = RecvOutput::new_for_packet(flags, copied_len, response_len);
-            Ok((should_dequeue, (output, remote)))
+            Ok((should_dequeue, (output, remote, response.src_cred())))
         })
     }
 }

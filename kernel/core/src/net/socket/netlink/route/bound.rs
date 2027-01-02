@@ -11,7 +11,7 @@ use crate::{
             options::NetlinkOptionSet,
             route::kernel::get_netlink_route_kernel,
         },
-        util::{RecvFlags, RecvOutput, SendFlags, datagram_common},
+        util::{CUserCred, RecvFlags, RecvOutput, SendFlags, datagram_common},
     },
     prelude::*,
     util::{MultiRead, MultiWrite},
@@ -44,6 +44,7 @@ impl datagram_common::Bound for BoundNetlinkRoute {
 }
 
 impl datagram_common::SendRecv for BoundNetlinkRoute {
+    type RecvMetadata = CUserCred;
     type SendOptions = NetlinkOptionSet;
 
     fn try_send(
@@ -109,7 +110,7 @@ impl datagram_common::SendRecv for BoundNetlinkRoute {
         &self,
         writer: &mut dyn MultiWrite,
         flags: RecvFlags,
-    ) -> Result<(RecvOutput, NetlinkSocketAddr)> {
+    ) -> Result<(RecvOutput, Self::Endpoint, Self::RecvMetadata)> {
         // TODO: Deal with other flags.
         if !flags.is_all_supported() {
             warn!("unsupported flags: {:?}", flags);
@@ -126,7 +127,7 @@ impl datagram_common::SendRecv for BoundNetlinkRoute {
 
             let should_dequeue = flags.receive_behavior().will_consume_data();
             let output = RecvOutput::new_for_packet(flags, copied_len, response_len);
-            Ok((should_dequeue, (output, remote)))
+            Ok((should_dequeue, (output, remote, CUserCred::new_kernel())))
         })
     }
 }
