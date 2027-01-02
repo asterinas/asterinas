@@ -27,8 +27,18 @@ impl ProcessFilter {
 
         match which {
             P_ALL => Ok(ProcessFilter::Any),
-            P_PID => Ok(ProcessFilter::WithPid(id)),
-            P_PGID => Ok(ProcessFilter::WithPgid(id)),
+            P_PID => {
+                let pid = Pid::try_from(id.cast_signed())
+                    .ok()
+                    .filter(|&pid| pid > 0)
+                    .ok_or_else(|| errno!(EINVAL, "the PID is invalid"))?;
+                Ok(ProcessFilter::WithPid(pid))
+            }
+            P_PGID => {
+                let pgid = Pgid::try_from(id.cast_signed())
+                    .map_err(|_| errno!(EINVAL, "the PGID is invalid"))?;
+                Ok(ProcessFilter::WithPgid(pgid))
+            }
             P_PIDFD => {
                 let fd = FileDesc::try_from(id.cast_signed())
                     .map_err(|_| errno!(EINVAL, "the pidfd is invalid"))?;
