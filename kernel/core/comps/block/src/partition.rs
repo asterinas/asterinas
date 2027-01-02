@@ -1,18 +1,61 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use alloc::format;
+//! MBR and GPT partition discovery for whole disks.
 
+use alloc::{boxed::Box, format};
+
+use aster_device::common::{Attr, DeviceType};
 use device_id::{DeviceId, MinorId};
-use ostd::{mm::VmIo, sync::Mutex};
+use ostd::mm::VmIo;
 use ostd_pod::Pod;
 
 use crate::{
-    BlockDevice, BlockDeviceMeta, DEVICE_MINORS, SECTOR_SIZE,
+    AnyBlockDevice, BlockDevice, BlockDeviceKind, BlockDeviceMeta, DEVICE_MINORS, Error,
+    SECTOR_SIZE,
     bio::{BioEnqueueError, SubmittedBio},
     device_id::EXTENDED_DEVICE_ID_ALLOCATOR,
     prelude::*,
-    register, unregister,
 };
+
+/// Scans and registers the initial partitions of a whole disk.
+pub(super) fn scan(device: &Arc<BlockDevice>) -> Result<(), Error> {
+    let infos = parse(device).map_err(|_| Error::IoError)?;
+
+    let mut new_partitions = Vec::new();
+    for (index, info) in infos.into_iter().enumerate() {
+        let Some(info) = info else {
+            continue;
+        };
+
+        let partition = PartitionNode::new(device.clone(), info, index as u32 + 1)?;
+        let partition = crate::block_device_builder(Box::new(partition))
+            .parent(device.clone())
+            .build();
+
+        new_partitions.push(partition);
+    }
+
+    for (index, partition) in new_partitions.iter().enumerate() {
+        if let Err(err) = aster_device::add_device(partition) {
+            rollback_partitions(&new_partitions[..index]);
+            return Err(Error::DeviceModel(err));
+        }
+    }
+
+    Ok(())
+}
+
+fn rollback_partitions(partitions: &[Arc<BlockDevice>]) {
+    for partition in partitions.iter().rev() {
+        match aster_device::remove_device(partition) {
+            Ok(()) | Err(aster_device::common::Error::NotAdded) => {}
+            Err(err) => ostd::error!(
+                "failed to remove partition {} during rollback: {err}",
+                partition.name()
+            ),
+        }
+    }
+}
 
 /// Represents a partition entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -151,20 +194,21 @@ impl GptEntry {
     }
 }
 
-pub(super) fn parse(device: &Arc<dyn BlockDevice>) -> Option<Vec<Option<PartitionInfo>>> {
-    let mbr = device.read_val::<MbrHeader>(0).unwrap();
+fn parse(device: &Arc<BlockDevice>) -> ostd::Result<Vec<Option<PartitionInfo>>> {
+    let mbr = device.read_val::<MbrHeader>(0)?;
 
     // 0xEE indicates a GPT Protective MBR, a fake partition covering the entire disk.
-    let partitions = if mbr.check_signature() && mbr.entries[0].type_ != 0xEE {
+    if mbr.check_signature() && mbr.entries[0].type_ != 0xEE {
         parse_mbr(device, &mbr)
     } else {
         parse_gpt(device)
-    };
-
-    partitions.iter().any(|p| p.is_some()).then_some(partitions)
+    }
 }
 
-fn parse_mbr(device: &Arc<dyn BlockDevice>, mbr: &MbrHeader) -> Vec<Option<PartitionInfo>> {
+fn parse_mbr(
+    device: &Arc<BlockDevice>,
+    mbr: &MbrHeader,
+) -> ostd::Result<Vec<Option<PartitionInfo>>> {
     let mut partitions = Vec::new();
     let mut extended_partition = None;
     for entry in mbr.entries {
@@ -180,22 +224,20 @@ fn parse_mbr(device: &Arc<dyn BlockDevice>, mbr: &MbrHeader) -> Vec<Option<Parti
     }
 
     if let Some(start_sector) = extended_partition {
-        parse_ebr(device, &mut partitions, start_sector, 0);
+        parse_ebr(device, &mut partitions, start_sector, 0)?;
     }
 
-    partitions
+    Ok(partitions)
 }
 
 fn parse_ebr(
-    device: &Arc<dyn BlockDevice>,
+    device: &Arc<BlockDevice>,
     partitions: &mut Vec<Option<PartitionInfo>>,
     start_sector: u32,
     offset: u32,
-) {
+) -> ostd::Result<()> {
     let ebr_sector = start_sector + offset;
-    let mut ebr = device
-        .read_val::<MbrHeader>(ebr_sector as usize * SECTOR_SIZE)
-        .unwrap();
+    let mut ebr = device.read_val::<MbrHeader>(ebr_sector as usize * SECTOR_SIZE)?;
     if ebr.entries[0].is_valid() {
         ebr.entries[0].start_sector += ebr_sector;
         partitions.push(Some(PartitionInfo::Mbr(ebr.entries[0])));
@@ -207,25 +249,27 @@ fn parse_ebr(
             partitions,
             start_sector,
             ebr.entries[1].start_sector,
-        );
+        )?;
     }
+
+    Ok(())
 }
 
-fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
+fn parse_gpt(device: &Arc<BlockDevice>) -> ostd::Result<Vec<Option<PartitionInfo>>> {
     let mut partitions = Vec::new();
 
     // The primary GPT Header must be located in LBA 1.
-    let gpt = device.read_val::<GptHeader>(SECTOR_SIZE).unwrap();
+    let gpt = device.read_val::<GptHeader>(SECTOR_SIZE)?;
 
     if !gpt.check_signature() {
-        return partitions;
+        return Ok(partitions);
     }
 
     // TODO: Check the CRC32 of the header and the partition entries, check the backup GPT header.
 
     let entry_size = gpt.size_of_partition_entry as usize;
     if entry_size < size_of::<GptEntry>() || !SECTOR_SIZE.is_multiple_of(entry_size) {
-        return partitions;
+        return Ok(partitions);
     }
 
     let entries_per_sector = SECTOR_SIZE / entry_size;
@@ -233,7 +277,7 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
     for i in 0..total_sectors {
         let mut buf = [0u8; SECTOR_SIZE];
         let offset = (gpt.partition_entry_lba as usize + i) * SECTOR_SIZE;
-        device.read_bytes(offset, buf.as_mut_slice()).unwrap();
+        device.read_bytes(offset, buf.as_mut_slice())?;
 
         for j in 0..entries_per_sector {
             let entry_offset = j * gpt.size_of_partition_entry as usize;
@@ -246,18 +290,43 @@ fn parse_gpt(device: &Arc<dyn BlockDevice>) -> Vec<Option<PartitionInfo>> {
         }
     }
 
-    partitions
+    Ok(partitions)
 }
+
+/// The device type for partitions of whole disks.
+pub(super) static PARTITION_TYPE: DeviceType<BlockDevice> = DeviceType {
+    name: "partition",
+    attrs: &[
+        Attr::ro("partition", |dev, w| {
+            let BlockDeviceKind::Partition { number, .. } = dev.kind() else {
+                unreachable!("only partitions have the partition attribute");
+            };
+            writeln!(w, "{number}")?;
+            Ok(())
+        }),
+        Attr::ro("start", |dev, w| {
+            let BlockDeviceKind::Partition { start_sector, .. } = dev.kind() else {
+                unreachable!("only partitions have the start attribute");
+            };
+            writeln!(w, "{start_sector}")?;
+            Ok(())
+        }),
+    ],
+    devnode: None,
+    has_device_link: false,
+    append_uevent_vars_fn: None,
+};
 
 #[derive(Debug)]
 struct PartitionNode {
     id: DeviceId,
     name: String,
-    device: Arc<dyn BlockDevice>,
+    device: Arc<BlockDevice>,
     info: PartitionInfo,
+    number: u32,
 }
 
-impl BlockDevice for PartitionNode {
+impl AnyBlockDevice for PartitionNode {
     fn enqueue(&self, mut bio: SubmittedBio) -> Result<(), BioEnqueueError> {
         bio.set_sid_offset(self.info.start_sector());
         self.device.enqueue(bio)
@@ -277,83 +346,41 @@ impl BlockDevice for PartitionNode {
         self.id
     }
 
-    fn is_partition(&self) -> bool {
-        true
+    fn kind(&self) -> BlockDeviceKind<'_> {
+        BlockDeviceKind::Partition {
+            number: self.number,
+            start_sector: self.info.start_sector(),
+        }
     }
 }
 
 impl PartitionNode {
-    fn new(id: DeviceId, name: String, device: Arc<dyn BlockDevice>, info: PartitionInfo) -> Self {
-        Self {
+    fn new(device: Arc<BlockDevice>, info: PartitionInfo, number: u32) -> Result<Self, Error> {
+        let id = if number < DEVICE_MINORS {
+            let device_id = device.id();
+            DeviceId::new(
+                device_id.major(),
+                MinorId::new(device_id.minor().get() + number),
+            )
+        } else {
+            EXTENDED_DEVICE_ID_ALLOCATOR.get().unwrap().allocate()?
+        };
+
+        Ok(Self {
             id,
-            name,
+            name: partition_name(device.name(), number),
             device,
             info,
-        }
+            number,
+        })
     }
 }
 
-/// Manages the partitions of a whole-disk block device.
-///
-/// The manager owns the device's current partition list and the lock that
-/// serializes partition replacement.
-#[derive(Debug)]
-pub struct PartitionManager {
-    inner: Mutex<Option<Vec<Arc<PartitionNode>>>>,
-}
-
-impl Default for PartitionManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PartitionManager {
-    /// Creates an empty partition manager.
-    pub const fn new() -> Self {
-        Self {
-            inner: Mutex::new(None),
+impl Drop for PartitionNode {
+    fn drop(&mut self) {
+        if self.number >= DEVICE_MINORS {
+            EXTENDED_DEVICE_ID_ALLOCATOR.get().unwrap().release(self.id);
         }
-    }
-
-    /// Replaces the managed partitions with the parsed partition information.
-    pub(super) fn update(&self, device: &Arc<dyn BlockDevice>, infos: Vec<Option<PartitionInfo>>) {
-        // Lock order: partition lock -> `DEVICE_REGISTRY`
-
-        let mut partitions = self.inner.lock();
-
-        if let Some(old_partitions) = partitions.take() {
-            for partition in old_partitions {
-                let _ = unregister(partition.id());
-            }
-        }
-
-        let mut new_partitions = Vec::new();
-        for (index, info_opt) in infos.iter().enumerate() {
-            let Some(info) = info_opt else {
-                continue;
-            };
-
-            let index = index as u32 + 1;
-            let id = if index < DEVICE_MINORS {
-                let device_id = device.id();
-                DeviceId::new(
-                    device_id.major(),
-                    MinorId::new(device_id.minor().get() + index),
-                )
-            } else {
-                EXTENDED_DEVICE_ID_ALLOCATOR.get().unwrap().allocate()
-            };
-            let name = partition_name(device.name(), index);
-            let partition = Arc::new(PartitionNode::new(id, name, device.clone(), *info));
-            new_partitions.push(partition);
-        }
-
-        for partition in new_partitions.iter() {
-            let _ = register(partition.clone());
-        }
-
-        *partitions = Some(new_partitions);
     }
 }
 

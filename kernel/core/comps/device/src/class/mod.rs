@@ -26,7 +26,7 @@
 mod device;
 mod observer;
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
 use ostd::sync::Mutex;
 
@@ -35,7 +35,7 @@ pub use self::{
     observer::ClassObserver,
 };
 use crate::common::{
-    AnyDevice, DevNode, DeviceInternals, Error, Result, SysStr,
+    AnyDevice, DevNode, DevNum, DeviceInternals, Error, Result, SysStr,
     attr::Attr,
     node::{Dir, SysTreeEdit},
     registry,
@@ -86,6 +86,7 @@ pub fn register<C: Class>(class: C) -> Result<Arc<ClassHandle<C>>> {
         class,
         dir,
         devices: Mutex::new(Vec::new()),
+        devices_by_num: Mutex::new(BTreeMap::new()),
         observers: Mutex::new(Vec::new()),
         membership: Mutex::new(()),
     });
@@ -98,6 +99,7 @@ pub struct ClassHandle<C: Class> {
     class: C,
     dir: Arc<Dir>,
     devices: Mutex<Vec<Arc<ClassDevice<C>>>>,
+    devices_by_num: Mutex<BTreeMap<DevNum, Arc<ClassDevice<C>>>>,
     observers: Mutex<Vec<Arc<dyn ClassObserver<C>>>>,
     /// Serializes membership changes with observer registration,
     /// so that an observer sees each member exactly once.
@@ -169,8 +171,20 @@ impl<C: Class> ClassHandle<C> {
             .cloned()
     }
 
+    /// Finds a device in this class by device number.
+    pub fn find_device_by_devnum(&self, devnum: DevNum) -> Option<Arc<ClassDevice<C>>> {
+        self.devices_by_num.lock().get(&devnum).cloned()
+    }
+
     fn observers(&self) -> Vec<Arc<dyn ClassObserver<C>>> {
         self.observers.lock().clone()
+    }
+
+    fn class_device(dev: &dyn AnyDevice) -> Arc<ClassDevice<C>> {
+        dev.as_any()
+            .downcast_ref::<ClassDevice<C>>()
+            .expect("a class device reports its own class as its subsystem")
+            .this()
     }
 }
 
@@ -192,13 +206,14 @@ impl<C: Class> SubsystemOps for ClassHandle<C> {
     }
 
     fn on_added(&self, dev: &Arc<dyn AnyDevice>) {
-        let dev = dev
-            .as_any()
-            .downcast_ref::<ClassDevice<C>>()
-            .expect("a class device reports its own class as its subsystem");
-        let dev = dev.this();
+        let dev = Self::class_device(dev.as_ref());
 
         let _guard = self.membership.lock();
+        if let Some(devnum) = dev.devnum() {
+            // The corresponding `/sys/dev` link already guarantees uniqueness.
+            let previous = self.devices_by_num.lock().insert(devnum, dev.clone());
+            debug_assert!(previous.is_none());
+        }
         self.devices.lock().push(dev.clone());
         for observer in self.observers() {
             observer.on_device_added(&dev);
@@ -206,11 +221,7 @@ impl<C: Class> SubsystemOps for ClassHandle<C> {
     }
 
     fn on_removed(&self, dev: &Arc<dyn AnyDevice>) {
-        let dev = dev
-            .as_any()
-            .downcast_ref::<ClassDevice<C>>()
-            .expect("a class device reports its own class as its subsystem");
-        let dev = dev.this();
+        let dev = Self::class_device(dev.as_ref());
 
         let _guard = self.membership.lock();
         // A device whose registration failed before `on_added` was never
@@ -219,6 +230,10 @@ impl<C: Class> SubsystemOps for ClassHandle<C> {
         if !is_member {
             return;
         }
+        if let Some(devnum) = dev.devnum() {
+            self.devices_by_num.lock().remove(&devnum);
+        }
+
         // Notify observers before removing the device from the member list,
         // so they can still find it when enumerating the class.
         for observer in self.observers() {

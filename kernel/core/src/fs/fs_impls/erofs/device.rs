@@ -11,7 +11,7 @@
 use core::ops::Deref;
 
 use aster_block::{
-    BlockDevice,
+    AnyBlockDevice, BlockDevice, BlockDeviceExt,
     bio::{BioCompleteFn, BioDirection, BioSegment, BioStatus},
     id::Bid,
 };
@@ -30,7 +30,7 @@ use crate::{
 #[derive(Debug)]
 pub(super) struct ImageDevice {
     /// Block device used for page reads.
-    device: Arc<dyn BlockDevice>,
+    device: Arc<BlockDevice>,
     /// Total device capacity in bytes.
     device_size: usize,
     /// Writeback error record shared by this filesystem's cache backends.
@@ -38,7 +38,7 @@ pub(super) struct ImageDevice {
 }
 
 impl ImageDevice {
-    pub(super) fn new(device: Arc<dyn BlockDevice>) -> Result<Self> {
+    pub(super) fn new(device: Arc<BlockDevice>) -> Result<Self> {
         let nr_sectors = device.metadata().nr_sectors;
         let device_size = nr_sectors
             .checked_mul(aster_block::SECTOR_SIZE)
@@ -116,7 +116,7 @@ impl ImageDevice {
     ) -> Result<()> {
         self.check_range(device_offset, page_count * mm::PAGE_SIZE)?;
         pages.submit_contiguous_read_pages(
-            self.device.as_ref(),
+            self.device.block_payload(),
             Bid::from_offset(device_offset),
             page_count,
             io_batch,
@@ -176,7 +176,12 @@ impl BlockAsPageCacheBackend for ImageDevice {
             return Ok(());
         }
 
-        read_partial_device_page(self.device.as_ref(), page_offset, valid_len, &bio_segment)?;
+        read_partial_device_page(
+            self.device.block_payload(),
+            page_offset,
+            valid_len,
+            &bio_segment,
+        )?;
         drop(bio_segment);
         complete_fn(BioStatus::Complete);
         Ok(())
@@ -192,7 +197,7 @@ impl BlockAsPageCacheBackend for ImageDevice {
         let full_page_count = if has_tail { page_count - 1 } else { page_count };
         if full_page_count > 0 {
             pages.submit_contiguous_read_pages(
-                self.device.as_ref(),
+                self.device.block_payload(),
                 Bid::from_offset(start_idx * mm::PAGE_SIZE),
                 full_page_count,
                 io_batch,
@@ -219,7 +224,7 @@ impl BlockAsPageCacheBackend for ImageDevice {
 
 /// Reads the valid device tail and zero-fills the remainder of its cache page.
 fn read_partial_device_page(
-    device: &dyn BlockDevice,
+    device: &dyn AnyBlockDevice,
     offset: usize,
     valid_len: usize,
     segment: &BioSegment,

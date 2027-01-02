@@ -75,7 +75,7 @@
 
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use aster_block::BlockDevice;
+use aster_block::{BlockDevice, BlockDeviceExt};
 use atomic_integer_wrapper::define_atomic_version_of_integer_like_type;
 use device_id::DeviceId;
 use hashbrown::HashMap;
@@ -128,10 +128,10 @@ impl Erofs {
     /// Opens a read-only filesystem from a block device.
     ///
     /// `data` accepts comma-separated mount options.
-    pub(super) fn open(device: Arc<dyn BlockDevice>, data: Option<&str>) -> Result<Arc<Self>> {
+    pub(super) fn open(device: Arc<BlockDevice>, data: Option<&str>) -> Result<Arc<Self>> {
         let mount_options = ErofsMountOptions::parse(data)?;
         let image_device = Arc::new(ImageDevice::new(device.clone())?);
-        let super_block = SuperBlock::load(device.as_ref())?;
+        let super_block = SuperBlock::load(device.block_payload())?;
         let metadata_cache = Arc::new(MetadataCache::new(image_device.clone())?);
 
         let root_nid = u64::from(super_block.root_nid());

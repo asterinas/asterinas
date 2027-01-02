@@ -23,7 +23,7 @@ use crate::fs::{
 /// The mapping remains usable even if replay overwrites the inode table
 /// from which it was read.
 pub(super) struct Ext4JournalStorage {
-    device: Arc<dyn BlockDevice>,
+    device: Arc<BlockDevice>,
     mapping: ExtentMapSnapshot,
     /// Exclusive upper bound on physical block numbers in this volume.
     nr_volume_blocks: u32,
@@ -42,7 +42,7 @@ impl Ext4JournalStorage {
     /// before using this mapping for new transactions.
     pub(super) fn open_for_recovery(
         super_block: &SuperBlock,
-        device: Arc<dyn BlockDevice>,
+        device: Arc<BlockDevice>,
         raw: &RawSuperBlock,
     ) -> Result<Arc<Self>> {
         let reader = OnDemandExtentReader::new(super_block, device.clone())?;
@@ -54,7 +54,7 @@ impl Ext4JournalStorage {
     /// `fs` and `raw` must describe the same volume at the same point in recovery.
     pub(super) fn open(
         fs: &impl ExtentReader,
-        device: Arc<dyn BlockDevice>,
+        device: Arc<BlockDevice>,
         raw: &RawSuperBlock,
     ) -> Result<Arc<Self>> {
         if raw.blocks_count as usize > device.metadata().nr_sectors / (BLOCK_SIZE / SECTOR_SIZE) {
@@ -177,8 +177,8 @@ impl Ext4JournalStorage {
 }
 
 impl JournalStorage for Ext4JournalStorage {
-    fn block_device(&self) -> &dyn BlockDevice {
-        self.device.as_ref()
+    fn block_device(&self) -> &dyn AnyBlockDevice {
+        self.device.block_payload()
     }
 
     fn log_blocks(&self) -> u32 {

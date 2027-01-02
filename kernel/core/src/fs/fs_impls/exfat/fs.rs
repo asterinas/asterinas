@@ -10,7 +10,7 @@ use core::{
 };
 
 use aster_block::{
-    BlockDevice,
+    AnyBlockDevice, BlockDevice, BlockDeviceExt,
     bio::{BioCompleteFn, BioSegment},
     id::BlockId,
 };
@@ -43,7 +43,7 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) struct ExfatFs {
-    block_device: Arc<dyn BlockDevice>,
+    block_device: Arc<BlockDevice>,
     super_block: ExfatSuperBlock,
 
     bitmap: Arc<Mutex<ExfatBitmap>>,
@@ -75,11 +75,11 @@ pub(super) const EXFAT_ROOT_INO: Ino = 1;
 
 impl ExfatFs {
     pub(crate) fn open(
-        block_device: Arc<dyn BlockDevice>,
+        block_device: Arc<BlockDevice>,
         mount_option: ExfatMountOptions,
     ) -> Result<Arc<Self>> {
         // Load the super_block
-        let super_block = Self::read_super_block(block_device.as_ref())?;
+        let super_block = Self::read_super_block(block_device.block_payload())?;
         let fs_size = super_block.num_clusters as usize * super_block.cluster_size as usize;
         let fs_error_record = Arc::new(ErrorRecord::default());
         let exfat_fs = Arc::new_cyclic(|weak_self| ExfatFs {
@@ -236,12 +236,12 @@ impl ExfatFs {
         Ok(())
     }
 
-    fn verify_boot_region(block_device: &dyn BlockDevice) -> Result<()> {
+    fn verify_boot_region(block_device: &dyn AnyBlockDevice) -> Result<()> {
         // TODO: Check boot signature and boot checksum.
         Ok(())
     }
 
-    fn read_super_block(block_device: &dyn BlockDevice) -> Result<ExfatSuperBlock> {
+    fn read_super_block(block_device: &dyn AnyBlockDevice) -> Result<ExfatSuperBlock> {
         let boot_sector = block_device.read_val::<ExfatBootSector>(0)?;
         /* Check the validity of BOOT */
         if boot_sector.signature != BOOT_SIGNATURE {
@@ -312,8 +312,8 @@ impl ExfatFs {
         Ok(())
     }
 
-    pub(super) fn block_device(&self) -> &dyn BlockDevice {
-        self.block_device.as_ref()
+    pub(super) fn block_device(&self) -> &dyn AnyBlockDevice {
+        self.block_device.block_payload()
     }
 
     pub(super) fn fs_error_record(&self) -> &Arc<ErrorRecord> {

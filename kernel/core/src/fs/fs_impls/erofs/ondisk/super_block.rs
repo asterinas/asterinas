@@ -107,7 +107,7 @@
 
 use core::mem::offset_of;
 
-use aster_block::BlockDevice;
+use aster_block::AnyBlockDevice;
 use ostd::{const_assert, mm::VmIo};
 
 use crate::prelude::{Pod, Result, bitflags, errno};
@@ -173,7 +173,7 @@ impl RawSuperBlock {
     /// Loads and validates the compression configuration declared by the superblock.
     pub(in erofs) fn validate_compression_config(
         &self,
-        device: &dyn BlockDevice,
+        device: &dyn AnyBlockDevice,
         sb_region: &[u8; SUPER_BLOCK_CHECKSUM_COVERAGE_SIZE],
     ) -> Result<()> {
         // Legacy LZ4 images have no separate configuration record to validate.
@@ -272,7 +272,7 @@ impl RawSuperBlock {
     /// Reads the LZ4 configuration parameters following the superblock.
     fn read_lz4_config(
         &self,
-        device: &dyn BlockDevice,
+        device: &dyn AnyBlockDevice,
         sb_region: &[u8; SUPER_BLOCK_CHECKSUM_COVERAGE_SIZE],
     ) -> Result<RawLz4Config> {
         // Minimum on-disk LZ4 config record: 2-byte length prefix followed by `RawLz4Config`.
@@ -371,7 +371,7 @@ struct RawLz4Config {
 
 /// Reads configuration bytes into `output` from absolute device offset `offset`.
 fn read_compression_config_bytes(
-    device: &dyn BlockDevice,
+    device: &dyn AnyBlockDevice,
     sb_region: &[u8; SUPER_BLOCK_CHECKSUM_COVERAGE_SIZE],
     offset: usize,
     output: &mut [u8],

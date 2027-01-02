@@ -7,7 +7,7 @@ use core::{
 };
 
 use aster_block::{
-    BlockDeviceMeta, PartitionManager,
+    BlockDeviceKind, BlockDeviceMeta, WholeDisk,
     bio::{BioEnqueueError, BioStatus, BioType, SubmittedBio, bio_segment_pool_init},
     request_queue::{BioRequest, BioRequestSingleQueue},
 };
@@ -44,7 +44,6 @@ pub struct BlockDevice {
     queue: BioRequestSingleQueue,
     id: DeviceId,
     name: String,
-    partition_manager: PartitionManager,
 }
 
 impl BlockDevice {
@@ -75,7 +74,7 @@ impl BlockDevice {
         virtio_device: Arc<VirtioDevice>,
         negotiated_features: u64,
     ) -> Result<(), VirtioDeviceError> {
-        let device = DeviceInner::init(virtio_device, negotiated_features)?;
+        let device = DeviceInner::init(virtio_device.clone(), negotiated_features)?;
 
         let index = NR_BLOCK_DEVICE.fetch_add(1, Ordering::Relaxed);
         let id = DeviceId::new(
@@ -84,7 +83,7 @@ impl BlockDevice {
         );
         let name = Self::formatted_device_name(index);
 
-        let block_device = Arc::new(BlockDevice {
+        let disk = Self {
             device,
             // Each bio request includes an additional 1 request and 1 response descriptor,
             // therefore this upper bound is set to (QUEUE_SIZE - 2).
@@ -93,25 +92,15 @@ impl BlockDevice {
             ),
             id,
             name,
-            partition_manager: PartitionManager::new(),
-        });
+        };
+        let block_device = aster_block::block_device_builder(Box::new(disk))
+            .parent(virtio_device)
+            .build();
 
-        aster_block::register(block_device).unwrap();
+        aster_device::add_device(&block_device).map_err(VirtioDeviceError::DeviceModel)?;
 
         bio_segment_pool_init();
         Ok(())
-    }
-
-    /// Dequeues a `BioRequest` from the software staging queue and
-    /// processes the request.
-    pub fn handle_requests(&self) {
-        let request = self.queue.dequeue();
-        info!("Handle Request: {:?}", request);
-        match request.type_() {
-            BioType::Read => self.device.read(request),
-            BioType::Write => self.device.write(request),
-            BioType::Flush => self.device.flush(request),
-        }
     }
 
     /// Negotiate features for the device specified bits 0~23
@@ -120,7 +109,7 @@ impl BlockDevice {
     }
 }
 
-impl aster_block::BlockDevice for BlockDevice {
+impl aster_block::AnyBlockDevice for BlockDevice {
     fn enqueue(&self, bio: SubmittedBio) -> Result<(), BioEnqueueError> {
         self.queue.enqueue(bio)
     }
@@ -140,8 +129,21 @@ impl aster_block::BlockDevice for BlockDevice {
         self.id
     }
 
-    fn partition_manager(&self) -> Option<&PartitionManager> {
-        Some(&self.partition_manager)
+    fn kind(&self) -> BlockDeviceKind<'_> {
+        BlockDeviceKind::Disk(self)
+    }
+}
+
+impl WholeDisk for BlockDevice {
+    fn handle_requests(&self) -> Option<()> {
+        let request = self.queue.dequeue();
+        info!("Handle Request: {:?}", request);
+        match request.type_() {
+            BioType::Read => self.device.read(request),
+            BioType::Write => self.device.write(request),
+            BioType::Flush => self.device.flush(request),
+        }
+        Some(())
     }
 }
 

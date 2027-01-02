@@ -74,7 +74,7 @@ pub(super) enum MountFlavor {
 #[derive(Debug)]
 pub(super) struct Ext4 {
     /// Backing block device.
-    block_device: Arc<dyn BlockDevice>,
+    block_device: Arc<BlockDevice>,
     /// Historical `PageCache` writeback errors shared by all caches on this instance.
     fs_error_record: Arc<ErrorRecord>,
     /// Immutable superblock information with separately locked runtime state.
@@ -179,7 +179,7 @@ impl Ext4MountOptions {
 impl Ext4 {
     /// Opens an EXT filesystem with the feature requirements of `mount_flavor`.
     pub(super) fn open(
-        device: Arc<dyn BlockDevice>,
+        device: Arc<BlockDevice>,
         flags: FsFlags,
         mount_flavor: MountFlavor,
         data: Option<&str>,
@@ -237,7 +237,7 @@ impl Ext4 {
     ///
     /// On a journaled mount, reserve the journal blocks before [`Self::init_root`].
     pub(super) fn load(
-        device: Arc<dyn BlockDevice>,
+        device: Arc<BlockDevice>,
         flags: FsFlags,
         mount_flavor: MountFlavor,
         super_block: SuperBlock,
@@ -320,8 +320,8 @@ impl Ext4 {
     }
 
     /// Returns the block device.
-    pub(super) fn block_device(&self) -> &dyn BlockDevice {
-        self.block_device.as_ref()
+    pub(super) fn block_device(&self) -> &dyn AnyBlockDevice {
+        self.block_device.block_payload()
     }
 
     /// Returns the writeback error record shared by this filesystem's page caches.
@@ -1031,12 +1031,7 @@ mod test {
                 root.flags |= INDEX_DIR;
                 write_raw_inode_to_disk(&f.sb, &f.descs, ROOT_INO, &root, &f.disk);
             }
-            let mounted = Ext4::open(
-                f.disk.clone() as Arc<dyn BlockDevice>,
-                FsFlags::empty(),
-                flavor,
-                None,
-            );
+            let mounted = Ext4::open(f.device.clone(), FsFlags::empty(), flavor, None);
             if let Some(error) = mount_error {
                 assert_errno!(mounted, error, "{}", case);
             } else {
@@ -1066,7 +1061,7 @@ mod test {
                 f.descs[group_idx].inode_bitmap_bid = bid;
                 f.disk.write_group_desc_table(&f.sb, &f.descs);
                 assert_errno!(
-                    Ext4::open(f.disk.clone(), FsFlags::empty(), MountFlavor::Ext4, None),
+                    Ext4::open(f.device.clone(), FsFlags::empty(), MountFlavor::Ext4, None),
                     Errno::EINVAL,
                     "group {group_idx}, inode bitmap block {bid}"
                 );
@@ -1098,13 +1093,7 @@ mod test {
             raw.mtime = Duration::from_secs(123).into();
             raw.mnt_count = 7;
             f.disk.write_super_block(&raw);
-            let ext4 = Ext4::open(
-                f.disk.clone() as Arc<dyn BlockDevice>,
-                FsFlags::empty(),
-                flavor,
-                None,
-            )
-            .unwrap();
+            let ext4 = Ext4::open(f.device.clone(), FsFlags::empty(), flavor, None).unwrap();
             assert_eq!(
                 ext4.fs_name(),
                 if flavor == MountFlavor::Ext4 {
@@ -1252,13 +1241,8 @@ mod test {
             f.fs.block_group(0).free_blocks_count()
         );
 
-        let remounted = Ext4::open(
-            f.disk.clone() as Arc<dyn BlockDevice>,
-            FsFlags::empty(),
-            MountFlavor::Ext2,
-            None,
-        )
-        .unwrap();
+        let remounted =
+            Ext4::open(f.device.clone(), FsFlags::empty(), MountFlavor::Ext2, None).unwrap();
         for ino in [first_ino, second_ino] {
             let persisted_file = remounted.read_inode(ino).unwrap();
             let mut readback = [0u8; BLOCK_SIZE];

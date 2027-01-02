@@ -17,7 +17,7 @@
 //! - When `FeatureInCompatSet::COMPR_CFGS` is set, selects LZ4 with single-block
 //!   pclusters (`max_pcluster_block_count <= 1`).
 
-use aster_block::BlockDevice;
+use aster_block::AnyBlockDevice;
 use ostd::mm::VmIo;
 
 use super::ondisk::{
@@ -53,7 +53,7 @@ pub(super) struct SuperBlock {
 
 impl SuperBlock {
     /// Reads and validates the superblock during mounting.
-    pub(super) fn load(device: &dyn BlockDevice) -> Result<Self> {
+    pub(super) fn load(device: &dyn AnyBlockDevice) -> Result<Self> {
         let mut sb_region = [0; raw_super_block::SUPER_BLOCK_CHECKSUM_COVERAGE_SIZE];
         device.read_bytes(raw_super_block::SUPER_BLOCK_OFFSET, &mut sb_region)?;
 

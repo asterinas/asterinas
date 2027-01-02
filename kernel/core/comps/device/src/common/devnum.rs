@@ -7,14 +7,14 @@ use core::fmt;
 use device_id::DeviceId;
 
 /// Whether a device number names a character or a block device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DevKind {
     Char,
     Block,
 }
 
 /// A device number together with its kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DevNum {
     kind: DevKind,
     id: DeviceId,
