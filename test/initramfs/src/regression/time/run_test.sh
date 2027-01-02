@@ -14,3 +14,4 @@ set -e
 
 ./timerfd/timerfd_clockid
 ./timerfd/timerfd_readiness
+./alarm/alarm_itimer
