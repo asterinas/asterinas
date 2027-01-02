@@ -8,8 +8,10 @@
 
 static struct sockaddr_nl sk_addr = { .nl_family = AF_NETLINK };
 
-#define C_PORT 1001
-#define S_PORT 1002
+// `sk_connected` starts unbound, so `connect()` tries the PID as its port ID.
+// Keep `C_PORT` (bound first) and `S_PORT` (destination) above typical PIDs.
+#define C_PORT 0xffffff01U
+#define S_PORT 0xffffff02U
 
 static int sk_unbound;
 static int sk_bound;
@@ -25,8 +27,8 @@ FN_SETUP(setup)
 	sk_addr.nl_pid = C_PORT;
 	CHECK(bind(sk_bound, (struct sockaddr *)&sk_addr, sizeof(sk_addr)));
 
-	sk_connected = CHECK(
-		socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK, NETLINK_ROUTE));
+	sk_connected = CHECK(socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK,
+				    NETLINK_KOBJECT_UEVENT));
 	sk_addr.nl_pid = S_PORT;
 	CHECK(connect(sk_connected, (struct sockaddr *)&sk_addr,
 		      sizeof(sk_addr)));
@@ -49,7 +51,8 @@ FN_TEST(getsockname)
 		 addrlen == sizeof(saddr) && saddr.nl_pid == C_PORT);
 
 	TEST_RES(getsockname(sk_connected, psaddr, &addrlen),
-		 addrlen == sizeof(saddr) && saddr.nl_pid != C_PORT);
+		 addrlen == sizeof(saddr) && saddr.nl_pid != 0 &&
+			 saddr.nl_pid != C_PORT && saddr.nl_pid != S_PORT);
 }
 END_TEST()
 
@@ -176,7 +179,8 @@ FN_TEST(bind_to_group)
 	struct sockaddr_nl saddr = { .nl_family = AF_NETLINK };
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = sizeof(saddr);
-	int port = 1003;
+	// `sk_connected` may still be using the process ID as its port ID.
+	const unsigned int port = 0xffffff03U;
 
 	int sk_new = TEST_SUCC(socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK,
 				      NETLINK_KOBJECT_UEVENT));
@@ -197,7 +201,7 @@ FN_TEST(bind_to_group)
 	TEST_RES(getsockname(sk_new, psaddr, &addrlen),
 		 saddr.nl_pid == port && saddr.nl_groups == 0xffffffff);
 
-	saddr.nl_pid = 2003;
+	saddr.nl_pid = port + 1;
 	TEST_ERRNO(bind(sk_new, psaddr, addrlen), EINVAL);
 
 	TEST_SUCC(close(sk_new));
@@ -211,7 +215,8 @@ FN_TEST(add_and_drop_membership)
 				     .nl_groups = 0xbeef };
 	struct sockaddr *psaddr = (struct sockaddr *)&saddr;
 	socklen_t addrlen = sizeof(saddr);
-	int port = 1004;
+	// `sk_connected` may still be using the process ID as its port ID.
+	const unsigned int port = 0xffffff04U;
 
 	int sk_new = TEST_SUCC(socket(PF_NETLINK, SOCK_DGRAM | SOCK_NONBLOCK,
 				      NETLINK_KOBJECT_UEVENT));
