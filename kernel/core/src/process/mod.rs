@@ -33,10 +33,11 @@ pub(crate) use namespace::{
     unshare::ContextUnshareAdminApi,
 };
 pub(crate) use pid_file::PidFile;
+use process::AtomicDumpable;
 pub use process::Process;
 pub(crate) use process::{
-    ExitCode, INIT_PROCESS_PID, JobControl, Pgid, Pid, ProcessGroup, ReapedChildrenStats, Session,
-    Sid, Terminal, broadcast_signal_async, enqueue_signal_async, enqueue_signal_async_if,
+    Dumpable, ExitCode, INIT_PROCESS_PID, JobControl, Pgid, Pid, ProcessGroup, ReapedChildrenStats,
+    Session, Sid, Terminal, broadcast_signal_async, enqueue_signal_async, enqueue_signal_async_if,
     spawn_init_process,
 };
 pub(crate) use process_filter::ProcessFilter;

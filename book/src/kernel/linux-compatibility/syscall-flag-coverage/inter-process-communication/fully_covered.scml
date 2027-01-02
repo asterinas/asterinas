@@ -1,2 +1,3 @@
-// Set list of robust futexes
+// Get/set list of robust futexes
+get_robust_list(pid, head_ptr, len_ptr);
 set_robust_list(head, len);

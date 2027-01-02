@@ -15,7 +15,7 @@ pub(super) fn sys_setgid(gid: i32, ctx: &Context) -> Result<SyscallReturn> {
     debug!("gid = {:?}", gid);
 
     let credentials = ctx.credentials_mut();
-    credentials.set_gid(gid)?;
+    credentials.set_gid(&ctx.process, gid)?;
 
     Ok(SyscallReturn::Return(0))
 }

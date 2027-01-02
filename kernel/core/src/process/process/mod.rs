@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use core::{
-    sync::atomic::{AtomicBool, AtomicI16, AtomicU32, Ordering},
+    sync::atomic::{self, AtomicBool, AtomicI16, AtomicU8, AtomicU32, Ordering},
     time::Duration,
 };
 
@@ -78,6 +78,34 @@ const BOOTSTRAP_SID: Sid = 0;
 
 pub(crate) type ExitCode = u32;
 
+/// The dumpable attribute of a process.
+///
+/// Controls whether core dumps may be produced for the process and whether
+/// another process with matching credentials may access it without
+/// `CAP_SYS_PTRACE` (matching Linux's `SUID_DUMP_*` values).
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, TryFromInt)]
+pub(crate) enum Dumpable {
+    /// Not dumpable (`SUID_DUMP_DISABLE`).
+    Disable = 0,
+    /// Dumpable by the process owner (`SUID_DUMP_USER`).
+    User = 1,
+    /// Dumpable only as root (`SUID_DUMP_ROOT`).
+    Root = 2,
+}
+
+impl From<Dumpable> for u8 {
+    fn from(dumpable: Dumpable) -> Self {
+        dumpable as u8
+    }
+}
+
+define_atomic_version_of_integer_like_type!(Dumpable, try_from = true, {
+    /// Atomic [`Dumpable`].
+    #[derive(Debug)]
+    pub(super) struct AtomicDumpable(AtomicU8);
+});
+
 pub(super) fn init_on_each_cpu() {
     timer_manager::init_on_each_cpu();
 }
@@ -118,6 +146,13 @@ pub struct Process {
     /// The adjustment value of the out-of-memory (OOM) killer score.
     // FIXME: Support OOM killer.
     oom_score_adj: AtomicI16,
+    /// The dumpable attribute of the process.
+    ///
+    /// Processes sharing an address space via `CLONE_VM` share dumpability,
+    /// ordinary `fork` copies the current value independently, `execve`
+    /// detaches into an independent attribute, and exiting clears this to
+    /// `None` once the process drops its VMAR.
+    dumpable: RcuOption<Arc<AtomicDumpable>>,
 
     // Child reaper attribute
     /// Whether the process is a child subreaper.
@@ -225,6 +260,7 @@ impl Process {
         Some(Task::current()?.as_posix_thread()?.process())
     }
 
+    #[expect(clippy::too_many_arguments)]
     pub(super) fn new(
         pid: Pid,
         vmar: Arc<Vmar>,
@@ -232,6 +268,7 @@ impl Process {
         resource_limits: ResourceLimits,
         nice: Nice,
         oom_score_adj: i16,
+        dumpable: Arc<AtomicDumpable>,
         sig_dispositions: Arc<Mutex<SigDispositions>>,
         user_ns: Arc<UserNamespace>,
     ) -> Arc<Self> {
@@ -258,6 +295,7 @@ impl Process {
                 cgroup: RcuOption::new(None),
                 nice: AtomicNice::new(nice),
                 oom_score_adj: AtomicI16::new(oom_score_adj),
+                dumpable: RcuOption::new(Some(dumpable)),
                 is_child_subreaper: AtomicBool::new(false),
                 has_child_subreaper: AtomicBool::new(false),
                 sig_dispositions: Mutex::new(sig_dispositions),
@@ -324,6 +362,79 @@ impl Process {
 
     pub(crate) fn oom_score_adj(&self) -> &AtomicI16 {
         &self.oom_score_adj
+    }
+
+    /// Returns the dumpable attribute of the process, or `None` once the
+    /// process has dropped its address space on exit.
+    pub(crate) fn dumpable(&self) -> Option<Dumpable> {
+        // Pairs with the release store in `Self::set_dumpable` so an alien
+        // accessor observing `Dumpable::User` sees all prior stores (such as
+        // user-space memory scrubs performed before re-enabling dumpability).
+        self.dumpable
+            .read()
+            .get()
+            .map(|cell| cell.load(Ordering::Acquire))
+    }
+
+    /// Sets the dumpable attribute of the process.
+    ///
+    /// Processes that share an address space via `CLONE_VM` observe the update
+    /// immediately.
+    pub(crate) fn set_dumpable(&self, dumpable: Dumpable) {
+        // Mutate the shared `Arc<AtomicDumpable>` in place with release ordering
+        // so prior user-space memory scrubs complete before `Dumpable::User`
+        // becomes visible on weakly-ordered architectures.
+        if let Some(cell) = self.dumpable.read().get() {
+            cell.store(dumpable, Ordering::Release);
+        }
+    }
+
+    /// Shares the process's dumpable attribute with a `CLONE_VM` child process.
+    pub(super) fn share_dumpable(&self) -> Arc<AtomicDumpable> {
+        self.dumpable.read().get().map_or_else(
+            || Arc::new(AtomicDumpable::new(Dumpable::User)),
+            |cell| Arc::clone(&cell),
+        )
+    }
+
+    /// Snapshots the process's dumpable attribute for a newly forked child process.
+    pub(super) fn fork_dumpable(&self) -> Arc<AtomicDumpable> {
+        Arc::new(AtomicDumpable::new(
+            self.dumpable().unwrap_or(Dumpable::User),
+        ))
+    }
+
+    /// Clears dumpability to [`Dumpable::Disable`] before committing a credential change.
+    pub(super) fn clear_dumpable_for_cred_change(&self) {
+        // The release fence pairs with the acquire fence in
+        // `CapabilityLsm::on_alien_access` so that a concurrent reader observing
+        // the updated credentials cannot observe a stale dumpable state (see
+        // `prctl(2)` and `ptrace(2)`).
+        if let Some(cell) = self.dumpable.read().get() {
+            cell.store(Dumpable::Disable, Ordering::Relaxed);
+        }
+        atomic::fence(Ordering::Release);
+    }
+
+    /// Detaches and resets the process's dumpable attribute during `execve`.
+    ///
+    /// Any parent or sibling process that previously shared an address space
+    /// via `CLONE_VM` keeps its own dumpable attribute unchanged.
+    pub(super) fn reset_dumpable_for_exec(&self, dumpable: Dumpable) {
+        // Allocate a fresh `Arc<AtomicDumpable>` so `execve` never mutates a
+        // parent or sibling process's shared cell.
+        self.dumpable
+            .update(Some(Arc::new(AtomicDumpable::new(dumpable))));
+    }
+
+    /// Detaches the process's dumpable attribute when its address space is dropped on exit.
+    ///
+    /// Any live sibling sharing the address space via `CLONE_VM` keeps its own
+    /// dumpable attribute unchanged.
+    pub(super) fn detach_dumpable_on_exit(&self) {
+        // Clearing the `RcuOption` detaches this exiting process without
+        // mutating any live `CLONE_VM` sibling's shared `Arc<AtomicDumpable>`.
+        self.dumpable.update(None);
     }
 
     // *********** Parent and child ***********

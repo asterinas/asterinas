@@ -8,7 +8,7 @@ use super::{
     Credentials, ExecCred, FileCapabilities, Gid, SecureBits, Uid, capabilities::CapSet,
     credentials_::Credentials_,
 };
-use crate::prelude::*;
+use crate::{prelude::*, process::Process};
 
 impl<R: TRights> Credentials<R> {
     /// Creates a root `Credentials`.
@@ -84,48 +84,58 @@ impl<R: TRights> Credentials<R> {
 
     /// Sets the user ID.
     ///
-    /// If `self` is privileged, sets the real, effective, saved-set user IDs as `uid`, Otherwise,
-    /// sets the effective user ID as `uid`.
+    /// If `self` is privileged, sets the real, effective, saved-set user IDs as `uid`. Otherwise,
+    /// sets the effective user ID as `uid`. Clears `process`'s dumpable attribute if the
+    /// effective or filesystem user ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_uid(&self, uid: Uid) -> Result<()> {
-        self.0.set_uid(uid)
+    pub(crate) fn set_uid(&self, process: &Process, uid: Uid) -> Result<()> {
+        self.0.set_uid(process, uid)
     }
 
     /// Sets the real, effective user IDs as `ruid`, `euid` respectively.
     ///
     /// If `ruid` or `euid` is `None`, the corresponding user ID will leave unchanged.
+    /// Clears `process`'s dumpable attribute if the effective or filesystem user ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_reuid(&self, ruid: Option<Uid>, euid: Option<Uid>) -> Result<()> {
-        self.0.set_reuid(ruid, euid)
+    pub(crate) fn set_reuid(
+        &self,
+        process: &Process,
+        ruid: Option<Uid>,
+        euid: Option<Uid>,
+    ) -> Result<()> {
+        self.0.set_reuid(process, ruid, euid)
     }
 
     /// Sets the real, effective, saved-set user IDs as `ruid`, `euid`, `suid` respectively.
     ///
     /// If `ruid`, `euid`, or `suid` is `None`, the corresponding user ID will leave unchanged.
+    /// Clears `process`'s dumpable attribute if the effective or filesystem user ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
     pub(crate) fn set_resuid(
         &self,
+        process: &Process,
         ruid: Option<Uid>,
         euid: Option<Uid>,
         suid: Option<Uid>,
     ) -> Result<()> {
-        self.0.set_resuid(ruid, euid, suid)
+        self.0.set_resuid(process, ruid, euid, suid)
     }
 
     /// Sets the filesystem user ID as `fsuid` and returns the original filesystem user ID.
     ///
-    /// If `fsuid` is `None`, leaves the filesystem user ID unchanged.
+    /// If `fsuid` is `None`, leaves the filesystem user ID unchanged. Clears `process`'s
+    /// dumpable attribute if the filesystem user ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_fsuid(&self, fsuid: Option<Uid>) -> Result<Uid, Uid> {
-        self.0.set_fsuid(fsuid)
+    pub(crate) fn set_fsuid(&self, process: &Process, fsuid: Option<Uid>) -> Result<Uid, Uid> {
+        self.0.set_fsuid(process, fsuid)
     }
 
     // *********** GID methods **********
@@ -164,48 +174,58 @@ impl<R: TRights> Credentials<R> {
 
     /// Sets the group ID.
     ///
-    /// If `self` is privileged, sets the real, effective, saved-set group IDs as `gid`, Otherwise,
-    /// sets the effective group ID as `gid`.
+    /// If `self` is privileged, sets the real, effective, saved-set group IDs as `gid`. Otherwise,
+    /// sets the effective group ID as `gid`. Clears `process`'s dumpable attribute if the
+    /// effective or filesystem group ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_gid(&self, gid: Gid) -> Result<()> {
-        self.0.set_gid(gid)
+    pub(crate) fn set_gid(&self, process: &Process, gid: Gid) -> Result<()> {
+        self.0.set_gid(process, gid)
     }
 
     /// Sets the real, effective group IDs as `rgid`, `egid` respectively.
     ///
     /// If `rgid` or `egid` is `None`, the corresponding group ID will leave unchanged.
+    /// Clears `process`'s dumpable attribute if the effective or filesystem group ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_regid(&self, rgid: Option<Gid>, egid: Option<Gid>) -> Result<()> {
-        self.0.set_regid(rgid, egid)
+    pub(crate) fn set_regid(
+        &self,
+        process: &Process,
+        rgid: Option<Gid>,
+        egid: Option<Gid>,
+    ) -> Result<()> {
+        self.0.set_regid(process, rgid, egid)
     }
 
     /// Sets the real, effective, saved-set group IDs as `rgid`, `egid`, `sgid` respectively.
     ///
     /// If `rgid`, `egid`, or `sgid` is `None`, the corresponding group ID will leave unchanged.
+    /// Clears `process`'s dumpable attribute if the effective or filesystem group ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
     pub(crate) fn set_resgid(
         &self,
+        process: &Process,
         rgid: Option<Gid>,
         egid: Option<Gid>,
         sgid: Option<Gid>,
     ) -> Result<()> {
-        self.0.set_resgid(rgid, egid, sgid)
+        self.0.set_resgid(process, rgid, egid, sgid)
     }
 
     /// Sets the filesystem group ID as `fsgid` and returns the original filesystem group ID.
     ///
-    /// If `fsgid` is `None`, leaves the filesystem group ID unchanged.
+    /// If `fsgid` is `None`, leaves the filesystem group ID unchanged. Clears `process`'s
+    /// dumpable attribute if the filesystem group ID changes.
     ///
     /// This method requires the `Write` right.
     #[require(R > Write)]
-    pub(crate) fn set_fsgid(&self, fsgid: Option<Gid>) -> Result<Gid, Gid> {
-        self.0.set_fsgid(fsgid)
+    pub(crate) fn set_fsgid(&self, process: &Process, fsgid: Option<Gid>) -> Result<Gid, Gid> {
+        self.0.set_fsgid(process, fsgid)
     }
 
     // *********** Supplementary Groups methods **********

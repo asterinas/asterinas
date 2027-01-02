@@ -125,6 +125,25 @@ pub(crate) enum ShebangScriptPath {
     Inaccessible,
 }
 
+/// Whether the executed ELF image and its dynamic linker allow user dumpability.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ExecDumpability {
+    /// The executed ELF image and its dynamic linker were readable by the caller.
+    AllowUser,
+    /// The executed ELF image or its dynamic linker was not readable by the caller (see `prctl(2)`).
+    ForceDisable,
+}
+
+impl ExecDumpability {
+    /// Combines two dumpability constraints, preserving [`Self::ForceDisable`].
+    const fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::AllowUser, Self::AllowUser) => Self::AllowUser,
+            _ => Self::ForceDisable,
+        }
+    }
+}
+
 /// Represents an executable file that is ready to be loaded into memory and executed.
 ///
 /// This struct encapsulates the ELF file to be executed along with its header data,
@@ -134,6 +153,7 @@ pub(super) struct ProgramToLoad {
     elf_headers: ElfHeaders,
     argv: Vec<CString>,
     envp: Vec<CString>,
+    dumpability: ExecDumpability,
 }
 
 impl ProgramToLoad {
@@ -187,11 +207,23 @@ impl ProgramToLoad {
             )?;
         };
 
+        let dumpability = if elf_file
+            .path()
+            .inode()
+            .check_permission(Permission::MAY_READ)
+            .is_ok()
+        {
+            ExecDumpability::AllowUser
+        } else {
+            ExecDumpability::ForceDisable
+        };
+
         Ok(Self {
             elf_file,
             elf_headers,
             argv,
             envp,
+            dumpability,
         })
     }
 
@@ -209,7 +241,7 @@ impl ProgramToLoad {
         path_resolver: &PathResolver,
         exec_cred: &ExecCred,
     ) -> Result<ElfLoadInfo> {
-        load_elf_to_vmar(
+        let mut elf_load_info = load_elf_to_vmar(
             vmar,
             self.elf_file,
             path_resolver,
@@ -217,7 +249,9 @@ impl ProgramToLoad {
             self.argv,
             self.envp,
             exec_cred,
-        )
+        )?;
+        elf_load_info.dumpability = self.dumpability.combine(elf_load_info.dumpability);
+        Ok(elf_load_info)
     }
 }
 

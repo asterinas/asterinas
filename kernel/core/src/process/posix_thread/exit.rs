@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use core::sync::atomic::{self, Ordering};
+
 use ostd::{arch::cpu::context::UserContext, mm::VmIo, task::Task};
 
 use super::{
     AsPosixThread, ThreadLocal,
     futex::{FutexVisibility, futex_wake},
     ptrace::PtraceEvent,
-    robust_list::wake_robust_futex,
+    robust_list,
 };
 use crate::{
     context::current_userspace,
@@ -18,7 +20,7 @@ use crate::{
         signal::{constants::SIGKILL, signals::kernel::KernelSignal},
         task_set::TaskSet,
     },
-    thread::{AsThread, Tid},
+    thread::AsThread,
 };
 
 /// Exits the current POSIX thread.
@@ -60,7 +62,7 @@ fn exit_internal(
     let thread_local = current_task.as_thread_local().unwrap();
     let posix_process = posix_thread.process();
 
-    let is_last_thread = {
+    {
         let mut tasks = posix_process.tasks().lock();
         let has_exited_group = tasks.has_exited_group();
         let in_evecve = tasks.in_execve();
@@ -84,9 +86,7 @@ fn exit_internal(
             return;
         }
         current_thread.exit();
-
-        tasks.remove_exited(&current_task)
-    };
+    }
 
     // This is put after `current_thread.exit()`,
     // so `attach_tracee` will observe that the tracer has exited while
@@ -98,9 +98,41 @@ fn exit_internal(
         tracer.process().children_wait_queue().wake_all();
     }
 
-    wake_clear_ctid(thread_local);
+    // Clean up the robust futex list before removing this task from `posix_process.tasks()`
+    // and before clearing `clear_child_tid`, matching Linux thread-exit ordering where
+    // robust futexes are cleaned up before `clear_child_tid` is cleared and woken. Removing
+    // the task afterwards establishes a happens-before edge through the `tasks` mutex from
+    // every exiting thread's robust-list cleanup to `exit_process()` and `execve`'s
+    // `wait_other_threads_exit()`, while still removing the task before `wake_clear_ctid`
+    // so a thread woken from `pthread_join` sees updated thread-group membership and
+    // cannot observe pre-cleanup robust list state or unmap the exiting thread's TCB/TLS
+    // before `wake_robust_list` reads it.
+    robust_list::wake_robust_list(posix_thread, thread_local);
 
-    wake_robust_list(thread_local, posix_thread.tid());
+    // Detach `file_table` (along with `fs` and `ns_proxy`) before `remove_exited` so the
+    // `posix_process.tasks()` mutex establishes a happens-before edge from every exiting
+    // thread's teardown (including `wake_robust_list`) to `exit_process()` ->
+    // `detach_dumpable_on_exit()` and `execve` -> `apply_exec_cred()`. A concurrent
+    // `pidfd_getfd` or `get_robust_list` observing the detached or restored dumpable state
+    // therefore cannot observe an exiting thread's open `file_table` or non-zero
+    // `robust_list`.
+    drop_after!(posix_thread.file_table().lock().take());
+    drop_after!(posix_thread.fs.write().take());
+    drop_after!(posix_thread.ns_proxy().lock().take());
+    drop_after!(thread_local.remove_file_table());
+    drop_after!(thread_local.remove_fs());
+    drop_after!(thread_local.remove_ns_proxy());
+
+    let is_last_thread = posix_process.tasks().lock().remove_exited(&current_task);
+
+    // `VmWriter::atomic_compare_exchange` uses relaxed ordering and `wake_clear_ctid` clears
+    // user memory with a plain write. When a robust futex has no waiters (or uses PI), cleanup
+    // takes no futex bucket lock, so weakly-ordered architectures (AArch64/RISC-V/LoongArch)
+    // could reorder clearing `clear_child_tid` ahead of robust-list reads or `FUTEX_OWNER_DIED`
+    // stores. Order all robust-list cleanup accesses before `clear_child_tid` becomes zero.
+    atomic::fence(Ordering::Release);
+
+    wake_clear_ctid(thread_local);
 
     // According to Linux behavior, the main thread shouldn't be removed from the table until the
     // process is reaped by its parent.
@@ -108,16 +140,8 @@ fn exit_internal(
         pid_table::pid_table_mut().remove_thread(posix_thread.tid());
     }
 
-    // Drop fields in `PosixThread`.
-    drop_after!(posix_thread.file_table().lock().take());
-    drop_after!(posix_thread.fs.write().take());
-    drop_after!(posix_thread.ns_proxy().lock().take());
-
-    // Drop fields in `ThreadLocal`.
+    // Drop the VMAR after `wake_clear_ctid`, which still accesses user memory through it.
     drop_after!(thread_local.vmar().borrow_mut().take());
-    drop_after!(thread_local.remove_file_table());
-    drop_after!(thread_local.remove_fs());
-    drop_after!(thread_local.remove_ns_proxy());
 
     if is_last_thread {
         exit_process(&posix_process);
@@ -158,25 +182,4 @@ fn wake_clear_ctid(thread_local: &ThreadLocal) {
         .inspect_err(|err| debug!("exit: cannot wake the futex on the child TID: {:?}", err));
 
     thread_local.clear_child_tid().set(0);
-}
-
-/// Walks the robust futex list, marking futex dead and waking waiters.
-///
-/// This corresponds to Linux's `exit_robust_list`. Errors are silently ignored.
-fn wake_robust_list(thread_local: &ThreadLocal, tid: Tid) {
-    let list_head = match thread_local.robust_list().borrow_mut().take() {
-        Some(robust_list_head) => robust_list_head,
-        None => return,
-    };
-
-    debug!("exit: wake up the robust list: {:?}", list_head);
-    for futex_addr in list_head.futexes() {
-        if let Err(err) = wake_robust_futex(futex_addr, tid) {
-            debug!(
-                "exit: cannot wake the robust futex at {:#x}: {:?}",
-                futex_addr, err
-            );
-            return;
-        }
-    }
 }
