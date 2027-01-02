@@ -48,6 +48,30 @@ END_TEST()
 //
 // TODO: Add some tests for xattr listing after this bug has been fixed.
 
+FN_TEST(flistxattr_caps_oversized_buffer_len)
+{
+	const char *path = BASE_DIR "/listxattr_oversized";
+	char buf[256];
+	ssize_t expected_len;
+	int fd;
+
+	unlink(path);
+	fd = TEST_SUCC(open(path, O_CREAT | O_RDWR, 0644));
+	TEST_SUCC(fsetxattr(fd, "trusted.oversized", "1", 1, 0));
+
+	expected_len = TEST_SUCC(syscall(SYS_flistxattr, fd, NULL, (size_t)0));
+	memset(buf, 0, sizeof(buf));
+	TEST_RES(syscall(SYS_flistxattr, fd, buf, (size_t)(1024 * 1024)),
+		 _ret == expected_len);
+	TEST_RES(strcmp(buf, "trusted.oversized"), _ret == 0);
+	TEST_RES(syscall(SYS_listxattr, path, buf, (size_t)(1024 * 1024)),
+		 _ret == expected_len);
+
+	TEST_SUCC(close(fd));
+	TEST_SUCC(unlink(path));
+}
+END_TEST()
+
 FN_TEST(xattr_remove_enodata)
 {
 	const char *path = BASE_DIR "/removefile";

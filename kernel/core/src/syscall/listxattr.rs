@@ -83,9 +83,9 @@ fn listxattr(
     user_space: &CurrentUserSpace,
     ctx: &Context,
 ) -> Result<usize> {
-    if list_len > XATTR_LIST_MAX_LEN {
-        return Err(errno!(E2BIG, "xattr list too long"));
-    }
+    // Linux `listxattr()` caps oversized buffer sizes to `XATTR_LIST_MAX`
+    // rather than failing with `E2BIG` up front.
+    let list_len = list_len.min(XATTR_LIST_MAX_LEN);
 
     let namespace = get_current_xattr_namespace(ctx);
     let mut list_writer = user_space.writer(list_ptr, list_len)?;
