@@ -24,6 +24,13 @@ pub(super) fn sys_fadvise64(
     advice: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let _file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
+
+    if (len as i64) < 0 {
+        return Err(errno!(EINVAL, "fadvise64 length cannot be negative"));
+    }
+
     let behavior = FadviseBehavior::try_from(advice)
         .map_err(|_| errno!(EINVAL, "invalid fadvise behavior:"))?;
 
@@ -31,9 +38,6 @@ pub(super) fn sys_fadvise64(
         "raw_fd={}, offset={}, len={}, behavior={:?}",
         raw_fd, offset, len, behavior
     );
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let _file = get_file_fast!(&mut file_table, raw_fd.try_into()?);
 
     match behavior {
         FadviseBehavior::Normal => {
