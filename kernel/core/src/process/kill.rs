@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     prelude::*,
-    process::{credentials::capabilities::CapSet, posix_thread::PosixThread},
+    process::{ResourceType, credentials::capabilities::CapSet, posix_thread::PosixThread},
     security::lsm::hooks as lsm_hooks,
     thread::Tid,
 };
@@ -28,6 +28,7 @@ pub(crate) fn kill(pid: Pid, signal: Option<Box<dyn Signal>>, ctx: &Context) -> 
 
         if !ctx.posix_thread.has_signal_blocked(signal.num()) {
             // Killing the current thread does not raise any permission issues.
+            check_sigpending_limit(ctx.posix_thread, signal.as_ref())?;
             ctx.posix_thread.enqueue_signal(signal);
             return Ok(());
         }
@@ -117,6 +118,7 @@ pub(crate) fn tgkill(
     if let Some(signal) = signal {
         // We've checked the permission issues above.
         // FIXME: We should take some lock while checking the permission to avoid race conditions.
+        check_sigpending_limit(target_posix_thread, signal.as_ref())?;
         target_posix_thread.enqueue_signal(signal);
     }
 
@@ -155,7 +157,73 @@ fn kill_process(process: &Process, signal: Option<Box<dyn Signal>>, ctx: &Contex
     check_signal_perm(target_main_thread.as_posix_thread().unwrap(), ctx, signum)?;
 
     if let Some(signal) = signal {
+        check_sigpending_limit(
+            target_main_thread.as_posix_thread().unwrap(),
+            signal.as_ref(),
+        )?;
         process.enqueue_signal(signal);
+    }
+
+    Ok(())
+}
+
+/// Checks that queueing `signal` for `target` stays within `RLIMIT_SIGPENDING`.
+///
+/// Only queued signals (real-time signals) are accounted. Like Linux, the
+/// limit applies to the total number of queued signals of all processes and
+/// threads that share the target's real user ID in the same user namespace,
+/// and the sender gets `EAGAIN` once the total reaches the limit.
+fn check_sigpending_limit(target: &PosixThread, signal: &dyn Signal) -> Result<()> {
+    if signal.num().is_std() {
+        return Ok(());
+    }
+
+    let process = target.process();
+    let limit = process
+        .resource_limits()
+        .get_rlimit(ResourceType::RLIMIT_SIGPENDING)
+        .get_cur();
+    let target_ruid = target.credentials().ruid();
+    let target_user_ns = process.user_ns().lock().clone();
+
+    // Take a snapshot of the live processes and threads so that the PID table
+    // lock is not held while inspecting their signal queues.
+    let (processes, threads) = {
+        let pid_table = pid_table::pid_table_mut();
+        (
+            pid_table.iter_processes().collect::<Vec<_>>(),
+            pid_table.iter_threads().collect::<Vec<_>>(),
+        )
+    };
+
+    let mut pending = 0usize;
+    for other in processes {
+        if !Arc::ptr_eq(&other.user_ns().lock(), &target_user_ns) {
+            continue;
+        }
+        let main_thread = other.main_thread();
+        let main_posix = main_thread.as_posix_thread().unwrap();
+        if main_posix.credentials().ruid() == target_ruid {
+            pending += other.sig_queues().count();
+        }
+    }
+    for thread in threads {
+        let Some(posix_thread) = thread.as_posix_thread() else {
+            continue;
+        };
+        if !Arc::ptr_eq(&posix_thread.process().user_ns().lock(), &target_user_ns) {
+            continue;
+        }
+        if posix_thread.credentials().ruid() == target_ruid {
+            pending += posix_thread.sig_queues().count();
+        }
+    }
+
+    if pending as u64 >= limit {
+        return Err(errno!(
+            EAGAIN,
+            "the number of pending signals reaches RLIMIT_SIGPENDING"
+        ));
     }
 
     Ok(())
