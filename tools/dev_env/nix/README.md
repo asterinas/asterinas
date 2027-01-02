@@ -7,8 +7,8 @@ If you only want to use the shell, read
 ## File organization
 
 - The root [`flake.nix`](../../../flake.nix) declares the inputs
-  and exports the development shells, boot-stack packages, and vDSO files
-  for `x86_64-linux` and `aarch64-linux`.
+  and exports the development shells, boot-stack packages, vDSO files,
+  and the shared package set (`legacyPackages`) for `x86_64-linux` and `aarch64-linux`.
 - [`overlay.nix`](overlay.nix) assembles the Rust toolchain, the vDSO source,
   and the project-specific packages into a nixpkgs overlay.
 - [`devshell.nix`](devshell.nix) selects the host tools
@@ -34,10 +34,10 @@ the definitions that the Docker image installs with `make install_host_pkgs`.
 
 The Rust toolchain is read from [`rust-toolchain.toml`](../../../rust-toolchain.toml),
 and the shell adds `rust-analyzer` from the same nightly.
-RustSBI uses the `rust-toolchain.toml` in its pinned upstream source, as it does in Docker.
+RustSBI uses the `rust-toolchain.toml` in its pinned upstream source.
 Read each toolchain from its source file rather than duplicating the version in Nix expressions.
 
-The GRUB version, the edk2 release used to build OVMF, and the RustSBI revision follow the
+The GRUB version and the edk2 release used to build OVMF follow the
 [OSDK Dockerfile](../../../osdk/tools/docker/Dockerfile).
 When you bump one of these dependencies in that Dockerfile,
 bump its Nix counterpart in the same change.
@@ -50,8 +50,8 @@ That first run is expected to fail with a hash mismatch.
 The error prints the real hash after `got:`, so copy that value into the file.
 The workflow then rebuilds the packages and boots the kernel from them.
 
-QEMU ([`packages/qemu.nix`](packages/qemu.nix)) and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
-Update the version or revision and hash in Nix, verify with `nix build .#qemu` or `nix build .#vdso`,
+QEMU ([`packages/qemu.nix`](packages/qemu.nix)), RustSBI ([`packages/rustsbi.nix`](packages/rustsbi.nix)), and the vDSO files (`asterinas-vdso` in [`overlay.nix`](overlay.nix)) are shared with the Docker images.
+Update the version or revision and hash in Nix, verify with `nix build .#qemu`, `nix build .#rustsbi`, or `nix build .#vdso`,
 and rebuild the Docker image chain.
 
 To update the main nixpkgs source, run `nix flake update nixpkgs` from the repository root,
@@ -73,10 +73,23 @@ fails if [`distro/nixpkgs.nix`](../../../distro/nixpkgs.nix) resolves to a diffe
 Make-based builds read `flake.lock` directly,
 so update the lock itself to test a nixpkgs change across all entry points.
 
-The `typos` version is pinned to the one in the OSDK Dockerfile
-through a separate nixpkgs input, because that Dockerfile checks the spelling with a fixed release.
-The other tools that the Dockerfile installs with `cargo install`
-come from the main nixpkgs input and may be older or newer than the Docker versions.
+The OSDK Docker image and the development shell share the versions of
+`cargo-binutils`, `cargo-expand`, `cargo-udeps`, `lychee`, `mdbook`, `mdbook-mermaid`, and `typos`,
+while maintaining their own tool lists.
+Unpinned tools follow the main `nixpkgs` input.
+To pin a host tool for both environments, override it in `pkgsFor` in [`flake.nix`](../../../flake.nix);
+keep the override out of `overlays.default` so it does not affect external users of the overlay,
+and remove the override to follow the main input again.
+Rebuild the Docker image chain after adding, changing, or removing a pin.
+
+Both environments pin `typos` to 1.39.0 through the `nixpkgs-typos` input,
+because the newer version in the main `nixpkgs` input reports false positives
+on valid repository identifiers (such as `msg_controllen` and `CMO`).
+To update `typos`, change the `nixpkgs-typos` revision in [`flake.nix`](../../../flake.nix)
+and run `nix flake update nixpkgs-typos`.
+Once the main input's `typos` passes on this repository (either upstream or via `.typos.toml`),
+remove `nixpkgs-typos` and its `typos` override in `pkgsFor` and run `nix flake lock`.
+
 The shell omits klint, because no build or check target invokes it.
 
 ## Docker builds
@@ -86,8 +99,13 @@ copies the flake files into `/usr/local/share/aster-nix`,
 and links [`install-aster-nix-pkg`](../install-aster-nix-pkg) into `/usr/local/bin`.
 Downstream Dockerfiles and container shells can run
 `install-aster-nix-pkg [--gc] <package> <dest>`
-to install any package defined under `tools/dev_env/nix` (such as `qemu` and `vdso`).
-The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it.
+to install packages accepted by `nix build .#<package>`
+(such as `qemu`, `vdso`, or `cargo-binutils`) from that image copy;
+packages that depend on repository files omitted from the image
+(such as `gvisor-syscall-tests`) are unavailable.
+The script pins each output under `/nix/var/nix/gcroots/` and links `<dest>` to it
+without modifying `PATH`;
+for CLI tools, link `<dest>/bin/*` into `/usr/local/bin` as the OSDK Dockerfile does.
 
 The [prebuilt Nix packages Docker image](../docker/prebuilt-nix-packages/Dockerfile)
 pins the locked `nixpkgs` source at `/nix/var/nix/gcroots/aster-nixpkgs`
