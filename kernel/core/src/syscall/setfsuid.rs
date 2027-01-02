@@ -18,7 +18,7 @@ pub(super) fn sys_setfsuid(uid: i32, ctx: &Context) -> Result<SyscallReturn> {
     let old_fsuid = {
         let credentials = ctx.credentials_mut();
         credentials
-            .set_fsuid(fsuid)
+            .set_fsuid(fsuid, ctx)
             .unwrap_or_else(|old_fsuid| old_fsuid)
     };
 

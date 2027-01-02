@@ -11,6 +11,7 @@ use super::{
 use crate::{
     prelude::*,
     process::credentials::capabilities::{AtomicCapSet, CapSet},
+    security::lsm::hooks as lsm_hooks,
 };
 
 #[derive(Debug)]
@@ -173,17 +174,36 @@ impl Credentials_ {
         self.fsuid.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_uid(&self, uid: Uid) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETUID) {
+    pub(super) fn set_uid(&self, uid: Uid, ctx: &Context) -> Result<()> {
+        if lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            ctx.thread_local.borrow_user_ns().as_ref(),
+            ctx.posix_thread,
+            CapSet::SETUID,
+        ))
+        .is_ok()
+        {
             self.set_resuid_unchecked(Some(uid), Some(uid), Some(uid));
-            Ok(())
-        } else {
-            self.set_resuid(None, Some(uid), None)
+            return Ok(());
         }
+
+        if uid == self.ruid() || uid == self.suid() {
+            self.set_resuid_unchecked(None, Some(uid), None);
+            return Ok(());
+        }
+
+        Err(errno!(
+            EPERM,
+            "the new UID must match the real or saved UID"
+        ))
     }
 
-    pub(super) fn set_reuid(&self, ruid: Option<Uid>, euid: Option<Uid>) -> Result<()> {
-        self.check_uid_perm(ruid.as_ref(), euid.as_ref(), None, false)?;
+    pub(super) fn set_reuid(
+        &self,
+        ruid: Option<Uid>,
+        euid: Option<Uid>,
+        ctx: &Context,
+    ) -> Result<()> {
+        self.check_uid_perm(ruid.as_ref(), euid.as_ref(), None, false, ctx)?;
 
         let should_set_suid = ruid.is_some() || euid.is_some_and(|euid| euid != self.ruid());
         let suid = if should_set_suid {
@@ -201,27 +221,36 @@ impl Credentials_ {
         ruid: Option<Uid>,
         euid: Option<Uid>,
         suid: Option<Uid>,
+        ctx: &Context,
     ) -> Result<()> {
-        self.check_uid_perm(ruid.as_ref(), euid.as_ref(), suid.as_ref(), true)?;
+        self.check_uid_perm(ruid.as_ref(), euid.as_ref(), suid.as_ref(), true, ctx)?;
 
         self.set_resuid_unchecked(ruid, euid, suid);
 
         Ok(())
     }
 
-    pub(super) fn set_fsuid(&self, fsuid: Option<Uid>) -> Result<Uid, Uid> {
+    pub(super) fn set_fsuid(&self, fsuid: Option<Uid>, ctx: &Context) -> Result<Uid, Uid> {
         let old_fsuid = self.fsuid();
 
         let Some(fsuid) = fsuid else {
             return Ok(old_fsuid);
         };
 
-        if self.effective_capset().contains(CapSet::SETUID) {
-            self.set_fsuid_unchecked(fsuid);
+        if fsuid == old_fsuid {
             return Ok(old_fsuid);
         }
 
-        if fsuid != self.ruid() && fsuid != self.euid() && fsuid != self.suid() {
+        if fsuid != self.ruid()
+            && fsuid != self.euid()
+            && fsuid != self.suid()
+            && lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+                ctx.thread_local.borrow_user_ns().as_ref(),
+                ctx.posix_thread,
+                CapSet::SETUID,
+            ))
+            .is_err()
+        {
             // The new filesystem UID is not one of the associated UIDs.
             return Err(old_fsuid);
         }
@@ -239,45 +268,47 @@ impl Credentials_ {
         euid: Option<&Uid>,
         suid: Option<&Uid>,
         ruid_may_be_old_suid: bool,
+        ctx: &Context,
     ) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETUID) {
-            return Ok(());
-        }
-
-        if let Some(ruid) = ruid
+        let err = if let Some(ruid) = ruid
             && *ruid != self.ruid()
             && *ruid != self.euid()
             && (!ruid_may_be_old_suid || *ruid != self.suid())
         {
-            return Err(errno!(
-                EPERM,
-                "the new real UID is not one of the associated UIDs"
-            ));
-        }
-
-        if let Some(euid) = euid
+            errno!(EPERM, "the new real UID is not one of the associated UIDs")
+        } else if let Some(euid) = euid
             && *euid != self.ruid()
             && *euid != self.euid()
             && *euid != self.suid()
         {
-            return Err(errno!(
+            errno!(
                 EPERM,
                 "the new effective UID is not one of the associated UIDs"
-            ));
-        }
-
-        if let Some(suid) = suid
+            )
+        } else if let Some(suid) = suid
             && *suid != self.ruid()
             && *suid != self.euid()
             && *suid != self.suid()
         {
-            return Err(errno!(
+            errno!(
                 EPERM,
                 "the new saved-set UID is not one of the associated UIDs"
-            ));
+            )
+        } else {
+            return Ok(());
+        };
+
+        if lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            ctx.thread_local.borrow_user_ns().as_ref(),
+            ctx.posix_thread,
+            CapSet::SETUID,
+        ))
+        .is_ok()
+        {
+            return Ok(());
         }
 
-        Ok(())
+        Err(err)
     }
 
     fn set_resuid_unchecked(&self, ruid: Option<Uid>, euid: Option<Uid>, suid: Option<Uid>) {
@@ -376,17 +407,36 @@ impl Credentials_ {
         self.fsgid.load(Ordering::Relaxed)
     }
 
-    pub(super) fn set_gid(&self, gid: Gid) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETGID) {
+    pub(super) fn set_gid(&self, gid: Gid, ctx: &Context) -> Result<()> {
+        if lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            ctx.thread_local.borrow_user_ns().as_ref(),
+            ctx.posix_thread,
+            CapSet::SETGID,
+        ))
+        .is_ok()
+        {
             self.set_resgid_unchecked(Some(gid), Some(gid), Some(gid));
-            Ok(())
-        } else {
-            self.set_resgid(None, Some(gid), None)
+            return Ok(());
         }
+
+        if gid == self.rgid() || gid == self.sgid() {
+            self.set_resgid_unchecked(None, Some(gid), None);
+            return Ok(());
+        }
+
+        Err(errno!(
+            EPERM,
+            "the new GID must match the real or saved GID"
+        ))
     }
 
-    pub(super) fn set_regid(&self, rgid: Option<Gid>, egid: Option<Gid>) -> Result<()> {
-        self.check_gid_perm(rgid.as_ref(), egid.as_ref(), None, false)?;
+    pub(super) fn set_regid(
+        &self,
+        rgid: Option<Gid>,
+        egid: Option<Gid>,
+        ctx: &Context,
+    ) -> Result<()> {
+        self.check_gid_perm(rgid.as_ref(), egid.as_ref(), None, false, ctx)?;
 
         let should_set_sgid = rgid.is_some() || egid.is_some_and(|egid| egid != self.rgid());
         let sgid = if should_set_sgid {
@@ -404,15 +454,16 @@ impl Credentials_ {
         rgid: Option<Gid>,
         egid: Option<Gid>,
         sgid: Option<Gid>,
+        ctx: &Context,
     ) -> Result<()> {
-        self.check_gid_perm(rgid.as_ref(), egid.as_ref(), sgid.as_ref(), true)?;
+        self.check_gid_perm(rgid.as_ref(), egid.as_ref(), sgid.as_ref(), true, ctx)?;
 
         self.set_resgid_unchecked(rgid, egid, sgid);
 
         Ok(())
     }
 
-    pub(super) fn set_fsgid(&self, fsgid: Option<Gid>) -> Result<Gid, Gid> {
+    pub(super) fn set_fsgid(&self, fsgid: Option<Gid>, ctx: &Context) -> Result<Gid, Gid> {
         let old_fsgid = self.fsgid();
 
         let Some(fsgid) = fsgid else {
@@ -423,12 +474,16 @@ impl Credentials_ {
             return Ok(old_fsgid);
         }
 
-        if self.effective_capset().contains(CapSet::SETGID) {
-            self.set_fsgid_unchecked(fsgid);
-            return Ok(old_fsgid);
-        }
-
-        if fsgid != self.rgid() && fsgid != self.egid() && fsgid != self.sgid() {
+        if fsgid != self.rgid()
+            && fsgid != self.egid()
+            && fsgid != self.sgid()
+            && lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+                ctx.thread_local.borrow_user_ns().as_ref(),
+                ctx.posix_thread,
+                CapSet::SETGID,
+            ))
+            .is_err()
+        {
             // The new filesystem GID is not one of the associated GIDs.
             return Err(old_fsgid);
         }
@@ -446,45 +501,47 @@ impl Credentials_ {
         egid: Option<&Gid>,
         sgid: Option<&Gid>,
         rgid_may_be_old_sgid: bool,
+        ctx: &Context,
     ) -> Result<()> {
-        if self.effective_capset().contains(CapSet::SETGID) {
-            return Ok(());
-        }
-
-        if let Some(rgid) = rgid
+        let err = if let Some(rgid) = rgid
             && *rgid != self.rgid()
             && *rgid != self.egid()
             && (!rgid_may_be_old_sgid || *rgid != self.sgid())
         {
-            return Err(errno!(
-                EPERM,
-                "the new real GID is not one of the associated GIDs"
-            ));
-        }
-
-        if let Some(egid) = egid
+            errno!(EPERM, "the new real GID is not one of the associated GIDs")
+        } else if let Some(egid) = egid
             && *egid != self.rgid()
             && *egid != self.egid()
             && *egid != self.sgid()
         {
-            return Err(errno!(
+            errno!(
                 EPERM,
                 "the new effective GID is not one of the associated GIDs"
-            ));
-        }
-
-        if let Some(sgid) = sgid
+            )
+        } else if let Some(sgid) = sgid
             && *sgid != self.rgid()
             && *sgid != self.egid()
             && *sgid != self.sgid()
         {
-            return Err(errno!(
+            errno!(
                 EPERM,
                 "the new saved-set GID is not one of the associated GIDs"
-            ));
+            )
+        } else {
+            return Ok(());
+        };
+
+        if lsm_hooks::on_capable(lsm_hooks::CapableContext::new(
+            ctx.thread_local.borrow_user_ns().as_ref(),
+            ctx.posix_thread,
+            CapSet::SETGID,
+        ))
+        .is_ok()
+        {
+            return Ok(());
         }
 
-        Ok(())
+        Err(err)
     }
 
     fn set_resgid_unchecked(&self, rgid: Option<Gid>, egid: Option<Gid>, sgid: Option<Gid>) {
@@ -598,17 +655,9 @@ impl Credentials_ {
             .store(bounding_capset, Ordering::Relaxed);
     }
 
-    pub(super) fn drop_bounding_capability(&self, capability: CapSet) -> Result<()> {
-        if !self.effective_capset().contains(CapSet::SETPCAP) {
-            return Err(errno!(
-                EPERM,
-                "only threads with CAP_SETPCAP can drop capabilities from the bounding set"
-            ));
-        }
-
+    pub(super) fn drop_bounding_capability(&self, capability: CapSet) {
         let new_bounding_capset = self.bounding_capset() - capability;
         self.set_bounding_capset(new_bounding_capset);
-        Ok(())
     }
 
     pub(super) fn keep_capabilities(&self) -> bool {
@@ -633,13 +682,6 @@ impl Credentials_ {
     }
 
     pub(super) fn set_securebits(&self, securebits: SecureBits) -> Result<()> {
-        if !self.effective_capset().contains(CapSet::SETPCAP) {
-            return Err(errno!(
-                EPERM,
-                "only threads with CAP_SETPCAP can change secure bits"
-            ));
-        }
-
         self.securebits.try_store(securebits, Ordering::Relaxed)
     }
 
