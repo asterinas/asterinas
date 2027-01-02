@@ -4,7 +4,7 @@ use ostd::task::Task;
 
 use crate::{
     fs::{
-        file::{InodeType, Permission, mkmod},
+        file::{InodeMode, InodeType, Permission},
         vfs::path::{FsPath, Path},
     },
     prelude::*,
@@ -48,7 +48,13 @@ pub(crate) fn create_socket_file(path_name: &str) -> Result<Path> {
             .lookup_unresolved_no_follow(&fs_path)?
             .into_parent_and_filename()?;
 
-        parent.new_child(&file_name, InodeType::Socket, mkmod!(u+rw))
+        // As documented in unix(7), the socket file is created with
+        // mode 0777 minus the umask.
+        let inode_mode = {
+            let mask_mode = 0o777 & !fs_ref.umask().get();
+            InodeMode::from_bits_truncate(mask_mode)
+        };
+        parent.new_child(&file_name, InodeType::Socket, inode_mode)
     })();
 
     result.map_err(|err| {
