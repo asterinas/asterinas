@@ -21,6 +21,17 @@ pub(crate) struct ElfHeaders {
     interp_phdr: Option<InterpPhdr>,
 }
 
+// xmas-elf borrows ProgramHeader64 directly from the input slice.
+fn check_program_header_alignment(table: &[u8]) -> Result<()> {
+    if !table.as_ptr().cast::<ProgramHeader64>().is_aligned() {
+        return Err(errno!(
+            ENOEXEC,
+            "the ELF program header table is misaligned"
+        ));
+    }
+    Ok(())
+}
+
 impl ElfHeaders {
     /// The minimized length of a valid ELF header.
     ///
@@ -57,6 +68,10 @@ impl ElfHeaders {
                 ENOEXEC,
                 "the placement of ELF program headers is not supported"
             ));
+        }
+
+        if ph_count != 0 {
+            check_program_header_alignment(&input[ph_offset as usize..])?;
         }
 
         // Parse the ELF program headers.
@@ -406,3 +421,6 @@ impl InterpPhdr {
         Ok(ldso_path)
     }
 }
+
+#[cfg(ktest)]
+mod tests;
