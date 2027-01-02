@@ -1270,6 +1270,11 @@ impl<'a> BackedVmo<'a> {
 
         for (_, page) in removed_pages {
             let locked_page = page.lock();
+            // Discard dirty state and mark evicted so stale references cannot
+            // initialize detached pages.
+            locked_page.clear_dirty();
+            locked_page.clear_managed_dirty();
+            locked_page.set_evicted();
             locked_page.wait_until_finish_writing_back();
         }
 
