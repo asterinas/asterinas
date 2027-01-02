@@ -88,4 +88,5 @@ fi
 ./pidfd
 ./pidfd_getfd
 ./set_tid_address
+./setitimer_null_new
 ./wait4
