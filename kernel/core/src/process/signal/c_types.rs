@@ -3,10 +3,12 @@
 #![expect(dead_code)]
 #![expect(non_camel_case_types)]
 
-use inherit_methods_macro::inherit_methods;
-use ostd::arch::cpu::context::UserContext;
+use core::mem::offset_of;
 
-use super::sig_num::SigNum;
+use inherit_methods_macro::inherit_methods;
+use ostd::{arch::cpu::context::UserContext, const_assert, mm::VmIo};
+
+use super::{constants, sig_num::SigNum};
 use crate::{
     arch::cpu::SigContext,
     prelude::*,
@@ -27,17 +29,27 @@ pub(crate) struct sigaction_t {
     pub mask: sigset_t,
 }
 
+const SI_MAX_SIZE: usize = 128;
+const SI_KERNEL_SIZE: usize = 48;
+
 #[padding_struct]
 #[repr(C)]
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(crate) struct siginfo_t {
     pub si_signo: i32,
     pub si_errno: i32,
     pub si_code: i32,
-    // In x86_64, there will be a 4-bytes padding here automatically, the offset of `siginfo_fields` is `0x10`.
-    // Yet in other architectures like arm64, there is no padding here and the offset of `siginfo_fields` is `0x0c`.
-    //_padding: i32,
     siginfo_fields: siginfo_fields_t,
+    extension: [u8; SI_MAX_SIZE - SI_KERNEL_SIZE],
+}
+
+const_assert!(size_of::<siginfo_t>() == SI_MAX_SIZE);
+const_assert!(offset_of!(siginfo_t, extension) == SI_KERNEL_SIZE);
+
+impl Default for siginfo_t {
+    fn default() -> Self {
+        Self::new_zeroed()
+    }
 }
 
 impl siginfo_t {
@@ -49,6 +61,38 @@ impl siginfo_t {
             siginfo_fields: siginfo_fields_t::zero_fields(),
             ..Default::default()
         }
+    }
+
+    /// Reads signal information using the syscall's signal number instead of `si_signo`.
+    pub(crate) fn read_from_user(
+        addr: Vaddr,
+        sig_num: i32,
+        user_space: &CurrentUserSpace,
+    ) -> Result<Self> {
+        let mut info = Self::new_zeroed();
+        user_space.read_bytes(addr, &mut info.as_mut_bytes()[..SI_KERNEL_SIZE])?;
+        info.si_signo = sig_num;
+
+        if info.has_known_layout() {
+            return Ok(info);
+        }
+
+        // An unknown `si_code` may belong to a future layout using fields in `extension`.
+        // Since only the kernel portion is preserved, reject nonzero extension bytes
+        // to prevent silent data loss.
+        // Reference: <https://elixir.bootlin.com/linux/v6.15/source/kernel/signal.c#L3517>.
+        let extension_addr = addr
+            .checked_add(SI_KERNEL_SIZE)
+            .ok_or_else(|| errno!(EFAULT, "the siginfo address overflows"))?;
+        user_space.read_bytes(extension_addr, &mut info.extension)?;
+        if info.extension.iter().any(|&byte| byte != 0) {
+            return Err(errno!(
+                E2BIG,
+                "the siginfo contains non-zero extension bytes for an unknown layout"
+            ));
+        }
+
+        Ok(info)
     }
 
     pub(crate) fn set_pid_uid(&mut self, pid: Pid, uid: Uid) {
@@ -95,13 +139,70 @@ impl siginfo_t {
     pub(crate) fn si_addr(&self) -> Vaddr {
         self.siginfo_fields.sigfault().addr
     }
+
+    pub(crate) fn pid_uid(&self) -> (Pid, Uid) {
+        let piduid = *self.siginfo_fields.common().first.piduid();
+        (piduid.pid, piduid.uid)
+    }
+
+    pub(crate) fn sigval(&self) -> sigval_t {
+        *self.siginfo_fields.common().second.value()
+    }
+
+    fn has_known_layout(&self) -> bool {
+        match self.si_code {
+            constants::SI_USER | constants::SI_KERNEL => true,
+            code if code < 0 => code >= constants::SI_DETHREAD || code == constants::SI_ASYNCNL,
+            code => code <= self.positive_code_layout().0,
+        }
+    }
+
+    // Reference: <https://elixir.bootlin.com/linux/v6.15/source/kernel/signal.c#L3436>.
+    pub(crate) fn layout(&self) -> SigInfoLayout {
+        match self.si_code {
+            constants::SI_USER | constants::SI_KERNEL => SigInfoLayout::Kill,
+            constants::SI_TIMER => SigInfoLayout::Timer,
+            constants::SI_SIGIO => SigInfoLayout::Poll,
+            code if code < 0 => SigInfoLayout::Rt,
+            code => {
+                let (max_code, layout) = self.positive_code_layout();
+                if code <= max_code {
+                    layout
+                } else if code <= constants::NSIGPOLL {
+                    SigInfoLayout::Poll
+                } else {
+                    SigInfoLayout::Kill
+                }
+            }
+        }
+    }
+
+    fn positive_code_layout(&self) -> (i32, SigInfoLayout) {
+        // Signals without specific codes may carry `POLL_*` via `F_SETSIG`.
+        u8::try_from(self.si_signo)
+            .ok()
+            .and_then(|num| SigNum::try_from(num).ok())
+            .and_then(|num| num.specific_siginfo_layout())
+            .unwrap_or((constants::NSIGPOLL, SigInfoLayout::Poll))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SigInfoLayout {
+    Kill,
+    Rt,
+    Timer,
+    Poll,
+    Fault,
+    Chld,
+    Sys,
 }
 
 #[pod_union]
 #[repr(C)]
 #[derive(Clone, Copy)]
 union siginfo_fields_t {
-    bytes: [u8; 128 - size_of::<i32>() * 4],
+    bytes: [u8; SI_KERNEL_SIZE - size_of::<i32>() * 4],
     common: siginfo_common_t,
     sigfault: siginfo_sigfault_t,
 }
