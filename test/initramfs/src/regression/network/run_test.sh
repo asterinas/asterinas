@@ -24,6 +24,7 @@ sleep 0.2
 ./send_buf_full
 ./sendmmsg
 ./socketpair
+./socket_type_flags
 ./socket_ioctl
 ./sockoption
 ./sockoption_short

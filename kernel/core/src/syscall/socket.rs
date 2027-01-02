@@ -26,7 +26,8 @@ pub(super) fn sys_socket(
 ) -> Result<SyscallReturn> {
     let domain = CSocketAddrFamily::try_from(domain)?;
     let sock_type = SockType::try_from(type_ & SOCK_TYPE_MASK)?;
-    let sock_flags = SockFlags::from_bits_truncate(type_ & !SOCK_TYPE_MASK);
+    let sock_flags = SockFlags::from_bits(type_ & !SOCK_TYPE_MASK)
+        .ok_or_else(|| errno!(EINVAL, "unknown socket type flags"))?;
     debug!(
         "domain = {:?}, sock_type = {:?}, sock_flags = {:?}",
         domain, sock_type, sock_flags
