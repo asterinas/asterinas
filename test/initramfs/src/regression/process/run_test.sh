@@ -40,6 +40,7 @@ fi
 
 ./prctl/capbset
 ./prctl/keepcaps_exec
+./prctl/prctl_keepcaps_abi
 ./prctl/no_new_privs
 ./prctl/secure_bits
 ./prctl/subreaper
