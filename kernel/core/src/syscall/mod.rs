@@ -92,6 +92,7 @@ mod listxattr;
 mod lseek;
 mod madvise;
 mod memfd_create;
+mod mincore;
 mod mkdir;
 mod mknod;
 mod mmap;
