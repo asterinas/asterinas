@@ -10,7 +10,8 @@ pub use bound::{
     UdpSocket,
 };
 pub(crate) use bound::{
-    TcpConnectionBg, TcpListenerBg, TcpProcessResult, UdpProcessResult, UdpSocketBg,
+    OwnedTcpPacket, TcpConnBecameDead, TcpConnectionBg, TcpListenerBg, TcpPacket, TcpProcessResult,
+    TcpReply, UdpProcessResult, UdpSocketBg,
 };
 pub use event::{SocketEventObserver, SocketEvents};
 pub use option::{RawTcpOption, RawTcpSetOption};

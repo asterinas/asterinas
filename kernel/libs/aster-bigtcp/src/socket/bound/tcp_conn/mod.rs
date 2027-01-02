@@ -9,14 +9,15 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
-use aster_softirq::BottomHalfDisabled;
-use ostd::sync::{SpinLock, SpinLockGuard};
 use smoltcp::{
-    socket::{PollAt, tcp::State},
+    iface::Context,
+    socket::tcp::State,
     time::Duration,
     wire::{IpEndpoint, IpRepr, TcpControl, TcpRepr},
 };
 
+pub(crate) use self::packet::{OwnedTcpPacket, TcpPacket};
+use self::{lock::SocketLock, rx::DeferredRx};
 use super::{
     ReceiveBehavior,
     common::{Inner, NeedIfacePoll, Socket, SocketBg},
@@ -38,18 +39,23 @@ use crate::{
     socket_table::ConnectionKey,
 };
 
+mod lock;
+mod packet;
+mod rx;
+
 pub type TcpConnection<E> = Socket<TcpConnectionInner<E>, E>;
 
 /// States needed by [`TcpConnectionBg`].
 pub struct TcpConnectionInner<E: Ext> {
-    socket: SpinLock<RawTcpSocketExt<E>, BottomHalfDisabled>,
+    socket: SocketLock<E>,
+    deferred_rx: DeferredRx,
     poll_key: PollKey,
     connection_key: ConnectionKey,
 }
 
 pub struct RawTcpSocketExt<E: Ext> {
     socket: Box<RawTcpSocket>,
-    pub(super) listener: Option<Arc<TcpListenerBg<E>>>,
+    listener: Option<Arc<TcpListenerBg<E>>>,
     has_connected: bool,
     /// Indicates if the receiving side of this socket is shut down by the user.
     is_recv_shut: bool,
@@ -211,7 +217,11 @@ impl<E: Ext> RawTcpSocketExt<E> {
             if let Some(ref listener) = self.listener {
                 let mut backlog = listener.inner.backlog.lock();
                 // This may fail due to race conditions, but it's fine.
-                let _ = backlog.connecting.remove(&this.inner.connection_key);
+                if let Some(mut connection) = backlog.connecting.remove(&this.inner.connection_key)
+                {
+                    // `Inner::on_drop` would try to lock the socket we are processing.
+                    drop(connection.0.take());
+                }
             }
 
             return TcpConnBecameDead::TRUE;
@@ -245,14 +255,11 @@ impl<E: Ext> TcpConnectionInner<E> {
         };
 
         TcpConnectionInner {
-            socket: SpinLock::new(socket_ext),
+            socket: SocketLock::new(socket_ext),
+            deferred_rx: DeferredRx::new(),
             poll_key,
             connection_key,
         }
-    }
-
-    pub(super) fn lock(&self) -> SpinLockGuard<'_, RawTcpSocketExt<E>, BottomHalfDisabled> {
-        self.socket.lock()
     }
 }
 
@@ -263,7 +270,7 @@ impl<E: Ext> Inner<E> for TcpConnectionInner<E> {
     fn on_drop(this: &Arc<SocketBg<Self, E>>) {
         debug_assert!(
             {
-                let socket = this.inner.lock();
+                let socket = this.lock();
                 if socket.state() == State::Closed {
                     // (1) The socket is fully closed.
                     true
@@ -336,7 +343,9 @@ impl<E: Ext> TcpConnection<E> {
 
         let connection =
             Self::new_cyclic(bound, |weak| TcpConnectionInner::new(socket, None, weak));
-        interface.update_next_poll_at_ms(&connection.0, PollAt::Now);
+        interface
+            .as_mut()
+            .update_next_poll_for_new_connection(&connection.0);
         connection.init_observer(observer);
 
         let res = sockets.insert_connection(connection.inner().clone());
@@ -345,9 +354,13 @@ impl<E: Ext> TcpConnection<E> {
         Ok(connection)
     }
 
+    pub(super) fn finish_accept(&self) {
+        self.0.lock().listener = None;
+    }
+
     /// Returns the state of the connecting procedure.
     pub fn connect_state(&self) -> ConnectState {
-        let socket = self.0.inner.lock();
+        let socket = self.0.lock();
 
         if socket.state() == State::SynSent || socket.state() == State::SynReceived {
             ConnectState::Connecting
@@ -388,10 +401,7 @@ impl<E: Ext> TcpConnection<E> {
     where
         F: FnMut(&mut [u8]) -> Result<usize, (CopyErr, usize)>,
     {
-        let common = self.iface().common();
-        let mut iface = common.interface();
-
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         if socket.is_rst_closed {
             socket.is_rst_closed = false;
@@ -445,8 +455,7 @@ impl<E: Ext> TcpConnection<E> {
         };
 
         let result = NonZeroUsize::new(result).ok_or(IoError::NoProgress)?;
-        let poll_at = socket.poll_at(iface.context_mut());
-        let need_poll = iface.update_next_poll_at_ms(&self.0, poll_at);
+        let need_poll = socket.unlock_for_poll();
 
         Ok((result, need_poll))
     }
@@ -462,10 +471,7 @@ impl<E: Ext> TcpConnection<E> {
     where
         CopyFn: FnMut(&[u8]) -> Result<usize, (CopyErr, usize)>,
     {
-        let common = self.iface().common();
-        let mut iface = common.interface();
-
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         if socket.is_recv_shut && socket.recv_queue() == 0 {
             return Err(IoError::Socket(RecvError::Finished));
@@ -537,8 +543,7 @@ impl<E: Ext> TcpConnection<E> {
         };
 
         let result = NonZeroUsize::new(result).ok_or(IoError::NoProgress)?;
-        let poll_at = socket.poll_at(iface.context_mut());
-        let need_poll = iface.update_next_poll_at_ms(&self.0, poll_at);
+        let need_poll = socket.unlock_for_poll();
 
         Ok((result, need_poll))
     }
@@ -548,7 +553,7 @@ impl<E: Ext> TcpConnection<E> {
     /// This flag is set when the socket is closed by a RST packet, and cleared when the connection
     /// reset error is reported via one of the [`Self::send`], [`Self::recv`], or this method.
     pub fn clear_rst_closed(&self) -> bool {
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         let is_rst = socket.is_rst_closed;
         socket.is_rst_closed = false;
@@ -561,8 +566,7 @@ impl<E: Ext> TcpConnection<E> {
     ///
     /// Polling the iface is _always_ required after this method succeeds.
     pub fn shut_send(&self) -> bool {
-        let mut iface = self.iface().common().interface();
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         if matches!(socket.state(), State::Closed | State::TimeWait) {
             return false;
@@ -570,8 +574,7 @@ impl<E: Ext> TcpConnection<E> {
 
         socket.close();
 
-        let poll_at = socket.poll_at(iface.context_mut());
-        iface.update_next_poll_at_ms(&self.0, poll_at);
+        socket.unlock_for_poll();
 
         true
     }
@@ -582,7 +585,7 @@ impl<E: Ext> TcpConnection<E> {
     ///
     /// Polling the iface is _not_ required after this method succeeds.
     pub fn shut_recv(&self) -> bool {
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         if matches!(socket.state(), State::Closed | State::TimeWait) {
             return false;
@@ -600,8 +603,7 @@ impl<E: Ext> TcpConnection<E> {
     /// Note that either this method or [`Self::reset`] must be called before dropping the TCP
     /// connection to avoid resource leakage.
     pub fn close(&self) {
-        let mut iface = self.iface().common().interface();
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         socket.is_recv_shut = true;
 
@@ -612,8 +614,7 @@ impl<E: Ext> TcpConnection<E> {
             socket.close();
         }
 
-        let poll_at = socket.poll_at(iface.context_mut());
-        iface.update_next_poll_at_ms(&self.0, poll_at);
+        socket.unlock_for_poll();
     }
 
     /// Resets the connection.
@@ -623,13 +624,11 @@ impl<E: Ext> TcpConnection<E> {
     /// Note that either this method or [`Self::close`] must be called before dropping the TCP
     /// connection to avoid resource leakage.
     pub fn reset(&self) {
-        let mut iface = self.iface().common().interface();
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         socket.abort();
 
-        let poll_at = socket.poll_at(iface.context_mut());
-        iface.update_next_poll_at_ms(&self.0, poll_at);
+        socket.unlock_for_poll();
     }
 
     /// Calls `f` with an immutable reference to the associated [`RawTcpSocket`].
@@ -640,24 +639,22 @@ impl<E: Ext> TcpConnection<E> {
     where
         F: FnOnce(&RawTcpSocketExt<E>) -> R,
     {
-        let socket = self.0.inner.lock();
+        let socket = self.0.lock();
         f(&socket)
     }
 }
 
 impl<E: Ext> RawTcpSetOption for TcpConnection<E> {
     fn set_keep_alive(&self, interval: Option<Duration>) -> NeedIfacePoll {
-        let mut iface = self.iface().common().interface();
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
 
         socket.set_keep_alive(interval);
 
-        let poll_at = socket.poll_at(iface.context_mut());
-        iface.update_next_poll_at_ms(&self.0, poll_at)
+        socket.unlock_for_poll()
     }
 
     fn set_nagle_enabled(&self, enabled: bool) {
-        let mut socket = self.0.inner.lock();
+        let mut socket = self.0.lock();
         socket.set_nagle_enabled(enabled);
     }
 }
@@ -672,26 +669,27 @@ impl<E: Ext> TcpConnectionBg<E> {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum TcpProcessResult {
-    NotProcessed,
-    Processed,
-    ProcessedWithReply(IpRepr, TcpRepr<'static>),
+pub(crate) type TcpReply = (IpRepr, TcpRepr<'static>);
+
+pub(crate) enum TcpProcessResult<'a> {
+    Processed(Option<TcpReply>),
+    NotProcessed(TcpPacket<'a>),
 }
 
 impl<E: Ext> TcpConnectionBg<E> {
     /// Tries to process an incoming packet and returns whether the packet is processed.
-    pub(crate) fn process(
+    fn process_one<'a>(
         self: &Arc<Self>,
-        iface: &mut PollableIfaceMut<E>,
-        ip_repr: &IpRepr,
-        tcp_repr: &TcpRepr,
-        payload: PacketSlice<'_>,
-    ) -> (TcpProcessResult, TcpConnBecameDead) {
-        let mut socket = self.inner.lock();
-
-        if !socket.accepts(iface.context_mut(), ip_repr, tcp_repr) {
-            return (TcpProcessResult::NotProcessed, TcpConnBecameDead::FALSE);
+        socket: &mut RawTcpSocketExt<E>,
+        cx: &mut Context,
+        packet: TcpPacket<'a>,
+    ) -> (TcpProcessResult<'a>, TcpConnBecameDead) {
+        let (ip_repr, tcp_repr) = packet.headers();
+        if !socket.accepts(cx, ip_repr, tcp_repr) {
+            return (
+                TcpProcessResult::NotProcessed(packet),
+                TcpConnBecameDead::FALSE,
+            );
         }
 
         // If the socket is in the TIME-WAIT state and a new packet arrives that is a SYN packet
@@ -721,13 +719,13 @@ impl<E: Ext> TcpConnectionBg<E> {
             // in the future.
             socket.abort();
             socket
-                .dispatch(iface.context_mut(), |_, _| {
-                    Ok::<(), core::convert::Infallible>(())
-                })
+                .dispatch(cx, |_, _| Ok::<(), core::convert::Infallible>(()))
                 .unwrap();
 
-            iface.update_next_poll_at_ms(self, PollAt::Ingress);
-            return (TcpProcessResult::NotProcessed, TcpConnBecameDead::TRUE);
+            return (
+                TcpProcessResult::NotProcessed(packet),
+                TcpConnBecameDead::TRUE,
+            );
         }
 
         let old_state = socket.state();
@@ -737,10 +735,7 @@ impl<E: Ext> TcpConnectionBg<E> {
         // to be queued.
         let mut events = SocketEvents::CAN_RECV | SocketEvents::CAN_SEND;
 
-        let result = match socket.process(iface.context_mut(), ip_repr, tcp_repr, payload) {
-            None => TcpProcessResult::Processed,
-            Some((ip_repr, tcp_repr)) => TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr),
-        };
+        let reply = socket.process(cx, ip_repr, tcp_repr, packet.payload());
 
         let (state_events, became_dead) =
             socket.check_state(self, old_state, old_recv_queue, is_rst);
@@ -748,10 +743,7 @@ impl<E: Ext> TcpConnectionBg<E> {
 
         self.notify_events(events);
 
-        let poll_at = socket.poll_at(iface.context_mut());
-        iface.update_next_poll_at_ms(self, poll_at);
-
-        (result, became_dead)
+        (TcpProcessResult::Processed(reply), became_dead)
     }
 
     /// Tries to generate an outgoing packet and dispatches the generated packet.
@@ -759,11 +751,14 @@ impl<E: Ext> TcpConnectionBg<E> {
         self: &Arc<Self>,
         iface: &mut PollableIfaceMut<E>,
         dispatch: D,
-    ) -> (Option<(IpRepr, TcpRepr<'static>)>, TcpConnBecameDead)
+    ) -> (Option<TcpReply>, TcpConnBecameDead)
     where
-        D: FnOnce(PollableIfaceMut<E>, &IpRepr, &TcpRepr) -> Option<(IpRepr, TcpRepr<'static>)>,
+        D: FnOnce(PollableIfaceMut<E>, &IpRepr, &TcpRepr) -> Option<TcpReply>,
     {
-        let mut socket = self.inner.lock();
+        let Some(mut socket) = self.inner.socket.try_lock() else {
+            // The foreground owner will reschedule any pending work when it unlocks.
+            return (None, TcpConnBecameDead::FALSE);
+        };
 
         let old_state = socket.state();
         let old_recv_queue = socket.recv_queue();
@@ -799,10 +794,14 @@ impl<E: Ext> TcpConnectionBg<E> {
             socket.check_state(self, old_state, old_recv_queue, is_rst);
         events |= state_events;
 
+        if *became_dead {
+            // A dead connection must not have any pending TX or RX polls.
+            self.inner.deferred_rx.clear();
+        }
+
         self.notify_events(events);
 
-        let poll_at = socket.poll_at(iface.context_mut());
-        iface.update_next_poll_at_ms(self, poll_at);
+        iface.update_next_poll(self, &socket);
 
         (reply, became_dead)
     }

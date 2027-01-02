@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use aster_bigtcp::iface::ScheduleNextPoll;
+use aster_bigtcp::iface::{NeedPollerWakeup, ScheduleNextPoll};
 use ostd::sync::WaitQueue;
 
 pub(in crate::net) struct PollScheduler {
@@ -14,16 +14,18 @@ pub(in crate::net) struct PollScheduler {
 }
 
 impl PollScheduler {
+    const UNSCHEDULED: u64 = u64::MAX;
+
     pub(super) fn new() -> Self {
         Self {
-            next_poll_at_ms: AtomicU64::new(0),
+            next_poll_at_ms: AtomicU64::new(Self::UNSCHEDULED),
             polling_wait_queue: WaitQueue::new(),
         }
     }
 
     pub(super) fn next_poll_at_ms(&self) -> Option<u64> {
         let millis = self.next_poll_at_ms.load(Ordering::Relaxed);
-        if millis == 0 { None } else { Some(millis) }
+        (millis != Self::UNSCHEDULED).then_some(millis)
     }
 
     pub(super) fn polling_wait_queue(&self) -> &WaitQueue {
@@ -32,17 +34,24 @@ impl PollScheduler {
 }
 
 impl ScheduleNextPoll for PollScheduler {
-    fn schedule_next_poll(&self, poll_at: Option<u64>) {
+    fn schedule_next_poll(&self, poll_at: Option<u64>) -> NeedPollerWakeup {
         let Some(new_instant) = poll_at else {
-            self.next_poll_at_ms.store(0, Ordering::Relaxed);
-            return;
+            self.next_poll_at_ms
+                .store(Self::UNSCHEDULED, Ordering::Relaxed);
+            return NeedPollerWakeup::FALSE;
         };
 
         let old_instant = self.next_poll_at_ms.load(Ordering::Relaxed);
         self.next_poll_at_ms.store(new_instant, Ordering::Relaxed);
 
-        if old_instant == 0 || new_instant < old_instant {
-            self.polling_wait_queue.wake_all();
+        if new_instant < old_instant {
+            NeedPollerWakeup::TRUE
+        } else {
+            NeedPollerWakeup::FALSE
         }
+    }
+
+    fn wake_poller(&self) {
+        self.polling_wait_queue.wake_all();
     }
 }

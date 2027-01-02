@@ -21,10 +21,7 @@ use smoltcp::{
 };
 
 use super::{
-    Iface, InterfaceName,
-    poll::{PollContext, SocketTableAction},
-    poll_iface::PollableIface,
-    port::BindPortConfig,
+    Iface, InterfaceName, poll::PollContext, poll_iface::PollableIface, port::BindPortConfig,
     time::get_network_timestamp,
 };
 use crate::{
@@ -32,7 +29,7 @@ use crate::{
     errors::BindError,
     ext::Ext,
     iface::{
-        ScheduleNextPoll,
+        NeedPollerWakeup, ScheduleNextPoll,
         poll::RxBudgetExhausted,
         poll_iface::IsUnicast,
         wire::{ip, udp},
@@ -301,9 +298,11 @@ impl<E: Ext> IfaceCommon<E> {
         phy: &dyn PollPhy,
         rx_budget: usize,
     ) -> RxBudgetExhausted {
-        let (next_poll, is_rx_exhausted) = self.do_poll(device, phy, rx_budget);
+        let (should_wake_poller, is_rx_exhausted) = self.do_poll(device, phy, rx_budget);
         device.notify_poll_end();
-        self.sched_poll.schedule_next_poll(next_poll);
+        if *should_wake_poller {
+            self.sched_poll.wake_poller();
+        }
         is_rx_exhausted
     }
 
@@ -312,33 +311,18 @@ impl<E: Ext> IfaceCommon<E> {
         device: &mut dyn AnyNetworkDevice,
         phy: &dyn PollPhy,
         rx_budget: usize,
-    ) -> (Option<u64>, RxBudgetExhausted) {
+    ) -> (NeedPollerWakeup, RxBudgetExhausted) {
         let mut interface = self.interface();
         interface.context_mut().now = get_network_timestamp();
 
         let mut sockets = self.sockets.lock();
-        let mut socket_actions = Vec::new();
-
-        let mut context = PollContext::new(interface.as_mut(), &sockets, &mut socket_actions);
+        let mut context = PollContext::new(interface.as_mut(), &mut sockets);
         let is_rx_exhausted = context.poll_ingress(device, phy, rx_budget);
-        context.poll_egress(device, phy);
+        let is_tx_saturated = context.poll_egress(device, phy);
 
-        // Insert new connections and remove dead connections.
-        for action in socket_actions.into_iter() {
-            match action {
-                SocketTableAction::AddTcpConn(new_tcp_conn) => {
-                    let res = sockets.insert_connection(new_tcp_conn);
-                    debug_assert!(res.is_ok());
-                }
-                SocketTableAction::DelTcpConn(dead_conn_key) => {
-                    sockets.remove_dead_tcp_connection(&dead_conn_key);
-                }
-            }
-        }
-
-        // Note that only TCP connections can have timers set, so as far as the time to poll is
-        // concerned, we only need to consider TCP connections.
-        (interface.next_poll_at_ms(), is_rx_exhausted)
+        let next_poll = interface.next_poll_at_ms(is_tx_saturated);
+        let should_wake_poller = self.sched_poll.schedule_next_poll(next_poll);
+        (should_wake_poller, is_rx_exhausted)
     }
 
     pub(super) fn alloc_buffer_to_dst<D: AnyNetworkDevice>(

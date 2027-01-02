@@ -14,7 +14,7 @@ use options::{
     Congestion, DeferAccept, Inq, KeepCnt, KeepIdle, KeepIntvl, MaxSegment, NoDelay, SynCnt,
     UserTimeout, WindowClamp,
 };
-use ostd::sync::{PreemptDisabled, RwLockReadGuard, RwLockWriteGuard};
+use ostd::sync::{RwMutexReadGuard, RwMutexWriteGuard};
 use takeable::Takeable;
 use util::{Retrans, TcpOptionSet};
 
@@ -58,11 +58,9 @@ mod util;
 
 pub(crate) struct StreamSocket {
     // Lock order: `state` first, `options` second
-    // FIXME: We perform userspace reads/writes when holding the spin locks (e.g., this state lock
-    // and other locks in `aster-bigtcp`), which will break the atomic mode.
-    state: RwLock<Takeable<State>>,
+    state: RwMutex<Takeable<State>>,
     family: IpAddressFamily,
-    options: RwLock<OptionSet>,
+    options: RwMutex<OptionSet>,
     timeouts: SocketTimeouts,
 
     pollee: Pollee,
@@ -109,9 +107,9 @@ impl StreamSocket {
     pub(crate) fn new(is_nonblocking: bool, family: IpAddressFamily) -> Arc<Self> {
         let init_stream = InitStream::new();
         Arc::new(Self {
-            state: RwLock::new(Takeable::new(State::Init(init_stream))),
+            state: RwMutex::new(Takeable::new(State::Init(init_stream))),
             family,
-            options: RwLock::new(OptionSet::new()),
+            options: RwMutex::new(OptionSet::new()),
             timeouts: SocketTimeouts::new(),
             pollee: Pollee::new(),
             common: new_socket_common(is_nonblocking),
@@ -160,9 +158,9 @@ impl StreamSocket {
         connected_stream.init_observer(StreamObserver::new(pollee.clone()));
 
         Arc::new(Self {
-            state: RwLock::new(Takeable::new(State::Connected(connected_stream))),
+            state: RwMutex::new(Takeable::new(State::Connected(connected_stream))),
             family,
-            options: RwLock::new(options),
+            options: RwMutex::new(options),
             timeouts: listener_timeouts.clone(),
             pollee,
             common: new_socket_common(is_nonblocking),
@@ -172,7 +170,7 @@ impl StreamSocket {
     /// Ensures that the socket state is up to date and obtains a read lock on it.
     ///
     /// For a description of what "up-to-date" means, see [`Self::write_updated_state`].
-    fn read_updated_state(&self) -> RwLockReadGuard<'_, Takeable<State>, PreemptDisabled> {
+    fn read_updated_state(&self) -> RwMutexReadGuard<'_, Takeable<State>> {
         loop {
             let state = self.state.read();
             match state.as_ref() {
@@ -181,7 +179,7 @@ impl StreamSocket {
             };
             drop(state);
 
-            self.write_updated_state();
+            let _ = self.write_updated_state();
         }
     }
 
@@ -194,7 +192,7 @@ impl StreamSocket {
     ///
     /// This method performs the delayed state transition to ensure that the state is up to date
     /// and returns the guard of the write-locked state.
-    fn write_updated_state(&self) -> RwLockWriteGuard<'_, Takeable<State>, PreemptDisabled> {
+    fn write_updated_state(&self) -> RwMutexWriteGuard<'_, Takeable<State>> {
         let mut state = self.state.write();
 
         match state.as_ref() {

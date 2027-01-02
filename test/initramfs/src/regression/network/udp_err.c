@@ -433,23 +433,28 @@ FN_TEST(sendmsg_and_recvmsg_disk_buffer)
 	fd = TEST_SUCC(open("/ext2/payload",
 			    O_DIRECT | O_RDWR | O_TRUNC | O_CREAT, 0644));
 	mapped = TEST_SUCC(
-		mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+		mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
 
 	buf[0] = 'x';
 	buf[1] = 'y';
 	TEST_RES(write(fd, buf, sizeof(buf)), _ret == sizeof(buf));
+	buf[0] = 'a';
+	buf[1] = 'b';
+	buf[2] = 'c';
+	TEST_RES(write(fd, buf, sizeof(buf)), _ret == sizeof(buf));
 
-	TEST_RES(sendto(sk_connected, mapped, 1, 0, (struct sockaddr *)&sk_addr,
+	TEST_RES(sendto(sk_connected, mapped, 2, 0, (struct sockaddr *)&sk_addr,
 			sizeof(sk_addr)),
-		 _ret == 1);
+		 _ret == 2);
 	sleep(1);
-	TEST_RES(recv(sk_bound, mapped + 1, 1, 0), _ret == 1);
+	TEST_RES(recv(sk_bound, mapped + 4096 + 1, 2, 0), _ret == 2);
 
-	TEST_SUCC(lseek(fd, 0, SEEK_SET));
+	TEST_SUCC(lseek(fd, 4096, SEEK_SET));
 	TEST_RES(read(fd, buf, sizeof(buf)),
-		 _ret == sizeof(buf) && buf[0] == 'x' && buf[1] == 'x');
+		 _ret == sizeof(buf) && buf[0] == 'a' && buf[1] == 'x' &&
+			 buf[2] == 'y');
 
-	TEST_SUCC(munmap(mapped, 4096));
+	TEST_SUCC(munmap(mapped, 8192));
 	TEST_SUCC(close(fd));
 	TEST_SUCC(unlink("/ext2/payload"));
 }

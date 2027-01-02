@@ -4,20 +4,16 @@ use alloc::{boxed::Box, collections::btree_map::BTreeMap, sync::Arc, vec::Vec};
 
 use aster_softirq::BottomHalfDisabled;
 use ostd::sync::SpinLock;
-use smoltcp::{
-    socket::PollAt,
-    time::Duration,
-    wire::{IpEndpoint, IpRepr, TcpRepr},
-};
+use smoltcp::{time::Duration, wire::IpEndpoint};
 
 use super::{
     common::{Inner, NeedIfacePoll, Socket, SocketBg},
-    tcp_conn::{TcpConnection, TcpConnectionBg, TcpConnectionInner, TcpProcessResult},
+    tcp_conn::{TcpConnection, TcpConnectionBg, TcpConnectionInner, TcpPacket, TcpProcessResult},
 };
 use crate::{
     errors::tcp::ListenError,
     ext::Ext,
-    iface::{BindPortConfig, BoundTcpPort, PacketSlice, PollableIfaceMut},
+    iface::{BindPortConfig, BoundTcpPort, PollableIfaceMut},
     socket::{
         option::{RawTcpOption, RawTcpSetOption},
         unbound::{RawTcpSocket, new_tcp_socket},
@@ -125,17 +121,12 @@ impl<E: Ext> TcpListener<E> {
             backlog.connected.pop()?
         };
 
-        let remote_endpoint = {
-            // The lock on `accepted` cannot be locked after locking `self`, otherwise we might get
-            // a deadlock due to inconsistent lock order problems.
-            let mut socket = accepted.0.inner.lock();
+        // `finish_accept()` may sleep. Call it after releasing the backlog lock.
+        accepted.finish_accept();
 
-            socket.listener = None;
-
-            // A queued connection may have been reset, which clears smoltcp's internal endpoint tuple.
-            // Use the saved connection key so that it can still be accepted.
-            accepted.0.connection_key().remote_endpoint()
-        };
+        // A queued connection may have been reset, which clears smoltcp's internal endpoint tuple.
+        // Use the saved connection key so that it can still be accepted.
+        let remote_endpoint = accepted.0.connection_key().remote_endpoint();
 
         Some((accepted, remote_endpoint))
     }
@@ -165,8 +156,7 @@ impl<E: Ext> TcpListener<E> {
             )
         };
 
-        // The lock on `connecting`/`connected` cannot be locked after locking `self`, otherwise we
-        // might get a deadlock due to inconsistent lock order problems.
+        // `reset()` may sleep. Call it after releasing the backlog lock.
         connecting.values().for_each(|socket| socket.reset());
         connected.iter().for_each(|socket| socket.reset());
     }
@@ -194,36 +184,34 @@ impl<E: Ext> TcpListenerBg<E> {
 
 impl<E: Ext> TcpListenerBg<E> {
     /// Tries to process an incoming packet and returns whether the packet is processed.
-    pub(crate) fn process(
+    pub(crate) fn process<'a>(
         self: &Arc<Self>,
         iface: &mut PollableIfaceMut<E>,
-        ip_repr: &IpRepr,
-        tcp_repr: &TcpRepr,
-        payload: PacketSlice<'_>,
-    ) -> (TcpProcessResult, Option<Arc<TcpConnectionBg<E>>>) {
+        packet: TcpPacket<'a>,
+    ) -> (TcpProcessResult<'a>, Option<Arc<TcpConnectionBg<E>>>) {
+        let (ip_repr, tcp_repr) = packet.headers();
         let mut backlog = self.inner.backlog.lock();
 
         if !backlog
             .socket
             .accepts(iface.context_mut(), ip_repr, tcp_repr)
         {
-            return (TcpProcessResult::NotProcessed, None);
+            return (TcpProcessResult::NotProcessed(packet), None);
         }
 
         // FIXME: According to the Linux implementation, `max_conn` is the upper bound of
         // `connected.len()`. We currently limit it to `connected.len() + connecting.len()` for
         // simplicity.
         if backlog.connected.len() + backlog.connecting.len() >= backlog.max_conn {
-            return (TcpProcessResult::Processed, None);
+            return (TcpProcessResult::Processed(None), None);
         }
 
-        let result = match backlog
-            .socket
-            .process(iface.context_mut(), ip_repr, tcp_repr, payload)
-        {
-            None => TcpProcessResult::Processed,
-            Some((ip_repr, tcp_repr)) => TcpProcessResult::ProcessedWithReply(ip_repr, tcp_repr),
-        };
+        let result = TcpProcessResult::Processed(backlog.socket.process(
+            iface.context_mut(),
+            ip_repr,
+            tcp_repr,
+            packet.payload(),
+        ));
 
         if backlog.socket.state() == smoltcp::socket::tcp::State::Listen {
             return (result, None);
@@ -254,7 +242,7 @@ impl<E: Ext> TcpListenerBg<E> {
         let old_conn = backlog.connecting.insert(*conn_bg.connection_key(), conn);
         debug_assert!(old_conn.is_none());
 
-        iface.update_next_poll_at_ms(&conn_bg, PollAt::Now);
+        iface.update_next_poll_for_new_connection(&conn_bg);
 
         (result, Some(conn_bg))
     }

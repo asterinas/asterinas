@@ -7,16 +7,16 @@ use alloc::{
 };
 use core::{
     borrow::Borrow,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use smoltcp::iface::Route;
 
 use crate::{
     ext::Ext,
-    iface::common::TxPacketWithDst,
+    iface::{common::TxPacketWithDst, poll::TxDeviceSaturated},
     packet::{NetworkLayer, TxPacket},
-    socket::{NeedIfacePoll, TcpConnectionBg, UdpSocketBg},
+    socket::{NeedIfacePoll, RawTcpSocketExt, TcpConnectionBg, UdpSocketBg},
 };
 
 /// An interface with auxiliary data that makes it pollable.
@@ -36,7 +36,7 @@ impl<E: Ext> PollableIface<E> {
         }
     }
 
-    pub(super) fn as_mut(&mut self) -> PollableIfaceMut<'_, E> {
+    pub(crate) fn as_mut(&mut self) -> PollableIfaceMut<'_, E> {
         PollableIfaceMut {
             context: self.interface.context(),
             pending: &mut self.pending,
@@ -72,8 +72,18 @@ impl<E: Ext> PollableIface<E> {
     }
 
     /// Returns the next poll time.
-    pub(super) fn next_poll_at_ms(&self) -> Option<u64> {
-        self.pending.next_poll_at_ms()
+    pub(super) fn next_poll_at_ms(&mut self, is_tx_saturated: TxDeviceSaturated) -> Option<u64> {
+        if !self.pending.tcp_rx.is_empty() {
+            return Some(0);
+        }
+
+        if *is_tx_saturated {
+            // The poll can only make progress when we're able to transmit more packets. That's
+            // not the case here.
+            return None;
+        }
+
+        self.pending.next_tx_poll_at_ms()
     }
 
     pub(super) fn enqueue_udp_local(
@@ -93,18 +103,6 @@ impl<E: Ext> PollableIface<E> {
     /// Returns the `smoltcp` context for passing to the `smoltcp` APIs.
     pub(crate) fn context_mut(&mut self) -> &mut smoltcp::iface::Context {
         self.interface.context()
-    }
-
-    /// Updates the next poll time of `socket` to `poll_at`.
-    ///
-    /// This method (or [`PollableIfaceMut::update_next_poll_at_ms`]) should be called after network or
-    /// user events that change the poll time occur.
-    pub(crate) fn update_next_poll_at_ms(
-        &mut self,
-        socket: &Arc<TcpConnectionBg<E>>,
-        poll_at: smoltcp::socket::PollAt,
-    ) -> NeedIfacePoll {
-        self.pending.update_next_poll_at_ms(socket, poll_at)
     }
 
     /// Maps an address to the local unicast address if it is a broadcast address.
@@ -159,9 +157,28 @@ impl<'a, E: Ext> PollableIfaceMut<'a, E> {
 }
 
 impl<E: Ext> PollableIfaceMut<'_, E> {
-    pub(super) fn pop_pending_tcp(&mut self) -> Option<Arc<TcpConnectionBg<E>>> {
+    pub(super) fn pop_pending_tcp_rx(&mut self) -> Option<Arc<TcpConnectionBg<E>>> {
+        let socket = self.pending.tcp_rx.pop_front()?;
+        socket
+            .poll_key()
+            .is_rx_queued
+            .store(false, Ordering::Relaxed);
+        Some(socket)
+    }
+
+    pub(super) fn pop_pending_tcp_tx(&mut self) -> Option<Arc<TcpConnectionBg<E>>> {
         let now = self.context.now.total_millis() as u64;
-        self.pending.pop_tcp_before_now(now)
+        if self.pending.next_tx_poll_at_ms()? > now {
+            return None;
+        }
+
+        let socket = self.pending.tcp_tx.pop_first()?.0;
+        // Reset `next_tx_poll_at_ms` since the socket is no longer in the queue.
+        socket
+            .poll_key()
+            .next_tx_poll_at_ms
+            .store(PollKey::INACTIVE_VAL, Ordering::Relaxed);
+        Some(socket)
     }
 
     pub(super) fn pop_pending_udp_local(&mut self) -> Option<TxPacket<NetworkLayer>> {
@@ -188,29 +205,53 @@ impl<E: Ext> PollableIfaceMut<'_, E> {
         self.context
     }
 
-    /// Updates the next poll time of `socket` to `poll_at`.
+    /// Updates the next poll time for a TCP connection.
     ///
-    /// This method (or [`PollableIface::update_next_poll_at_ms`]) should be called after network
-    /// or user events that change the poll time occur.
-    pub(crate) fn update_next_poll_at_ms(
+    /// This method should be called after network or user events that change the poll time occur.
+    pub(crate) fn update_next_poll(
         &mut self,
-        socket: &Arc<TcpConnectionBg<E>>,
-        poll_at: smoltcp::socket::PollAt,
+        conn: &Arc<TcpConnectionBg<E>>,
+        socket: &RawTcpSocketExt<E>,
     ) -> NeedIfacePoll {
-        self.pending.update_next_poll_at_ms(socket, poll_at)
+        if !conn.has_deferred_rx() {
+            let poll_at = socket.poll_at(self.context);
+            return self.pending.update_tcp_tx(conn, poll_at);
+        }
+
+        let is_queued = &conn.poll_key().is_rx_queued;
+        if is_queued.load(Ordering::Relaxed) {
+            return NeedIfacePoll::FALSE;
+        }
+
+        // Process RX first, as it may affect subsequent TX behavior.
+        self.pending
+            .update_tcp_tx(conn, smoltcp::socket::PollAt::Ingress);
+        self.pending.tcp_rx.push_back(conn.clone());
+        is_queued.store(true, Ordering::Relaxed);
+        NeedIfacePoll::TRUE
+    }
+
+    /// Updates the next poll time for a new TCP connection.
+    pub(crate) fn update_next_poll_for_new_connection(&mut self, conn: &Arc<TcpConnectionBg<E>>) {
+        debug_assert!(!conn.has_deferred_rx());
+        self.pending
+            .update_tcp_tx(conn, smoltcp::socket::PollAt::Now);
     }
 }
 
 /// A key to sort sockets by their next poll time.
 pub(crate) struct PollKey {
-    next_poll_at_ms: AtomicU64,
+    // The interface lock serializes updates to both queues, including `next_tx_poll_at_ms` and
+    // `is_rx_queued`.
+    next_tx_poll_at_ms: AtomicU64,
     id: usize,
+    is_rx_queued: AtomicBool,
 }
 
 impl PartialEq for PollKey {
     fn eq(&self, other: &Self) -> bool {
-        self.next_poll_at_ms.load(Ordering::Relaxed)
-            == other.next_poll_at_ms.load(Ordering::Relaxed)
+        self.next_tx_poll_at_ms.load(Ordering::Relaxed)
+            == other.next_tx_poll_at_ms.load(Ordering::Relaxed)
             && self.id == other.id
     }
 }
@@ -222,9 +263,9 @@ impl PartialOrd for PollKey {
 }
 impl Ord for PollKey {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        self.next_poll_at_ms
+        self.next_tx_poll_at_ms
             .load(Ordering::Relaxed)
-            .cmp(&other.next_poll_at_ms.load(Ordering::Relaxed))
+            .cmp(&other.next_tx_poll_at_ms.load(Ordering::Relaxed))
             .then_with(|| self.id.cmp(&other.id))
     }
 }
@@ -232,7 +273,7 @@ impl Ord for PollKey {
 impl PollKey {
     /// A value indicating that an immediate poll is required.
     const IMMEDIATE_VAL: u64 = 0;
-    /// A value indicating that no poll is required.
+    /// A value indicating that no TX poll is required.
     const INACTIVE_VAL: u64 = u64::MAX;
 
     /// Creates a new [`PollKey`].
@@ -245,28 +286,30 @@ impl PollKey {
     /// [`Arc::as_ptr`]: alloc::sync::Arc::as_ptr
     pub(crate) fn new(id: usize) -> Self {
         Self {
-            next_poll_at_ms: AtomicU64::new(Self::INACTIVE_VAL),
+            next_tx_poll_at_ms: AtomicU64::new(Self::INACTIVE_VAL),
             id,
+            is_rx_queued: AtomicBool::new(false),
         }
     }
 
     /// Returns whether the next poll is active.
     ///
-    /// The next poll is active if there are packets to send or a timer is set, in which case the
-    /// socket will live in the pending queue.
+    /// A socket is active if it is queued for deferred input, transmission, or a timer.
     pub(crate) fn is_active(&self) -> bool {
-        self.next_poll_at_ms.load(Ordering::Relaxed) != Self::INACTIVE_VAL
+        self.next_tx_poll_at_ms.load(Ordering::Relaxed) != Self::INACTIVE_VAL
+            || self.is_rx_queued.load(Ordering::Relaxed)
     }
 }
 
 /// Socket actions to be carried out in the next poll or at a later time.
 ///
-/// For TCP sockets, they're recorded here if they have actions to be done in future polls. The
-/// recorded sockets are sorted by poll time.
+/// For TCP sockets, those with pending transmissions or timers are sorted by poll time.
+/// Those with deferred input are queued separately in FIFO order.
 ///
 /// For UDP sockets, they're recorded with the UDP packets to be sent in the next poll.
 pub(crate) struct PendingSet<E: Ext> {
-    tcp: BTreeSet<PendingTcpConn<E>>,
+    tcp_tx: BTreeSet<PendingTcpConn<E>>,
+    tcp_rx: VecDeque<Arc<TcpConnectionBg<E>>>,
 
     /// UDP packets that are only sent to local addresses.
     ///
@@ -307,19 +350,20 @@ impl<E: Ext> Borrow<PollKey> for PendingTcpConn<E> {
 impl<E: Ext> PendingSet<E> {
     fn new() -> Self {
         Self {
-            tcp: BTreeSet::new(),
+            tcp_tx: BTreeSet::new(),
+            tcp_rx: VecDeque::new(),
             udp_local: VecDeque::new(),
             udp_out: VecDeque::new(),
         }
     }
 
-    fn update_next_poll_at_ms(
+    fn update_tcp_tx(
         &mut self,
         socket: &Arc<TcpConnectionBg<E>>,
         poll_at: smoltcp::socket::PollAt,
     ) -> NeedIfacePoll {
         let key = socket.poll_key();
-        let old_poll_at_ms = key.next_poll_at_ms.load(Ordering::Relaxed);
+        let old_poll_at_ms = key.next_tx_poll_at_ms.load(Ordering::Relaxed);
 
         let new_poll_at_ms = match poll_at {
             smoltcp::socket::PollAt::Now => PollKey::IMMEDIATE_VAL,
@@ -334,13 +378,14 @@ impl<E: Ext> PendingSet<E> {
 
         // Remove the socket from the pending queue if it is in the queue.
         let owned_socket = if old_poll_at_ms != PollKey::INACTIVE_VAL {
-            self.tcp.take(key).unwrap()
+            self.tcp_tx.take(key).unwrap()
         } else {
             PendingTcpConn(socket.clone())
         };
 
         // Update the poll time _after_ it is removed from the queue.
-        key.next_poll_at_ms.store(new_poll_at_ms, Ordering::Relaxed);
+        key.next_tx_poll_at_ms
+            .store(new_poll_at_ms, Ordering::Relaxed);
 
         // If no new poll is required, do not add the socket to the pending queue.
         if new_poll_at_ms == PollKey::INACTIVE_VAL {
@@ -348,7 +393,7 @@ impl<E: Ext> PendingSet<E> {
         }
 
         // Add the socket back to the queue.
-        let inserted = self.tcp.insert(owned_socket);
+        let inserted = self.tcp_tx.insert(owned_socket);
         debug_assert!(inserted);
 
         if new_poll_at_ms < old_poll_at_ms {
@@ -358,28 +403,16 @@ impl<E: Ext> PendingSet<E> {
         }
     }
 
-    fn pop_tcp_before_now(&mut self, now_at_ms: u64) -> Option<Arc<TcpConnectionBg<E>>> {
-        if self.tcp.first().is_some_and(|first| {
-            first.0.poll_key().next_poll_at_ms.load(Ordering::Relaxed) <= now_at_ms
-        }) {
-            self.tcp.pop_first().map(|first| {
-                // Reset `next_poll_at_ms` since the socket is no longer in the queue.
-                first
-                    .0
-                    .poll_key()
-                    .next_poll_at_ms
-                    .store(PollKey::INACTIVE_VAL, Ordering::Relaxed);
-                first.0
-            })
-        } else {
-            None
-        }
-    }
-
-    fn next_poll_at_ms(&self) -> Option<u64> {
-        self.tcp
-            .first()
-            .map(|first| first.0.poll_key().next_poll_at_ms.load(Ordering::Relaxed))
+    fn next_tx_poll_at_ms(&self) -> Option<u64> {
+        // Note that only TCP connections can have timers set, so as far as the time to poll is
+        // concerned, we only need to consider TCP connections.
+        self.tcp_tx.first().map(|first| {
+            first
+                .0
+                .poll_key()
+                .next_tx_poll_at_ms
+                .load(Ordering::Relaxed)
+        })
     }
 }
 
