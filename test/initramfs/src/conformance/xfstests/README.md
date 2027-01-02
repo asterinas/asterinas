@@ -83,8 +83,6 @@ Common `Makefile` variables:
 - `XFSTESTS_DISK_SIZE`: Size of each generated block image. Defaults to `12G`.
 - `XFSTESTS_TEST_DEV`: Guest test device. Defaults to `/dev/vde`.
 - `XFSTESTS_SCRATCH_DEV`: Guest scratch device. Defaults to `/dev/vdf`.
-- `EXT4_JOURNAL` controls journaling on all EXT4 images, including the test and scratch devices.
-  It defaults to `true` for EXT4 xfstests and `false` for other runs.
 
 ## Adding Tests
 

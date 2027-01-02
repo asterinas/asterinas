@@ -30,19 +30,19 @@ END_SETUP()
 
 FN_TEST(mounts_of_same_block_device_share_filesystem)
 {
-	const char *payload = "shared ext2 instance";
-	const size_t payload_len = strlen(payload);
-	char buffer[sizeof("shared ext2 instance")] = { 0 };
+	const char payload[] = "shared ext4 instance";
+	const size_t payload_len = sizeof(payload) - 1;
+	char buffer[sizeof(payload)] = { 0 };
 
-	int block_device_fd = TEST_SUCC(open_block_device(BLOCK_VDC_EXT2));
+	int block_device_fd = TEST_SUCC(open_block_device(BLOCK_VDC_EXT4));
 
 	/*
-	 * Mount the same ext2 block device twice.
+	 * Mount the same ext4 block device twice.
 	 * Both mount points should refer to one shared filesystem instance.
 	 */
 	TEST_SUCC(
-		mount_block_device(block_device_fd, PRIMARY_MOUNT, "ext2", 0));
-	TEST_SUCC(mount_block_device(block_device_fd, SECONDARY_MOUNT, "ext2",
+		mount_block_device(block_device_fd, PRIMARY_MOUNT, "ext4", 0));
+	TEST_SUCC(mount_block_device(block_device_fd, SECONDARY_MOUNT, "ext4",
 				     0));
 
 	TEST_ERRNO(open(SECONDARY_FILE, O_RDONLY), ENOENT);
@@ -72,11 +72,11 @@ END_TEST()
 
 FN_TEST(mounts_of_same_block_device_reject_different_readonly_flags)
 {
-	int block_device_fd = TEST_SUCC(open_block_device(BLOCK_VDC_EXT2));
+	int block_device_fd = TEST_SUCC(open_block_device(BLOCK_VDC_EXT4));
 
-	TEST_SUCC(mount_block_device(block_device_fd, PRIMARY_MOUNT, "ext2",
+	TEST_SUCC(mount_block_device(block_device_fd, PRIMARY_MOUNT, "ext4",
 				     MS_RDONLY));
-	TEST_ERRNO(mount_block_device(block_device_fd, SECONDARY_MOUNT, "ext2",
+	TEST_ERRNO(mount_block_device(block_device_fd, SECONDARY_MOUNT, "ext4",
 				      0),
 		   EBUSY);
 	TEST_SUCC(umount_block_device(PRIMARY_MOUNT));

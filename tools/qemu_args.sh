@@ -108,7 +108,7 @@ if [ "$INITRAMFS" = "off" ]; then
     ROOTFS_DRIVE_ARGS="-drive if=none,format=raw,id=rootfs,file=./test/initramfs/build/rootfs.img"
 fi
 
-EXT4_IMAGE_NAME=${EXT4_IMAGE_NAME:-ext4-nojournal.img}
+EXT4_IMAGE_NAME=${EXT4_IMAGE_NAME:-ext4-journal.img}
 EXT4_DRIVE_ARGS="-drive if=none,format=raw,id=x3,file=./test/initramfs/build/$EXT4_IMAGE_NAME"
 
 if [ "${XFSTESTS_FS_TYPE:-}" = "virtiofs" ]; then
@@ -134,12 +134,12 @@ VIRTIOFS_SOCKET="$VIRTIOFS_WORK_DIR/vfs.sock"
 VIRTIOFS_SCRATCH_SOCKET="$VIRTIOFS_WORK_DIR/scratch/vfs.sock"
 
 if [ "$1" = "riscv" ]; then
-    # NOTE: The initramfs assumes that ext2.img, exfat.img, and ltp_dev.img appear as
-    # `/dev/vda`, `/dev/vdb`, and `/dev/vdc`, respectively. RISC-V virtio-mmio
-    # block devices are discovered in reverse command-line order, so list them
+    # The initramfs expects ext2, exFAT, LTP and ext4 on `/dev/vda` through
+    # `/dev/vdd`, respectively. RISC-V virtio-mmio block devices are
+    # discovered in reverse command-line order, so list them
     # in the reverse of the desired device-node order.
     # When booting without initramfs, `rootfs.img` is placed before these devices
-    # so that it is discovered after them as `/dev/vdd`.
+    # so that it is discovered after them as `/dev/vde`.
     # TODO: Once UUID-based mounting is implemented, this strict ordering will no longer be required.
     if [ "$INITRAMFS" = "off" ]; then
         ROOTFS_RISCV_DEVICE_ARGS="-device virtio-blk-device,drive=rootfs"

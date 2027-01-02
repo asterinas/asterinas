@@ -10,6 +10,7 @@
   dnsServer ? "none",
   smp ? 1,
   initramfsCompressed ? true,
+  rootfsExt4Features ? throw "use make rootfs or pass --argstr rootfsExt4Features to build rootfs-image",
   benchmarkName ? "none",
   system ? builtins.currentSystem,
 }:
@@ -54,7 +55,10 @@ rec {
     inherit initramfs;
     compressed = initramfsCompressed;
   };
-  rootfs-image = pkgs.callPackage ./rootfs-image.nix { inherit initramfs; };
+  rootfs-image = pkgs.callPackage ./rootfs-image.nix {
+    inherit initramfs;
+    ext4Features = rootfsExt4Features;
+  };
 
   # These clients run on the build machine, so use its native packages here.
   # This only selects host clients; guest packages above still use `pkgs` and

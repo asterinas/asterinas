@@ -89,9 +89,5 @@ run_ext_suite() {
 
 run_ext_suite ext2 /ext2 /dev/vda
 ./ext/shared_block_device
-
-mkdir -p /ext4
-mount -t ext4 /dev/vdd /ext4
 run_ext_suite ext4 /ext4 /dev/vdd
-umount /ext4
 echo "All EXT regression tests passed."

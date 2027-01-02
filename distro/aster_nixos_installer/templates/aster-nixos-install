@@ -104,12 +104,15 @@ fi
 if [ ! -b "${BOOT_DEVICE}" ] && [ ! -b "${ROOT_DEVICE}" ]; then
     parted ${DISK} -- mklabel gpt
     parted ${DISK} -- mkpart ESP fat32 1MB 512MB
-    parted ${DISK} -- mkpart root ext2 512MB 100%
+    parted ${DISK} -- mkpart root ext4 512MB 100%
     parted ${DISK} -- set 1 esp on
     echo "partition finished"
 
     mkfs.fat -F 32 -n boot "${BOOT_DEVICE}"
-    mkfs.ext2 -L nixos "${ROOT_DEVICE}"
+    # Limit the filesystem to features supported by the Asterinas ext4 driver.
+    mkfs.ext4 -b 4096 -I 256 \
+        -O extent,filetype,^metadata_csum,^64bit,^flex_bg,^inline_data,^resize_inode,^dir_index,^huge_file,^dir_nlink,^extra_isize,^orphan_file,has_journal \
+        -L nixos "${ROOT_DEVICE}"
     echo "mkfs finished"
 else
     echo "Partitions ${BOOT_DEVICE} and ${ROOT_DEVICE} already exist — skipping partitioning and mkfs"
@@ -123,7 +126,7 @@ if findmnt -M ${BUILD_DIR} >/dev/null; then
 fi
 
 mkdir -p ${BUILD_DIR}
-mount -t ext2 -o sync,dirsync "${ROOT_DEVICE}" ${BUILD_DIR}
+mount -t ext4 -o sync,dirsync "${ROOT_DEVICE}" ${BUILD_DIR}
 
 mkdir -p ${BUILD_DIR}/boot
 mkdir -p ${BUILD_DIR}/tmp

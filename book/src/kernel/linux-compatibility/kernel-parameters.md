@@ -44,7 +44,7 @@ Select the filesystem type used for the root filesystem.
 
 Example:
 ```text
-root=/dev/vda2 rootfstype=ext2
+root=/dev/vda2 rootfstype=ext4
 ```
 
 Valid values:
@@ -85,7 +85,7 @@ Run the specified executable as the first userspace process from the root filesy
 
 Example:
 ```text
-root=/dev/vda2 rootfstype=ext2 init=/nix/var/nix/profiles/system/init
+root=/dev/vda2 rootfstype=ext4 init=/nix/var/nix/profiles/system/init
 ```
 
 Notes:
