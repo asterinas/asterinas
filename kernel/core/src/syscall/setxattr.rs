@@ -109,7 +109,9 @@ fn setxattr(
     user_space: &CurrentUserSpace,
     ctx: &Context,
 ) -> Result<()> {
-    let flags = XattrSetFlags::from_bits(flags as _)
+    let flags = u8::try_from(flags)
+        .ok()
+        .and_then(XattrSetFlags::from_bits)
         .ok_or_else(|| errno!(EINVAL, "invalid xattr flags"))?;
 
     let name_cstr = read_xattr_name_cstr_from_user(name_ptr, user_space)?;
