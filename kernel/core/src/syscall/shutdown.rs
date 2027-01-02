@@ -8,12 +8,12 @@ use crate::{
 };
 
 pub(super) fn sys_shutdown(sockfd: RawFileDesc, how: i32, ctx: &Context) -> Result<SyscallReturn> {
-    let shutdown_cmd = SockShutdownCmd::try_from(how)?;
-    debug!("sockfd = {sockfd}, cmd = {shutdown_cmd:?}");
-
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
     let socket = file.as_socket_or_err()?;
+
+    let shutdown_cmd = SockShutdownCmd::try_from(how)?;
+    debug!("sockfd = {sockfd}, cmd = {shutdown_cmd:?}");
 
     socket.shutdown(shutdown_cmd)?;
 

@@ -15,6 +15,10 @@ pub(super) fn sys_setsockopt(
     optlen: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
+    let socket = file.as_socket_or_err()?;
+
     let level = CSocketOptionLevel::try_from(level).map_err(|_| Errno::EOPNOTSUPP)?;
 
     if optlen < 0 {
@@ -26,10 +30,6 @@ pub(super) fn sys_setsockopt(
         "level = {:?}, sockfd = {}, optname = {}, optval = {}",
         level, sockfd, optname, optlen
     );
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
 
     let raw_option = {
         let mut option = new_raw_socket_option(level, optname)?;

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #define _GNU_SOURCE
+
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <stdbool.h>
+
 #include "../common/test.h"
 
 int sk_sender;
@@ -101,7 +102,14 @@ FN_TEST(sendmmsg)
 		msgs[i].msg_len = 0x12345;
 	}
 
-	TEST_RES(sendmmsg(sk_sender, msgs, NUM_MESSAGES, 0),
+	/*
+	 * 0x10000000 is not a valid flag for send() or recv().
+	 * MSG_WAITALL is not a meaningful flag for send().
+	 * Following the Linux behavior,
+	 * unknown or meaningless flags are silently ignored.
+	 */
+	int flags = 0x10000000 | MSG_WAITALL;
+	TEST_RES(sendmmsg(sk_sender, msgs, NUM_MESSAGES, flags),
 		 _ret == NUM_MESSAGES - 1 && check_len(buffers, msgs));
 
 	struct msghdr msghdr;

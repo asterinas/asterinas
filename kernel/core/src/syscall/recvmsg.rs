@@ -16,6 +16,10 @@ pub(super) fn sys_recvmsg(
     flags: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
+    let socket = file.as_socket_or_err()?;
+
     let user_space = ctx.user_space();
     let mut c_user_msghdr: CUserMsgHdr = user_space.read_val(user_msghdr_ptr)?;
     let flags = RecvFlags::from_bits_truncate(flags);
@@ -24,10 +28,6 @@ pub(super) fn sys_recvmsg(
         "sockfd = {}, user_msghdr = {:x?}, flags = {:?}",
         sockfd, c_user_msghdr, flags
     );
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
 
     let (output, message_header) = {
         let mut io_vec_writer = c_user_msghdr.copy_writer_array_from_user(&user_space)?;

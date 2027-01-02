@@ -21,6 +21,15 @@ pub(super) fn sys_sendfile(
     count: isize,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let (out_file, in_file) = ctx
+        .thread_local
+        .borrow_file_table_mut()
+        .read_with(|inner| {
+            let out_file = inner.get_file(out_fd.try_into()?)?.clone();
+            let in_file = inner.get_file(in_fd.try_into()?)?.clone();
+            Ok::<_, Error>((out_file, in_file))
+        })?;
+
     debug!("raw offset ptr = 0x{:x}", offset_ptr);
 
     let offset = if offset_ptr == 0 {
@@ -47,15 +56,6 @@ pub(super) fn sys_sendfile(
     } else {
         count.cast_unsigned()
     };
-
-    let (out_file, in_file) = ctx
-        .thread_local
-        .borrow_file_table_mut()
-        .read_with(|inner| {
-            let out_file = inner.get_file(out_fd.try_into()?)?.clone();
-            let in_file = inner.get_file(in_fd.try_into()?)?.clone();
-            Ok::<_, Error>((out_file, in_file))
-        })?;
 
     // `sendfile` can transfer at most `MAX_COUNT` bytes.
     const MAX_COUNT: usize = 0x7fff_f000;

@@ -13,12 +13,12 @@ pub(super) fn sys_connect(
     addr_len: u32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    let socket_addr = read_socket_addr_from_user(sockaddr_ptr, addr_len as _)?;
-    debug!("fd = {sockfd}, socket_addr = {socket_addr:?}");
-
     let mut file_table = ctx.thread_local.borrow_file_table_mut();
     let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
     let socket = file.as_socket_or_err()?;
+
+    let socket_addr = read_socket_addr_from_user(sockaddr_ptr, addr_len as _)?;
+    debug!("fd = {sockfd}, socket_addr = {socket_addr:?}");
 
     socket.connect(socket_addr)?;
 

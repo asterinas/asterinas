@@ -17,6 +17,10 @@ pub(super) fn sys_sendto(
     addrlen: usize,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
+    let mut file_table = ctx.thread_local.borrow_file_table_mut();
+    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
+    let socket = file.as_socket_or_err()?;
+
     let flags = SendFlags::from_bits_truncate(flags);
     let socket_addr = if dest_addr == 0 {
         None
@@ -27,10 +31,6 @@ pub(super) fn sys_sendto(
     debug!(
         "sockfd = {sockfd}, buf = 0x{buf:x}, len = 0x{len:x}, flags = {flags:?}, socket_addr = {socket_addr:?}"
     );
-
-    let mut file_table = ctx.thread_local.borrow_file_table_mut();
-    let file = get_file_fast!(&mut file_table, sockfd.try_into()?);
-    let socket = file.as_socket_or_err()?;
 
     let message_header = MessageHeader::new(socket_addr, Vec::new());
 

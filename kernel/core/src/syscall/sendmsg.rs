@@ -19,15 +19,6 @@ pub(super) fn sys_sendmsg(
     flags: i32,
     ctx: &Context,
 ) -> Result<SyscallReturn> {
-    let user_space = ctx.user_space();
-    let c_user_msghdr: CUserMsgHdr = user_space.read_val(user_msghdr_ptr)?;
-    let flags = SendFlags::from_bits_truncate(flags);
-
-    debug!(
-        "sockfd = {}, user_msghdr = {:x?}, flags = {:?}",
-        sockfd, c_user_msghdr, flags
-    );
-
     let file = {
         // Reading control messages may access the file table,
         // so we have to clone the file and drop the file table reference here.
@@ -36,6 +27,15 @@ pub(super) fn sys_sendmsg(
         file_table_locked.get_file(sockfd.try_into()?)?.clone()
     };
     let socket = file.as_socket_or_err()?;
+
+    let user_space = ctx.user_space();
+    let c_user_msghdr: CUserMsgHdr = user_space.read_val(user_msghdr_ptr)?;
+    let flags = SendFlags::from_bits_truncate(flags);
+
+    debug!(
+        "sockfd = {}, user_msghdr = {:x?}, flags = {:?}",
+        sockfd, c_user_msghdr, flags
+    );
 
     let total_bytes = send_one_message(socket, &c_user_msghdr, &user_space, flags)?;
 
