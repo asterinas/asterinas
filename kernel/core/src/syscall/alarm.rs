@@ -24,6 +24,7 @@ pub(super) fn sys_alarm(seconds: u32, ctx: &Context) -> Result<SyscallReturn> {
         remaining_secs += 1;
     }
 
+    timer_guard.set_interval(Duration::ZERO);
     if seconds == 0 {
         // Clear previous timer
         timer_guard.cancel();
