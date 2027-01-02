@@ -3,16 +3,22 @@
 //! Handle address-related requests.
 
 use alloc::borrow::ToOwned;
-use core::{net::IpAddr, num::NonZeroU32};
+use core::{
+    net::{IpAddr, Ipv4Addr},
+    num::NonZeroU32,
+};
 
-use aster_bigtcp::{iface::InterfaceFlags, wire::IpCidr};
+use aster_bigtcp::{
+    iface::InterfaceFlags,
+    wire::{IpCidr, Ipv4Cidr},
+};
 
 use super::util::{self, ResponseMode};
 use crate::{
     net::{
         iface::{Iface, iter_all_ifaces},
         socket::netlink::{
-            message::{CMsgSegHdr, CSegmentType, GetRequestFlags, SegHdrCommonFlags},
+            message::{CMsgSegHdr, CSegmentType, ErrorSegment, GetRequestFlags, SegHdrCommonFlags},
             route::message::{
                 AddrAttr, AddrAttrClass, AddrMessageFlags, AddrProtocol, AddrSegment, CIfaddrMsg,
                 RtScope, RtnlSegment,
@@ -77,6 +83,96 @@ pub(super) fn do_get_addr(
     );
 
     Ok(response_segments)
+}
+
+/// Handles a `RTM_NEWADDR` request for an IPv4 address.
+///
+/// Linux semantics implemented here (subset):
+/// - the address comes from `IFA_LOCAL`, falling back to `IFA_ADDRESS`;
+/// - `NLM_F_EXCL` with an already-existing address fails with `EEXIST`;
+/// - on success the reply is an ACK (`NLMSG_ERROR` with error 0), as Linux sends
+///   for NEWADDR when the request includes the ACK flag (busybox/ip always does).
+///
+/// Limitations (documented, not hidden):
+/// - IPv4 only; IPv6 addresses fail with `EAFNOSUPPORT`.
+/// - The iface model keeps a single IPv4 CIDR (see the FIXME in aster-bigtcp), so
+///   adding an address replaces the previous IPv4 CIDR instead of appending.
+pub(super) fn do_new_addr(request_segment: &AddrSegment) -> Result<Vec<RtnlSegment>> {
+    let body = request_segment.body();
+    let header = request_segment.header();
+
+    if body.family == CSocketAddrFamily::AF_INET6 as u8 {
+        return Err(errno!(EAFNOSUPPORT, "only IPv4 addresses are supported"));
+    }
+    if body.family != CSocketAddrFamily::AF_INET as u8
+        && body.family != CSocketAddrFamily::AF_UNSPEC as u8
+    {
+        return Err(errno!(EAFNOSUPPORT, "unsupported address family"));
+    }
+    if body.prefix_len > 32 {
+        return Err(errno!(EINVAL, "invalid IPv4 prefix length"));
+    }
+
+    let mut local_ipv4: Option<Ipv4Addr> = None;
+    let mut address_ipv4: Option<Ipv4Addr> = None;
+    let mut label: Option<CString> = None;
+    for attr in request_segment.attrs() {
+        match attr {
+            AddrAttr::Local(IpAddr::V4(addr)) => local_ipv4 = Some(*addr),
+            AddrAttr::Address(IpAddr::V4(addr)) => address_ipv4 = Some(*addr),
+            AddrAttr::Local(_) | AddrAttr::Address(_) => {
+                return Err(errno!(EAFNOSUPPORT, "only IPv4 addresses are supported"));
+            }
+            AddrAttr::Label(name) => label = Some(name.clone()),
+            _ => {}
+        }
+    }
+    let address = local_ipv4
+        .or(address_ipv4)
+        .ok_or_else(|| errno!(EINVAL, "NEWADDR without a local IPv4 address"))?;
+
+    let iface = iter_all_ifaces()
+        .find(|iface| {
+            if body.index != 0 {
+                iface.index() == body.index
+            } else if let Some(label) = &label {
+                iface.name().as_cstr() == label.as_c_str()
+            } else {
+                false
+            }
+        })
+        .ok_or_else(|| errno!(ENODEV, "the interface does not exist"))?;
+
+    let prefix_len = if body.prefix_len == 0 {
+        32
+    } else {
+        body.prefix_len
+    };
+    let octets = address.octets();
+    let cidr = Ipv4Cidr::new(
+        aster_bigtcp::wire::Ipv4Address::new(octets[0], octets[1], octets[2], octets[3]),
+        prefix_len,
+    );
+
+    const NLM_F_EXCL: u16 = 0x0200;
+    if iface.ipv4_cidr() == Some(cidr) {
+        if header.flags & NLM_F_EXCL != 0 {
+            return Err(errno!(EEXIST, "address already exists"));
+        }
+        return Ok(ack_new_addr(header));
+    }
+
+    if !iface.set_ipv4_cidr(cidr) {
+        return Err(errno!(ENOSPC, "could not install the IPv4 CIDR"));
+    }
+    Ok(ack_new_addr(header))
+}
+
+fn ack_new_addr(request_header: &CMsgSegHdr) -> Vec<RtnlSegment> {
+    vec![RtnlSegment::Error(ErrorSegment::new_from_request(
+        request_header,
+        None,
+    ))]
 }
 
 fn validate_getaddr_request(request_segment: &AddrSegment, strict_check: bool) -> Result<()> {

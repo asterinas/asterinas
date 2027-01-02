@@ -93,6 +93,14 @@ impl<E: Ext> dyn Iface<E> {
         self.common().ipv6_cidr()
     }
 
+    /// Replaces the IPv4 CIDR of the iface.
+    ///
+    /// Returns `false` if the new CIDR could not be installed (e.g. the smoltcp
+    /// address list is full). See the FIXME above about the single-CIDR model.
+    pub fn set_ipv4_cidr(&self, cidr: Ipv4Cidr) -> bool {
+        self.common().set_ipv4_cidr(cidr)
+    }
+
     /// Gets the IPv4 broadcast address of the iface, if any.
     ///
     /// IPv6 does not define broadcast addresses and uses multicast instead.
