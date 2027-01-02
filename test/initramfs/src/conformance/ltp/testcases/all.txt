@@ -275,8 +275,8 @@ posix_fadvise02
 posix_fadvise02_64
 posix_fadvise03
 posix_fadvise03_64
-# posix_fadvise04
-# posix_fadvise04_64
+posix_fadvise04
+posix_fadvise04_64
 
 fchdir01
 fchdir02
