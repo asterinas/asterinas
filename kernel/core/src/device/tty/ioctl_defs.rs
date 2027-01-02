@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::termio::{CTermios, CTermios2, CWinSize};
+use super::termio::{CTermio, CTermios, CTermios2, CWinSize};
 use crate::{
     ioc,
     util::ioctl::{InData, OutData},
@@ -12,6 +12,8 @@ pub(crate) type GetTermios       = ioc!(TCGETS,     0x5401,     OutData<CTermios
 pub(crate) type SetTermios       = ioc!(TCSETS,     0x5402,     InData<CTermios>);
 pub(crate) type SetTermiosWait   = ioc!(TCSETSW,    0x5403,     InData<CTermios>);
 pub(crate) type SetTermiosFlush  = ioc!(TCSETSF,    0x5404,     InData<CTermios>);
+
+pub(crate) type GetTermio        = ioc!(TCGETA,     0x5405,     OutData<CTermio>);
 
 pub(crate) type GetTermios2      = ioc!(TCGETS2,    b'T', 0x2A, OutData<CTermios2>);
 pub(crate) type SetTermios2      = ioc!(TCSETS2,    b'T', 0x2B, InData<CTermios2>);
