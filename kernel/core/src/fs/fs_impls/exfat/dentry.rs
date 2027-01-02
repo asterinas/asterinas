@@ -262,7 +262,7 @@ impl ExfatDentrySet {
             flags: FatChainFlags::FAT_CHAIN_NOT_IN_USE.bits(),
             reserved1: 0,
             name_len: name.0.len() as u8,
-            name_hash: name.checksum(),
+            name_hash: name.checksum(&fs.upcase_table())?,
             reserved2: 0,
             valid_size: 0,
             reserved3: 0,
@@ -397,11 +397,9 @@ impl ExfatDentrySet {
             })
             .collect();
 
-        let name = ExfatName::from_name_dentries(&name_dentries, upcase_table)?;
-        if name.checksum() != self.get_stream_dentry().name_hash {
-            return Err(errno!(EINVAL, "name hash mismatched"));
-        }
-        Ok(name)
+        // Do not reject a wrong name hash. It only speeds up lookups, `verify_checksum` already covers
+        // the name, and older kernels wrote hashes of names that were not up-cased.
+        ExfatName::from_name_dentries(&name_dentries, upcase_table)
     }
 
     /// Name dentries are not permitted to modify. We should create a new dentry set for renaming.
@@ -686,14 +684,16 @@ impl ExfatName {
         }
     }
 
-    pub(crate) fn checksum(&self) -> u16 {
-        let bytes = self
-            .0
+    /// Computes the name hash, which exFAT defines over the up-cased name.
+    pub(crate) fn checksum(&self, upcase_table: &SpinLock<ExfatUpcaseTable>) -> Result<u16> {
+        let mut upcased_name = self.0.clone();
+        upcase_table.lock().slice_to_upcase(&mut upcased_name)?;
+        let bytes = upcased_name
             .iter()
             .flat_map(|character| character.to_le_bytes())
             .collect::<Vec<u8>>();
         const EMPTY_RANGE: Range<usize> = 0..0;
-        calc_checksum_16(&bytes, EMPTY_RANGE, 0)
+        Ok(calc_checksum_16(&bytes, EMPTY_RANGE, 0))
     }
 
     pub(crate) fn from_str(
