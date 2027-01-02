@@ -259,7 +259,7 @@ impl ExfatDentrySet {
 
         let stream_dentry = ExfatDentry::Stream(ExfatStreamDentry {
             dentry_type: EXFAT_STREAM,
-            flags: FatChainFlags::FAT_CHAIN_NOT_IN_USE.bits(),
+            flags: FatChainFlags::ALLOC_POSSIBLE.bits(),
             reserved1: 0,
             name_len: name.0.len() as u8,
             name_hash: name.checksum(),

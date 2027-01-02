@@ -372,6 +372,11 @@ impl ClusterAllocator for ExfatChain {
         }
 
         self.num_clusters -= drop_num;
+        if self.num_clusters == 0 {
+            // exFAT requires an empty chain to have no first cluster and no `NoFatChain` flag.
+            self.current = 0;
+            self.flags = FatChainFlags::ALLOC_POSSIBLE;
+        }
 
         Ok(())
     }
