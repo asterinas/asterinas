@@ -88,4 +88,5 @@ fi
 ./pidfd
 ./pidfd_getfd
 ./set_tid_address
+./futex_clock_realtime
 ./wait4

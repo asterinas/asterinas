@@ -76,6 +76,15 @@ pub(super) fn sys_futex(
         )))
     };
 
+    if futex_flags.contains(FutexFlags::FUTEX_CLOCK_REALTIME)
+        && !matches!(futex_op, FutexOp::FUTEX_WAIT | FutexOp::FUTEX_WAIT_BITSET)
+    {
+        return Err(errno!(
+            ENOSYS,
+            "FUTEX_CLOCK_REALTIME is not supported for this futex op"
+        ));
+    }
+
     let visibility = FutexVisibility::from(futex_flags);
     let res = match futex_op {
         FutexOp::FUTEX_WAIT => {
