@@ -6,7 +6,7 @@ use bitflags::bitflags;
 bitflags! {
     /// Flags passed to socket send operations.
     #[derive(Clone, Copy, Debug)]
-    pub(crate) struct SendFlags: i32 {
+    pub struct SendFlags: i32 {
         const MSG_OOB       = 0x1;
         const MSG_DONTROUTE = 0x4;
         const MSG_PROBE     = 0x10;
@@ -35,7 +35,7 @@ impl SendFlags {
 bitflags! {
     /// Flags passed to or returned from socket receive operations.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(crate) struct RecvFlags: i32 {
+    pub struct RecvFlags: i32 {
         const MSG_OOB          = SendFlags::MSG_OOB.bits();
         const MSG_PEEK         = 0x2;
         const MSG_CTRUNC       = 0x8;

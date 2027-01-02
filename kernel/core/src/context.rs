@@ -46,6 +46,7 @@ pub struct CurrentUserSpace<'a>(Ref<'a, Option<VmarHandle>>);
 ///
 /// This is slower than [`Context::user_space`]. Don't use this getter
 /// If you get the access to the [`Context`].
+#[macro_export]
 macro_rules! current_userspace {
     () => {
         $crate::context::CurrentUserSpace::new(
@@ -57,7 +58,7 @@ macro_rules! current_userspace {
     };
 }
 
-pub(crate) use current_userspace;
+pub use current_userspace;
 
 impl<'a> CurrentUserSpace<'a> {
     /// Creates a new `CurrentUserSpace` from the current task.
@@ -66,7 +67,7 @@ impl<'a> CurrentUserSpace<'a> {
     ///
     /// Otherwise, you can use the `current_userspace` macro
     /// to obtain an instance of `CurrentUserSpace` if it will only be used once.
-    pub(crate) fn new(thread_local: &'a ThreadLocal) -> Self {
+    pub fn new(thread_local: &'a ThreadLocal) -> Self {
         let vmar_ref = thread_local.vmar().borrow();
         Self(vmar_ref)
     }
@@ -76,12 +77,12 @@ impl<'a> CurrentUserSpace<'a> {
     /// # Panics
     ///
     /// This method will panic if the current process has cleared its `Vmar`.
-    pub(crate) fn vmar(&self) -> &Vmar {
+    pub fn vmar(&self) -> &Vmar {
         self.0.as_ref().unwrap()
     }
 
     /// Takes a snapshot of the current VMAR identity.
-    pub(crate) fn vmar_snapshot(&self) -> VmarSnapshot {
+    pub fn vmar_snapshot(&self) -> VmarSnapshot {
         VmarSnapshot::from(self.0.as_ref().unwrap().clone_weak())
     }
 
@@ -110,7 +111,7 @@ impl<'a> CurrentUserSpace<'a> {
     /// Creates a writer to write data into the user space of the current task.
     ///
     /// Returns `Err` if `vaddr` and `len` do not represent a user space memory range.
-    pub(crate) fn writer(&self, vaddr: Vaddr, len: usize) -> Result<VmWriter<'_, Fallible>> {
+    pub fn writer(&self, vaddr: Vaddr, len: usize) -> Result<VmWriter<'_, Fallible>> {
         // Do NOT attempt to call `check_vaddr_lowerbound` here.
         // See the comments in the `reader` method.
         Ok(self.vmar().vm_space().writer(vaddr, len)?)
@@ -293,10 +294,11 @@ macro_rules! current {
 /// called directly in unit tests, consider using [`Thread::current`] instead.
 ///
 /// [`Thread::current`]: crate::thread::Thread::current
+#[macro_export]
 macro_rules! current_thread {
     () => {
         $crate::thread::Thread::current().expect("the current task is not associated with a thread")
     };
 }
 
-pub(crate) use current_thread;
+pub use current_thread;

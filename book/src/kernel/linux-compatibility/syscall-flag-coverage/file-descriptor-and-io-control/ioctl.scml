@@ -20,6 +20,10 @@ socket_ops = SIOCGIFNAME | SIOCGIFCONF | SIOCGIFFLAGS |
              SIOCGIFMETRIC | SIOCGIFMTU | SIOCGIFHWADDR |
              SIOCGIFINDEX | SIOCGIFTXQLEN | SIOCGIFADDR |
              SIOCGIFDSTADDR | SIOCGIFBRDADDR | SIOCGIFNETMASK;
+kvm_system_ops = KVM_GET_API_VERSION | KVM_CREATE_VM | KVM_CHECK_EXTENSION |
+                 KVM_GET_VCPU_MMAP_SIZE | KVM_GET_SUPPORTED_CPUID;
+kvm_vm_ops = KVM_CHECK_EXTENSION | KVM_CREATE_VCPU | KVM_SET_USER_MEMORY_REGION;
+kvm_vcpu_ops = KVM_RUN | KVM_GET_REGS | KVM_SET_REGS | KVM_GET_SREGS | KVM_SET_SREGS;
 
 // Control file descriptor flags and I/O modes
 ioctl(fd, op = FIONCLEX | FIOCLEX | FIONBIO | FIOASYNC, ..);
@@ -54,3 +58,12 @@ ioctl(fd, op = TDX_CMD_GET_REPORT0, ..);
 
 // Control socket and network interface settings
 ioctl(fd, op = <socket_ops>, ..);
+
+// Control Kernel-based Virtual Machine (KVM)
+ioctl(fd, op = <kvm_system_ops>, ..);
+
+// Control KVM virtual machines via VM file descriptors
+ioctl(fd, op = <kvm_vm_ops>, ..);
+
+// Control KVM virtual CPUs via vCPU file descriptors
+ioctl(fd, op = <kvm_vcpu_ops>, ..);

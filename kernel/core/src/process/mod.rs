@@ -40,7 +40,8 @@ pub(crate) use process::{
     spawn_init_process,
 };
 pub(crate) use process_filter::ProcessFilter;
-pub(crate) use process_vm::{INIT_STACK_SIZE, LockedHeap, ProcessVm, VmarSnapshot};
+pub use process_vm::VmarSnapshot;
+pub(crate) use process_vm::{INIT_STACK_SIZE, LockedHeap, ProcessVm};
 pub(crate) use program_loader::{ShebangScriptPath, UndetectedExecutable};
 pub(crate) use rlimit::ResourceType;
 pub(crate) use stats::collect_process_creation_count;

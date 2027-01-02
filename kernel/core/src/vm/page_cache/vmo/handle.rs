@@ -23,7 +23,7 @@ impl VmoHandle {
     }
 
     /// Clones a new handle that owns the same VMO's page contents.
-    pub(crate) fn clone_handle(&self) -> Self {
+    pub fn clone_handle(&self) -> Self {
         let vmo = self.0.clone();
         // Clone the Arc first: its overflow protection also bounds the number
         // of handles, since every handle owns one strong reference.

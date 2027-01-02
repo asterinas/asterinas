@@ -45,9 +45,10 @@ pub(crate) use exit::{do_exit, do_exit_group};
 pub(crate) use personality::Personality;
 pub use posix_thread_ext::AsPosixThread;
 pub(crate) use robust_list::RobustListHead;
+pub(crate) use thread_local::FileTableRefMut;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use thread_local::SuppUserContext;
-pub(crate) use thread_local::{AsThreadLocal, FileTableRefMut, ThreadLocal};
+pub use thread_local::{AsThreadLocal, FileTableRef, ThreadLocal};
 
 pub struct PosixThread {
     // Immutable part

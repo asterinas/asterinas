@@ -14,7 +14,7 @@ use crate::{net::socket::util::SocketAddr, prelude::*};
 /// The address contains the port number for unicast
 /// and the group IDs for multicast.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct NetlinkSocketAddr {
+pub struct NetlinkSocketAddr {
     port: PortNum,
     groups: GroupIdSet,
 }

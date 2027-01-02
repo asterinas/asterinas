@@ -180,7 +180,7 @@ pub(crate) type CachePage = Frame<Link<CachePageMeta>>;
 
 /// Metadata for a page in the page cache.
 #[derive(Debug)]
-pub(crate) struct CachePageMeta {
+pub struct CachePageMeta {
     /// A weak reference to the owning VMO for locating and reclaiming this page.
     owner: Weak<Vmo>,
     /// The immutable index of this page in the owning VMO, measured in pages.

@@ -19,8 +19,5 @@ pub(super) fn init() {
 pub use self::{
     context::{GuestContext, VcpuArchState},
     exit::{GuestExitInfo, VmxExitReason},
-    types::{
-        GuestInterrupt, GuestTimerInstant, VcpuDescTable, VcpuMsrs, VcpuRegs, VcpuSegment,
-        VcpuSregs,
-    },
+    types::{GuestTimerInstant, VcpuDescTable, VcpuMsrs, VcpuRegs, VcpuSegment, VcpuSregs},
 };

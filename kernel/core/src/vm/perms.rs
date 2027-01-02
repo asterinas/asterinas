@@ -10,7 +10,7 @@ bitflags! {
     /// The memory access permissions of memory mappings.
     // NOTE: `check` hardcodes `MAY_READ >> 3 == READ`, and so for r/w/x bits.
     #[derive(Clone, Copy, Debug, PartialEq)]
-    pub(crate) struct VmPerms: u32 {
+    pub struct VmPerms: u32 {
         /// Readable.
         const READ          = 1 << 0;
         /// Writable.
