@@ -47,9 +47,18 @@ impl SigDispositions {
         Ok(core::mem::replace(&mut self.map[idx], sa))
     }
 
-    pub(crate) fn set_default(&mut self, num: SigNum) {
+    /// Resets the handler of `num` to the default action, keeping its flags.
+    ///
+    /// Linux does this when a handler installed with `SA_RESETHAND` has run:
+    /// only `sa_handler` becomes `SIG_DFL`, while `sa_flags` stay readable
+    /// through `sigaction()`.
+    pub(crate) fn reset_handler(&mut self, num: SigNum) {
         let idx = Self::num_to_idx(num);
-        self.map[idx] = SigAction::Dfl;
+        let flags = match self.map[idx] {
+            SigAction::User { flags, .. } => flags,
+            _ => SigActionFlags::empty(),
+        };
+        self.map[idx] = SigAction::DflWithFlags(flags);
     }
 
     /// man 7 signal:
@@ -58,7 +67,9 @@ impl SigDispositions {
     /// This function should be used when execve.
     pub(crate) fn inherit(&mut self) {
         for sigaction in &mut self.map {
-            if let SigAction::User { .. } = sigaction {
+            // Linux resets every disposition except an ignored one to the default
+            // action with empty flags when a new program is executed.
+            if !matches!(sigaction, SigAction::Ign) {
                 *sigaction = SigAction::Dfl;
             }
         }

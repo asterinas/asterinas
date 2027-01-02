@@ -14,6 +14,11 @@ use crate::prelude::*;
 pub(crate) enum SigAction {
     #[default]
     Dfl, // Default action
+    /// The default action, but with the flags of the handler that just ran.
+    ///
+    /// Linux resets only `sa_handler` after a `SA_RESETHAND` handler runs and
+    /// keeps `sa_flags`.
+    DflWithFlags(SigActionFlags),
     Ign, // Ignore this signal
     User {
         // User-given handler
@@ -53,6 +58,13 @@ impl SigAction {
                 mask: 0,
                 ..Default::default()
             },
+            SigAction::DflWithFlags(flags) => sigaction_t {
+                handler_ptr: SIG_DFL,
+                flags: flags.as_u32(),
+                restorer_ptr: 0,
+                mask: 0,
+                ..Default::default()
+            },
             SigAction::Ign => sigaction_t {
                 handler_ptr: SIG_IGN,
                 flags: 0,
@@ -82,7 +94,7 @@ impl SigAction {
     ///  * the signal action is default and the default action is to ignore the signals.
     pub(crate) fn will_ignore(&self, signum: SigNum) -> bool {
         match self {
-            SigAction::Dfl => {
+            SigAction::Dfl | SigAction::DflWithFlags(_) => {
                 let default_action = SigDefaultAction::from_signum(signum);
                 matches!(default_action, SigDefaultAction::Ign)
             }

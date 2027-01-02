@@ -402,7 +402,7 @@ fn signal_disposition_masks(process: &Process) -> (u64, u64) {
 
         let bit = u64::from(SigMask::from(sig_num));
         match sig_action {
-            SigAction::Dfl => {}
+            SigAction::Dfl | SigAction::DflWithFlags(_) => {}
             // `sigignore` tracks explicitly ignored signals, while `sigcatch` tracks
             // signals with user-registered handlers.
             SigAction::Ign => ignored |= bit,

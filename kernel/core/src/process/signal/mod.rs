@@ -140,7 +140,7 @@ pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
                 // Reference: <https://elixir.bootlin.com/linux/v6.0.9/source/kernel/signal.c#L2761>.
                 let sig_dispositions = ctx.process.sig_dispositions().lock();
                 let mut sig_dispositions = sig_dispositions.lock();
-                sig_dispositions.set_default(sig_num);
+                sig_dispositions.reset_handler(sig_num);
             }
 
             if let Some(orig_syscall_ret) = syscall_restart
@@ -181,12 +181,12 @@ pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
                 do_exit_group(TermStatus::Killed(SIGSEGV), ctx, user_ctx);
             }
         }
-        SigAction::Dfl if ctx.process.is_init_process() => {
+        SigAction::Dfl | SigAction::DflWithFlags(_) if ctx.process.is_init_process() => {
             // From Linux man pages "kill(2)":
             // "The only signals that can be sent to process ID 1, the init process, are those for
             // which init has explicitly installed signal handlers."
         }
-        SigAction::Dfl => {
+        SigAction::Dfl | SigAction::DflWithFlags(_) => {
             let sig_default_action = SigDefaultAction::from_signum(sig_num);
             debug!("sig_default_action = {:?}", sig_default_action);
 
