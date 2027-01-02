@@ -132,6 +132,8 @@ bitflags! {
         const ST_NOEXEC      = 1 << 3;
         /// Writes are synced at once.
         const ST_SYNCHRONOUS = 1 << 4;
+        /// The kernel always sets this bit to indicate that `f_flags` is valid.
+        const ST_VALID = 1 << 5;
         /// Allow mandatory locks on an FS.
         const ST_MANDLOCK    = 1 << 6;
         /// Do not update access times.
@@ -154,6 +156,9 @@ impl StatfsFlags {
         // `PerMountFlags` and `FsFlags`, so we need to populate them manually.
         // These manually added bits do not exist in `PerMountFlags` or `FsFlags`,
         // so they will not be populated incorrectly before.
+        // `ST_VALID` is unconditionally set by Linux in `calculate_f_flags`,
+        // so it must always be present in the user-visible `f_flags`.
+        statfs_flags |= StatfsFlags::ST_VALID;
         if per_mount_flags.contains(PerMountFlags::NOSYMFOLLOW) {
             statfs_flags |= StatfsFlags::ST_NOSYMFOLLOW;
         }
