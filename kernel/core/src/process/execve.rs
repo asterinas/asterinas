@@ -19,8 +19,8 @@ use crate::{
         credentials::{ExecCred, FileCapabilities},
         pid_table,
         posix_thread::{
-            AsPosixThread, ContextPthreadAdminApi, ThreadLocal, ThreadName, ptrace::PtraceEvent,
-            sigkill_other_threads,
+            self, AsPosixThread, ContextPthreadAdminApi, ThreadLocal, ThreadName,
+            ptrace::PtraceEvent, sigkill_other_threads,
         },
         process_vm::{MAX_LEN_STRING_ARG, MAX_NR_STRING_ARGS, ProcessVm},
         program_loader::{ProgramToLoad, UndetectedExecutable, elf::ElfLoadInfo},
@@ -199,10 +199,16 @@ fn do_execve_no_return(
         ..
     } = ctx;
 
-    // Wait for all other threads to terminate,
-    // then promote the current thread to be the process's main thread if necessary.
+    // Wait for all other threads to terminate, promote the current thread to be
+    // the process's main thread if necessary, and then wake any robust futexes
+    // registered in the old address space.
+    //
+    // On Linux, a non-main thread calling `execve` assumes the process PID before
+    // the old address space is released and its robust futex list is walked, so
+    // cleanup matches entries owned by the promoted TID (the process PID).
     wait_other_threads_exit(ctx)?;
     make_current_main_thread(ctx);
+    posix_thread::wake_robust_list(posix_thread, thread_local);
 
     // Activate the new VMAR in the current context and apply file-capability changes,
     // while holding the process VMAR lock.
@@ -214,8 +220,7 @@ fn do_execve_no_return(
     drop(old_vmar);
 
     // After the program has been successfully loaded, the virtual memory of the current process
-    // is initialized. Hence, it is necessary to clear the previously recorded robust list.
-    *thread_local.robust_list().borrow_mut() = None;
+    // is initialized. Hence, it is necessary to clear `clear_child_tid`.
     thread_local.clear_child_tid().set(0);
 
     // Set up the CPU context.
