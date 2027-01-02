@@ -154,6 +154,35 @@ FN_TEST(ftruncate_large)
 }
 END_TEST()
 
+FN_TEST(ftruncate_append)
+{
+	char path[] = "/tmp/ftruncate-append-XXXXXX";
+	char buf[4];
+	int append_fd, read_fd;
+
+	read_fd = CHECK(mkstemp(path));
+	append_fd = CHECK(open(path, O_WRONLY | O_APPEND));
+
+	TEST_SUCC(write(append_fd, "abcd", 4));
+
+	// `O_APPEND` only affects where writes go, so `ftruncate` is allowed.
+	TEST_SUCC(ftruncate(append_fd, 2));
+	TEST_RES(lseek(read_fd, 0, SEEK_END), _ret == 2);
+	TEST_SUCC(ftruncate(append_fd, 6));
+	TEST_RES(lseek(read_fd, 0, SEEK_END), _ret == 6);
+	TEST_SUCC(ftruncate(append_fd, 0));
+
+	// A write after the truncation still lands at the end of the file.
+	TEST_SUCC(write(append_fd, "xy", 2));
+	TEST_RES(pread(read_fd, buf, sizeof(buf), 0),
+		 _ret == 2 && buf[0] == 'x' && buf[1] == 'y');
+
+	TEST_SUCC(close(append_fd));
+	TEST_SUCC(close(read_fd));
+	TEST_SUCC(unlink(path));
+}
+END_TEST()
+
 FN_SETUP(cleanup)
 {
 	CHECK(close(fd));
