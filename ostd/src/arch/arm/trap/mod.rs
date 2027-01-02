@@ -53,7 +53,15 @@ extern "C" fn trap_handler(f: &mut TrapFrame) {
 
     let trap = CpuTrap::new(f.trap_num);
     match trap {
-        Some(CpuTrap::Exception(data_abort @ CpuException::DataAbort { address, .. })) => {
+        // Only translation, access flag, and permission faults are page faults
+        // that can be resolved by the user page fault handler or `ExTable`.
+        Some(CpuTrap::Exception(
+            data_abort @ CpuException::DataAbort {
+                address,
+                fault_status: 0b000100..=0b001111 | 0b101011,
+                ..
+            },
+        )) => {
             enable_local_if(was_irq_enabled);
             crate::mm::fault::handle_user_page_fault(f, &data_abort, address);
             disable_local_if(was_irq_enabled);

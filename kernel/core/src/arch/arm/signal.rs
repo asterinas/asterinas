@@ -30,11 +30,31 @@ impl ToFaultSignal for CpuException {
             | CpuException::FpuInstruction
             | CpuException::IllegalState
             | CpuException::SystemInstruction => (SIGILL, ILL_ILLOPC, Some(elr)),
-            CpuException::InstructionAbort { address }
-            | CpuException::DataAbort { address, .. } => {
-                // FIXME: Derive the signal number and code from the error code.
+            CpuException::InstructionAbort {
+                address,
+                fault_status,
+            }
+            | CpuException::DataAbort {
+                address,
+                fault_status,
+                ..
+            } => {
+                // Derive the signal number and code from IFSC/DFSC (`ESR_EL1[5:0]`).
                 // See <https://elixir.bootlin.com/linux/v7.0/source/arch/arm64/mm/fault.c#L861>.
-                (SIGSEGV, SEGV_MAPERR, Some(*address as u64))
+                match fault_status {
+                    // Translation faults (levels 0..=3 and level -1).
+                    0b000100..=0b000111 | 0b101011 => (SIGSEGV, SEGV_MAPERR, Some(*address as u64)),
+                    // Access flag faults and permission faults (levels 0..=3).
+                    // FIXME: Report `SEGV_MAPERR` when the faulting address is outside any
+                    // user mapping (e.g., kernel addresses accessed from EL0).
+                    0b001000..=0b001111 => (SIGSEGV, SEGV_ACCERR, Some(*address as u64)),
+                    // Synchronous external abort, parity/ECC error, and unsupported exclusive.
+                    0b010000 | 0b011000 | 0b110101 => (SIGBUS, BUS_OBJERR, Some(*address as u64)),
+                    // Alignment fault.
+                    0b100001 => (SIGBUS, BUS_ADRALN, Some(*address as u64)),
+                    // Address size faults, translation table walk aborts, and unknown codes.
+                    _ => (SIGKILL, SI_KERNEL, None),
+                }
             }
             CpuException::PcAlignmentFault => (SIGBUS, BUS_ADRALN, Some(elr)),
             CpuException::SpAlignmentFault => {
