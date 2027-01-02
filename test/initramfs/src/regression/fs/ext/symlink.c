@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "../../common/test.h"
@@ -110,6 +111,33 @@ FN_TEST(readlink_regular_file_einval)
 	TEST_ERRNO(readlink(file, buf, sizeof(buf)), EINVAL);
 
 	TEST_SUCC(unlink(file));
+}
+END_TEST()
+
+FN_TEST(readlink_negative_bufsiz_einval)
+{
+	const char *link = BASE_DIR "/negative_bufsiz_link";
+	const char *target = BASE_DIR "/negative_bufsiz_target";
+	char buf[PATH_MAX];
+
+	unlink(link);
+	TEST_SUCC(symlink(target, link));
+
+#ifdef SYS_readlink
+	TEST(syscall(SYS_readlink, link, buf, -1L), EINVAL, _ret == -1);
+	TEST(syscall(SYS_readlink, link, buf, (long)INT_MIN), EINVAL,
+	     _ret == -1);
+	TEST(syscall(SYS_readlink, link, buf, 0x100000000L), EINVAL,
+	     _ret == -1);
+#endif
+	TEST(syscall(SYS_readlinkat, AT_FDCWD, link, buf, -1L), EINVAL,
+	     _ret == -1);
+	TEST(syscall(SYS_readlinkat, AT_FDCWD, link, buf, (long)INT_MIN),
+	     EINVAL, _ret == -1);
+	TEST(syscall(SYS_readlinkat, AT_FDCWD, link, buf, 0x100000000L), EINVAL,
+	     _ret == -1);
+
+	TEST_SUCC(unlink(link));
 }
 END_TEST()
 
