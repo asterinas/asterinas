@@ -819,7 +819,7 @@ listxattr03
 # llistxattr02
 llistxattr03
 
-# llseek01
+llseek01
 llseek02
 llseek03
 
@@ -1555,7 +1555,7 @@ setreuid06
 setreuid07
 # setreuid07_16
 
-# setrlimit01
+setrlimit01
 setrlimit02
 setrlimit03
 setrlimit04
