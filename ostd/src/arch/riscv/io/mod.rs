@@ -4,9 +4,15 @@
 
 use alloc::vec::Vec;
 
-use crate::{boot::memory_region::MemoryRegionType, io::IoMemAllocatorBuilder};
+use crate::{
+    boot::memory_region::MemoryRegionType, bootstrap::Condition, io::IoMemAllocatorBuilder,
+    irq::IRQ_CHIP_READY,
+};
 
 pub(crate) mod io_mem;
+
+/// The conditions that hold after system devices have reserved their I/O memory.
+pub(crate) const SYSTEM_DEVICES_READY: &[Condition] = &[IRQ_CHIP_READY];
 
 /// Initializes the allocatable MMIO area based on the RISC-V memory
 /// distribution map.
@@ -20,7 +26,7 @@ pub(crate) mod io_mem;
 ///    bootstrapping processor.
 /// 2. This function must be called after the kernel page table is activated on
 ///    the bootstrapping processor.
-pub(super) unsafe fn construct_io_mem_allocator_builder() -> IoMemAllocatorBuilder {
+pub(crate) unsafe fn construct_io_mem_allocator_builder() -> IoMemAllocatorBuilder {
     let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
     let reserved_filter = regions.iter().filter(|r| {
         r.typ() != MemoryRegionType::Unknown

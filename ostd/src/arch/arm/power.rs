@@ -11,7 +11,8 @@ use core::arch::asm;
 use fdt::node::FdtNode;
 use spin::Once;
 
-use crate::{arch::boot::DEVICE_TREE, power::ExitCode};
+pub(in crate::arch) use self::init::InitPower;
+use crate::power::ExitCode;
 
 #[derive(Debug)]
 enum PsciMethod {
@@ -85,21 +86,43 @@ fn psci_call(func_id: PsciFunc) {
     }
 }
 
-pub(super) fn init() {
-    // Reference: <https://www.kernel.org/doc/Documentation/devicetree/bindings/arm/psci.txt>
-    const FDT_COMPATIBLE: &[&str] = &["arm,psci-0.2", "arm,psci-1.0"];
-
-    let device_tree = DEVICE_TREE.get().unwrap();
-
-    let Some(psci_node) = device_tree.find_compatible(FDT_COMPATIBLE) else {
-        return;
-    };
-    let Some(psci_method) = PsciMethod::parse(&psci_node) else {
-        crate::warn!("PSCI node has an invalid method");
-        return;
+mod init {
+    use super::{PSCI_METHOD, PsciMethod};
+    use crate::{
+        arch::boot::DEVICE_TREE,
+        boot::EARLY_BOOT_INFO_READY,
+        bootstrap::{BootstrapStep, Condition},
+        power::POWER_READY,
     };
 
-    crate::info!("PSCI detected: {:?}", psci_method);
+    /// A step that initializes power management according to the device tree.
+    pub(in crate::arch) struct InitPower;
 
-    PSCI_METHOD.call_once(|| psci_method);
+    // SAFETY: `run_once` sets `PSCI_METHOD`, which is never cleared.
+    unsafe impl BootstrapStep for InitPower {
+        type Output = ();
+
+        const NAME: &'static str = "arch::power::InitPower";
+        const REQUIRED_CONDS: &'static [Condition] = &[EARLY_BOOT_INFO_READY];
+        const WILL_ADD_CONDS: &'static [Condition] = &[POWER_READY];
+
+        unsafe fn run_once(self) {
+            // Reference: <https://www.kernel.org/doc/Documentation/devicetree/bindings/arm/psci.txt>
+            const FDT_COMPATIBLE: &[&str] = &["arm,psci-0.2", "arm,psci-1.0"];
+
+            let device_tree = DEVICE_TREE.get().unwrap();
+
+            let Some(psci_node) = device_tree.find_compatible(FDT_COMPATIBLE) else {
+                return;
+            };
+            let Some(psci_method) = PsciMethod::parse(&psci_node) else {
+                crate::warn!("PSCI node has an invalid method");
+                return;
+            };
+
+            crate::info!("PSCI detected: {:?}", psci_method);
+
+            PSCI_METHOD.call_once(|| psci_method);
+        }
+    }
 }

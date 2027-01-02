@@ -190,6 +190,7 @@ mod current {
 /// The caller must ensure that
 /// 1. We're in the boot context of the BSP and APs have not yet booted.
 /// 2. The number of CPUs is correct.
+/// 3. The CPU-local storage has been initialized for all APs.
 pub(super) unsafe fn init_on_bsp(num_cpus: u32) {
     // SAFETY:
     // 1. We're in the boot context of the BSP.
@@ -199,6 +200,7 @@ pub(super) unsafe fn init_on_bsp(num_cpus: u32) {
     // SAFETY:
     // 1. We're in the boot context of the BSP and APs have not yet booted.
     // 2. The number of CPUs is correct.
+    // 3. The CPU-local storage has been initialized (guaranteed by the caller).
     unsafe { init_num_cpus(num_cpus) };
 }
 
@@ -212,6 +214,8 @@ pub(super) unsafe fn init_on_bsp(num_cpus: u32) {
 /// The caller must ensure that
 /// 1. We're in the boot context of the BSP and APs have not yet booted.
 /// 2. The number of CPUs is correct.
+/// 3. The CPU-local storage has been initialized for all APs. Once the number of CPUs is set,
+///    the [`CpuId`]s of APs can be created, with which the storage can be accessed.
 unsafe fn init_num_cpus(num_cpus: u32) {
     // Thanks to this assertion,
     // it's only legal to call this function to
@@ -219,16 +223,15 @@ unsafe fn init_num_cpus(num_cpus: u32) {
     // to the actual number of CPUs.
     assert!(num_cpus >= 1);
 
-    // SAFETY: It is safe to mutate this global variable because we
-    // are in the boot context.
+    // SAFETY: There are no data races because the caller ensures that
+    // we are on the BSP and no APs have been booted.
     unsafe { NUM_CPUS = num_cpus };
 }
 
 /// Initializes the CPU ID module (the AP part).
 ///
-/// Note that this method will use the BSP's CPU-local storage.
-/// This should be fine
-/// because `crate::cpu::init_on_bsp` must have been invoked before APs boot.
+/// Note that this method will use the AP's CPU-local storage,
+/// which `crate::cpu::InitCpuOnBsp` has allocated before the AP is booted.
 ///
 /// # Safety
 ///

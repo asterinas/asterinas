@@ -108,25 +108,15 @@
 //! Before a backend is registered, messages are printed through the early-boot console.
 
 mod bridge;
+mod init;
 mod level;
 mod logger;
 mod macros;
 
-use self::bridge::LogCrateBridge;
+pub(crate) use self::init::{InitLog, LOG_READY};
 pub use self::{
     level::{Level, LevelFilter},
     logger::{
         __write_log_record, Log, Record, STATIC_MAX_LEVEL, inject_logger, max_level, set_max_level,
     },
 };
-use crate::boot::EarlyCmdline;
-
-/// Initializes the OSTD logging subsystem.
-///
-/// Sets the runtime max level from [`EarlyCmdline::log_level`] and
-/// registers the `log` crate bridge.
-pub(crate) fn init(early_cmdline: &EarlyCmdline) {
-    set_max_level(early_cmdline.log_level);
-    static BRIDGE: LogCrateBridge = LogCrateBridge;
-    let _ = ::log::set_logger(&BRIDGE);
-}

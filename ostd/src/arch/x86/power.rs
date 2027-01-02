@@ -2,6 +2,8 @@
 
 //! Power management.
 
+pub(in crate::arch) use self::init::InitPower;
+
 mod qemu_isa_debug {
     //! The isa-debug-exit device in QEMU.
     //!
@@ -41,21 +43,6 @@ mod qemu_isa_debug {
     }
 }
 
-pub(super) fn init() {
-    use super::cpu::cpuid;
-
-    if !cpuid::query_if_running_in_qemu() {
-        return;
-    }
-
-    // FIXME: We assume that the kernel is running in QEMU with the following QEMU command line
-    // arguments that specify the isa-debug-exit device:
-    // `-device isa-debug-exit,iobase=0xf4,iosize=0x04`.
-    crate::info!("QEMU hypervisor detected, assuming that the isa-debug-exit device exists");
-
-    qemu_isa_debug::init();
-}
-
 /// Attempts to power off the system using an architecture-specific mechanism.
 ///
 /// On x86, this function attempts to power off the system through QEMU's ISA debug-exit device if
@@ -69,4 +56,53 @@ pub fn try_poweroff(code: crate::power::ExitCode) {
 /// On x86, this function currently does nothing and returns.
 pub fn try_restart(_code: crate::power::ExitCode) {
     // TODO: Add an OSTD-level restart mechanism for x86.
+}
+
+mod init {
+    use super::qemu_isa_debug;
+    use crate::{
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        io::IO_ALLOCATORS_READY,
+        irq::TRAP_HANDLING_READY,
+        mm::heap::HEAP_READY,
+        power::POWER_READY,
+    };
+
+    /// A step that initializes power management, which is only supported in QEMU for now.
+    pub(in crate::arch) struct InitPower;
+
+    // SAFETY: `run_once` queries the hypervisor with `cpuid`,
+    // which causes virtualization exceptions in a TDX guest.
+    // It acquires an I/O port, which is never released.
+    unsafe impl BootstrapStep for InitPower {
+        type Output = ();
+
+        const NAME: &'static str = "arch::power::InitPower";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            HEAP_READY,
+            TRAP_HANDLING_READY,
+            IO_ALLOCATORS_READY,
+        ];
+        const WILL_ADD_CONDS: &'static [Condition] = &[POWER_READY];
+
+        unsafe fn run_once(self) {
+            use crate::arch::cpu::cpuid;
+
+            if !cpuid::query_if_running_in_qemu() {
+                return;
+            }
+
+            // FIXME: We assume that the kernel is running in QEMU with the following QEMU command line
+            // arguments that specify the isa-debug-exit device:
+            // `-device isa-debug-exit,iobase=0xf4,iosize=0x04`.
+            crate::info!(
+                "QEMU hypervisor detected, assuming that the isa-debug-exit device exists"
+            );
+
+            qemu_isa_debug::init();
+        }
+    }
 }

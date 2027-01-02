@@ -393,7 +393,8 @@ unsafe extern "sysv64" fn __multiboot_entry(boot_magic: u32, boot_params: u64) -
 
     EARLY_INFO.call_once(|| mb1_info.to_early_boot_info());
 
-    // SAFETY: The safety is guaranteed by the safety preconditions and the fact that we call it
-    // once after setting up necessary resources.
+    // SAFETY: This is called only once because the caller calls us only once. The early boot
+    // information is initialized above. The boot assembly code has activated the boot page table.
+    // It does not enable local IRQs, boot APs, or use CPU-local storage, and neither do we.
     unsafe { start_kernel() };
 }

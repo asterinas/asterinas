@@ -4,6 +4,7 @@
 
 use spin::Once;
 
+pub(in crate::arch) use self::init::{InitIpiOnAp, InitIpiOnBsp, SOFTWARE_IRQ_UNMASKED};
 use crate::{cpu::PinCurrentCpu, error::Error, irq::IrqLine, prelude::Result};
 
 /// Hardware-specific, architecture-dependent CPU ID.
@@ -18,36 +19,6 @@ impl HwCpuId {
 }
 
 pub(in crate::arch) static IPI_IRQ: Once<IrqLine> = Once::new();
-
-/// Initializes the global IPI-related state and local state on the BSP.
-///
-/// # Safety
-///
-/// This function can only be called on the BSP and before any other
-/// IPI-related function is called.
-pub(in crate::arch) unsafe fn init_on_bsp() {
-    let mut irq = IrqLine::alloc().unwrap();
-    // SAFETY: This will be called upon an inter-processor interrupt.
-    irq.on_active(|f| unsafe { crate::smp::do_inter_processor_call(f) });
-    IPI_IRQ.call_once(|| irq);
-
-    // SAFETY: Enabling the software interrupts is safe here because this
-    // function cannot be called when others can perform IPI-related
-    // operations. And it has no side-effects.
-    unsafe { riscv::register::sie::set_ssoft() };
-}
-
-/// Initializes the IPI-related state on this AP.
-///
-/// # Safety
-///
-/// This function can only be called before any other harts can send IPIs to
-/// this application hart.
-pub(in crate::arch) unsafe fn init_on_ap() {
-    // SAFETY: Enabling the software interrupts is safe here due to the same
-    // reasons mentioned in `init_on_bsp`.
-    unsafe { riscv::register::sie::set_ssoft() };
-}
 
 /// Sends a general inter-processor interrupt (IPI) to the specified CPU.
 pub(crate) fn send_ipi(hw_cpu_id: HwCpuId, _guard: &dyn PinCurrentCpu) -> Result<()> {
@@ -70,5 +41,69 @@ pub(crate) fn send_ipi(hw_cpu_id: HwCpuId, _guard: &dyn PinCurrentCpu) -> Result
             ret.error
         );
         Err(Error::IoError)
+    }
+}
+
+mod init {
+    use super::IPI_IRQ;
+    use crate::{
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        irq::{IrqLine, TRAP_HANDLING_READY},
+        mm::heap::HEAP_READY,
+        smp::IPI_LINE_READY,
+    };
+
+    /// Software interrupts are unmasked on the current CPU.
+    pub(in crate::arch) const SOFTWARE_IRQ_UNMASKED: Condition =
+        Condition::per_cpu("arch::irq::ipi::SOFTWARE_IRQ_UNMASKED");
+
+    /// A step that initializes the global IPI-related state and local state on the BSP.
+    pub(in crate::arch) struct InitIpiOnBsp;
+
+    // SAFETY:
+    // 1. `run_once` allocates an IRQ line, which needs the heap.
+    //    It unmasks software interrupts after IPIs can be handled.
+    // 2. It sets `IPI_IRQ`, which is never cleared.
+    unsafe impl BootstrapStep for InitIpiOnBsp {
+        type Output = ();
+
+        const NAME: &'static str = "arch::irq::ipi::InitIpiOnBsp";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            HEAP_READY,
+            TRAP_HANDLING_READY,
+        ];
+        const WILL_ADD_CONDS: &'static [Condition] = &[IPI_LINE_READY, SOFTWARE_IRQ_UNMASKED];
+
+        unsafe fn run_once(self) {
+            let mut irq = IrqLine::alloc().unwrap();
+            // SAFETY: This will be called upon an inter-processor interrupt.
+            irq.on_active(|f| unsafe { crate::smp::do_inter_processor_call(f) });
+            IPI_IRQ.call_once(|| irq);
+
+            // SAFETY: Enabling the software interrupts is safe here because the trap handler
+            // is ready and `IPI_IRQ` is set above. And it has no side-effects.
+            unsafe { riscv::register::sie::set_ssoft() };
+        }
+    }
+
+    /// A step that initializes the IPI-related state on this AP.
+    pub(in crate::arch) struct InitIpiOnAp;
+
+    // SAFETY: `run_once` unmasks software interrupts, so the trap handler and `IPI_IRQ` must be ready.
+    unsafe impl BootstrapStep for InitIpiOnAp {
+        type Output = ();
+
+        const NAME: &'static str = "arch::irq::ipi::InitIpiOnAp";
+        const REQUIRED_CONDS: &'static [Condition] = &[TRAP_HANDLING_READY, IPI_LINE_READY];
+        const WILL_ADD_CONDS: &'static [Condition] = &[SOFTWARE_IRQ_UNMASKED];
+
+        unsafe fn run_once(self) {
+            // SAFETY: Enabling the software interrupts is safe here due to the same
+            // reasons mentioned in `InitIpiOnBsp`.
+            unsafe { riscv::register::sie::set_ssoft() };
+        }
     }
 }

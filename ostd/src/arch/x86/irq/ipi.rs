@@ -4,7 +4,8 @@
 
 use spin::Once;
 
-use crate::{cpu::PinCurrentCpu, irq::IrqLine, prelude::Result, smp};
+pub(in crate::arch) use self::init::InitIpi;
+use crate::{cpu::PinCurrentCpu, irq::IrqLine, prelude::Result};
 
 /// Hardware-specific, architecture-dependent CPU ID.
 ///
@@ -22,14 +23,6 @@ impl HwCpuId {
 }
 
 static IPI_IRQ: Once<IrqLine> = Once::new();
-
-/// Initializes global IPI state.
-pub(in crate::arch) fn init() {
-    let mut irq = IrqLine::alloc().unwrap();
-    // SAFETY: This will be called upon an inter-processor interrupt.
-    irq.on_active(|f| unsafe { smp::do_inter_processor_call(f) });
-    IPI_IRQ.call_once(|| irq);
-}
 
 /// Sends a general inter-processor interrupt (IPI) to the specified CPU.
 pub(crate) fn send_ipi(hw_cpu_id: HwCpuId, guard: &dyn PinCurrentCpu) -> Result<()> {
@@ -49,9 +42,41 @@ pub(crate) fn send_ipi(hw_cpu_id: HwCpuId, guard: &dyn PinCurrentCpu) -> Result<
     );
 
     let apic = apic::get_or_init(guard);
-    // SAFETY: The ICR is valid to generate the request IPI. Generating the
-    // request IPI is safe.
+    // SAFETY: This is a fixed interrupt. Its vector is that of an allocated IRQ line, which all CPUs
+    // can handle: if the destination CPU has not enabled IRQs, the interrupt will stay pending.
     unsafe { apic.send_ipi(icr) };
 
     Ok(())
+}
+
+mod init {
+    use super::IPI_IRQ;
+    use crate::{
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        irq::IrqLine,
+        mm::heap::HEAP_READY,
+        smp::{self, IPI_LINE_READY},
+    };
+
+    /// A step that initializes global IPI state.
+    pub(in crate::arch) struct InitIpi;
+
+    // SAFETY: `run_once` allocates an IRQ line, which needs the heap.
+    // It sets `IPI_IRQ`, which is never cleared.
+    unsafe impl BootstrapStep for InitIpi {
+        type Output = ();
+
+        const NAME: &'static str = "arch::irq::ipi::InitIpi";
+        const REQUIRED_CONDS: &'static [Condition] =
+            &[CPU_FEATURES_ENABLED, CPU_LOCAL_READY, HEAP_READY];
+        const WILL_ADD_CONDS: &'static [Condition] = &[IPI_LINE_READY];
+
+        unsafe fn run_once(self) {
+            let mut irq = IrqLine::alloc().unwrap();
+            // SAFETY: This will be called upon an inter-processor interrupt.
+            irq.on_active(|f| unsafe { smp::do_inter_processor_call(f) });
+            IPI_IRQ.call_once(|| irq);
+        }
+    }
 }

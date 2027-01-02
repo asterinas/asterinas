@@ -240,11 +240,16 @@ unsafe extern "sysv64" fn __linux_boot(params_ptr: *const BootParams) -> ! {
     use crate::boot::{EARLY_INFO, start_kernel};
 
     #[cfg(feature = "cvm_guest")]
-    crate::arch::init_cvm_guest(params);
+    {
+        // SAFETY: This is called only once because the caller calls us only once. The early boot
+        // information is initialized below. The caller ensures that the parameters are correct.
+        unsafe { crate::arch::init_cvm_guest(params) };
+    }
 
     EARLY_INFO.call_once(|| params.to_early_boot_info());
 
-    // SAFETY: The safety is guaranteed by the safety preconditions and the fact that we call it
-    // once after setting up necessary resources.
+    // SAFETY: This is called only once because the caller calls us only once. The early boot
+    // information is initialized above. The boot assembly code has activated the boot page table.
+    // It does not enable local IRQs, boot APs, or use CPU-local storage, and neither do we.
     unsafe { start_kernel() };
 }

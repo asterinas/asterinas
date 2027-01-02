@@ -14,6 +14,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use spin::Once;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+pub(crate) use self::init::IPI_LINE_READY;
+pub(crate) use self::init::{ALL_APS_ONLINE, APS_BOOTED, IPI_SENDER_READY, InitIpiSender};
 use crate::{
     arch::{irq::HwCpuId, trap::TrapFrame},
     cpu::{CpuSet, PinCurrentCpu},
@@ -175,11 +178,59 @@ pub(crate) unsafe fn do_inter_processor_call(_trapframe: &TrapFrame) {
         .store(false, Ordering::Release);
 }
 
-pub(super) fn init() {
-    IPI_SENDER.call_once(|| {
-        let hw_cpu_ids = crate::boot::smp::construct_hw_cpu_id_mapping();
-        IpiSender { hw_cpu_ids }
-    });
+mod init {
+    use super::{IPI_SENDER, IpiSender};
+    use crate::{
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_COUNT_READY, CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        mm::heap::HEAP_READY,
+    };
+
+    /// APs have been booted, so more than one CPU may be running.
+    ///
+    /// This condition also holds if there are no APs to boot.
+    pub(crate) const APS_BOOTED: Condition = Condition::global("smp::APS_BOOTED");
+
+    /// All APs have completed their bootstrap phases and reported their [`HwCpuId`]s.
+    ///
+    /// [`HwCpuId`]: super::HwCpuId
+    pub(crate) const ALL_APS_ONLINE: Condition = Condition::global("smp::ALL_APS_ONLINE");
+
+    /// The IRQ line for inter-processor interrupts is ready, so the interrupts can be handled.
+    #[cfg(any(target_arch = "x86_64", target_arch = "riscv64"))]
+    pub(crate) const IPI_LINE_READY: Condition = Condition::global("smp::IPI_LINE_READY");
+
+    /// [`inter_processor_call`] can be called.
+    ///
+    /// [`inter_processor_call`]: super::inter_processor_call
+    pub(crate) const IPI_SENDER_READY: Condition = Condition::global("smp::IPI_SENDER_READY");
+
+    /// A step that initializes [`IPI_SENDER`].
+    pub(crate) struct InitIpiSender;
+
+    // SAFETY: `run_once` constructs the CPU ID mapping,
+    // which must be done after all APs report their hardware CPU IDs, and stores it on the heap.
+    // It sets `IPI_SENDER`, which is never cleared.
+    unsafe impl BootstrapStep for InitIpiSender {
+        type Output = ();
+
+        const NAME: &'static str = "smp::InitIpiSender";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            CPU_COUNT_READY,
+            HEAP_READY,
+            ALL_APS_ONLINE,
+        ];
+        const WILL_ADD_CONDS: &'static [Condition] = &[IPI_SENDER_READY];
+
+        unsafe fn run_once(self) {
+            IPI_SENDER.call_once(|| {
+                let hw_cpu_ids = crate::boot::smp::construct_hw_cpu_id_mapping();
+                IpiSender { hw_cpu_ids }
+            });
+        }
+    }
 }
 
 #[cfg(ktest)]

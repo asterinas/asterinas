@@ -7,7 +7,7 @@ use core::{
     ptr::NonNull,
 };
 
-use crate::mm::Vaddr;
+use crate::{bootstrap::Condition, mm::Vaddr};
 
 mod slab;
 mod slot;
@@ -18,6 +18,15 @@ pub use self::{
     slot::{HeapSlot, SlotInfo},
     slot_list::SlabSlotList,
 };
+
+/// The global heap allocator is ready, so `Box`, `Vec`, `Arc`, and the like can be used.
+///
+/// To use the heap on a CPU,
+/// [`CPU_LOCAL_READY`] and [`CPU_FEATURES_ENABLED`] must also hold on the CPU.
+///
+/// [`CPU_LOCAL_READY`]: crate::cpu::local::CPU_LOCAL_READY
+/// [`CPU_FEATURES_ENABLED`]: crate::cpu::CPU_FEATURES_ENABLED
+pub(crate) const HEAP_READY: Condition = Condition::global("mm::heap::HEAP_READY");
 
 /// The trait for the global heap allocator.
 ///

@@ -26,6 +26,7 @@ use linux_boot_params::{BootParams, EfiInfo};
 use spin::Once;
 use tdx_guest::unaccepted_memory::EfiUnacceptedMemory;
 
+pub(crate) use self::init::{AcceptMemory, MEMORY_ACCEPTED};
 use crate::{
     boot::AcceptMemoryMode,
     cpu::CpuId,
@@ -37,7 +38,15 @@ use crate::{
 };
 
 /// Initializes the unaccepted-memory table from the EFI stub boot parameters.
-pub(crate) fn init(boot_params: &BootParams) {
+///
+/// # Safety
+///
+/// The caller must ensure that
+/// 1. this function is called before the memory regions are collected into the early boot
+///    information, which reserves the region in [`table_memory_range`]; and
+/// 2. if the boot parameters contain the address of an unaccepted-memory table, the table is
+///    valid, is accessible via the linear mapping, and will only be modified by this module.
+pub(crate) unsafe fn init(boot_params: &BootParams) {
     let efi_info = boot_params.efi_info;
     assert_eq!(
         efi_info.efi_loader_signature,
@@ -58,9 +67,9 @@ pub(crate) fn init(boot_params: &BootParams) {
 
     crate::info!("Found unaccepted memory table at {:p}", table_ptr);
     // SAFETY:
-    // - The table is safe to read because of the contract with the EFI stub.
-    // - We reserve the table region in `table_memory_range`, so it will live as an immutable
-    //   reference for `'static`.
+    // - The caller ensures that the table is safe to read.
+    // - The region in `table_memory_range` is reserved (guaranteed by the caller), so it will live
+    //   as an immutable reference for `'static`.
     // - Set bits represent up-to-date pending units. Only `ensure_accepted` will accept them.
     let table: &'static EfiUnacceptedMemory = unsafe { &*table_ptr };
 
@@ -75,13 +84,7 @@ pub(crate) fn table_memory_range() -> Option<Range<Paddr>> {
     Some(base..base + size)
 }
 
-/// Accepts the BSP's slice of unaccepted memory, waits for all APs to finish,
-/// and publishes the accepted memory to the global frame allocator.
-///
-/// # Safety
-///
-/// This function must be called only once in the boot context of the BSP, after booting APs.
-pub(crate) unsafe fn accept_memory_on_bsp() {
+fn accept_memory_on_bsp() {
     if crate::boot::early_cmdline().accept_memory_mode != AcceptMemoryMode::Eager {
         return;
     }
@@ -230,6 +233,52 @@ fn partition_units(total_units: u64, index: usize, num_cpus: usize) -> Range<u64
 static UNACCEPTED_TABLE: Once<&'static EfiUnacceptedMemory> = Once::new();
 static EARLY_ALLOCATED_RANGES: Once<[Range<Paddr>; 2]> = Once::new();
 static FINISHED_CPU_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+mod init {
+    use super::accept_memory_on_bsp;
+    use crate::{
+        boot::EARLY_BOOT_INFO_READY,
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_COUNT_READY, CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        mm::frame::allocator::FRAME_ALLOC_READY,
+        smp::APS_BOOTED,
+    };
+
+    /// All memory is accepted if [`AcceptMemoryMode::Eager`] is used in a TDX guest.
+    ///
+    /// [`AcceptMemoryMode::Eager`]: super::AcceptMemoryMode::Eager
+    pub(crate) const MEMORY_ACCEPTED: Condition =
+        Condition::global("mm::frame::unaccepted::MEMORY_ACCEPTED");
+
+    /// A step that accepts all unaccepted memory together with APs
+    /// and publishes the accepted memory to the global frame allocator.
+    ///
+    /// This step does nothing if the kernel does not run in a TDX guest.
+    pub(crate) struct AcceptMemory;
+
+    // SAFETY: `run_once` waits for APs, which accept memory with [`accept_memory_on_ap`],
+    // and then calls the global frame allocator.
+    unsafe impl BootstrapStep for AcceptMemory {
+        type Output = ();
+
+        const NAME: &'static str = "mm::frame::unaccepted::AcceptMemory";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            EARLY_BOOT_INFO_READY,
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            CPU_COUNT_READY,
+            FRAME_ALLOC_READY,
+            APS_BOOTED,
+        ];
+        const WILL_ADD_CONDS: &'static [Condition] = &[MEMORY_ACCEPTED];
+
+        unsafe fn run_once(self) {
+            crate::if_tdx_enabled!({
+                accept_memory_on_bsp();
+            });
+        }
+    }
+}
 
 #[cfg(ktest)]
 mod test {

@@ -20,11 +20,40 @@ pub mod vm;
 #[cfg(feature = "cvm_guest")]
 pub(crate) mod tdx_guest;
 
+use self::{
+    iommu::InitIommu,
+    irq::{chip::InitIrqChip, ipi::InitIpi},
+    kernel::{
+        acpi::{ACPI_INFO_READY, InitAcpiInfo},
+        apic::{APIC_READY, InitApic},
+        tsc::InitTscFreq,
+    },
+    power::InitPower,
+    timer::{InitTimerOnAp, InitTimerOnBsp},
+};
 #[cfg(feature = "cvm_guest")]
-use crate::mm::frame::unaccepted;
+use crate::{
+    arch::serial::{InitTdxEarlyConsole, TDX_EARLY_CONSOLE_PROBED},
+    mm::frame::unaccepted::{self, AcceptMemory},
+};
+use crate::{
+    boot::smp::BootAllAps,
+    bootstrap::{BootstrapCtx, Condition, History},
+    io::{CreateIoMemAllocatorBuilder, InitIoAllocators},
+    power::POWER_READY,
+    smp::IPI_LINE_READY,
+};
 
+/// Initializes the confidential virtual machine (CVM) guest, if the kernel runs in one.
+///
+/// # Safety
+///
+/// The caller must ensure that this function is called only once in the boot context of the BSP,
+/// before [`EARLY_INFO`] is initialized, and that `boot_params` come from the EFI stub.
+///
+/// [`EARLY_INFO`]: crate::boot::EARLY_INFO
 #[cfg(feature = "cvm_guest")]
-pub(crate) fn init_cvm_guest(boot_params: &linux_boot_params::BootParams) {
+pub(crate) unsafe fn init_cvm_guest(boot_params: &linux_boot_params::BootParams) {
     use ::tdx_guest::{
         SeptVeError, disable_sept_ve, init_tdx, metadata, reduce_unnecessary_ve,
         tdcall::{InitError, write_td_metadata},
@@ -59,7 +88,8 @@ pub(crate) fn init_cvm_guest(boot_params: &linux_boot_params::BootParams) {
                 td_info.gpaw,
                 td_info.attributes
             );
-            unaccepted::init(boot_params);
+            // SAFETY: The safety is upheld by the caller.
+            unsafe { unaccepted::init(boot_params) };
         }
         Err(InitError::TdxGetVpInfoError(td_call_error)) => {
             crate::early_println!(
@@ -73,67 +103,51 @@ pub(crate) fn init_cvm_guest(boot_params: &linux_boot_params::BootParams) {
     }
 }
 
-/// Architecture-specific initialization on the bootstrapping processor.
-///
-/// It should be called when the heap and frame allocators are available.
-///
-/// # Safety
-///
-/// 1. This function must be called only once in the boot context of the
-///    bootstrapping processor.
-/// 2. This function must be called after the kernel page table is activated on
-///    the bootstrapping processor.
-pub(crate) unsafe fn late_init_on_bsp() {
-    // SAFETY: This is only called once on this BSP in the boot context.
-    unsafe { trap::init_on_cpu() };
+/// The architecture-specific part of [`crate::boot::init::AP_INHERITED_CONDS`].
+pub(crate) const AP_INHERITED_CONDS: &[Condition] = &[APIC_READY, IPI_LINE_READY];
 
-    // SAFETY: The caller ensures that this function is only called once on BSP,
-    // after the kernel page table is activated.
-    let io_mem_builder = unsafe { io::construct_io_mem_allocator_builder() };
+/// The architecture-specific part of `boot::init::ULTIMATE_GLOBAL_CONDS`.
+pub(crate) const ULTIMATE_GLOBAL_CONDS: &[Condition] = &[
+    ACPI_INFO_READY,
+    POWER_READY,
+    #[cfg(feature = "cvm_guest")]
+    unaccepted::MEMORY_ACCEPTED,
+    #[cfg(feature = "cvm_guest")]
+    TDX_EARLY_CONSOLE_PROBED,
+];
 
-    kernel::apic::init(&io_mem_builder).expect("APIC doesn't exist");
-    irq::chip::init(&io_mem_builder);
-    irq::ipi::init();
+/// The architecture-specific part of `boot::init::ULTIMATE_PER_CPU_CONDS`.
+pub(crate) const ULTIMATE_PER_CPU_CONDS: &[Condition] = &[];
 
-    kernel::tsc::init_tsc_freq();
-    timer::init_on_bsp();
+/// Initializes the architecture-specific part of OSTD on the bootstrapping processor.
+pub(crate) fn late_init_on_bsp<H: History>(ctx: BootstrapCtx<H>) -> BootstrapCtx<impl History> {
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(CreateIoMemAllocatorBuilder);
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(InitApic { io_mem_builder });
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(InitIrqChip { io_mem_builder });
+    let ctx = ctx
+        .run_once(InitIpi)
+        .run_once(InitTscFreq)
+        .run_once(InitTimerOnBsp)
+        .run_once(BootAllAps);
 
-    // SAFETY: We're on the BSP and we're ready to boot all APs.
-    unsafe { crate::boot::smp::boot_all_aps() };
+    #[cfg(feature = "cvm_guest")]
+    let ctx = ctx.run_once(AcceptMemory);
 
-    if_tdx_enabled!({
-        // SAFETY: This is only called once on this BSP in the boot context. APs have been booted.
-        unsafe { unaccepted::accept_memory_on_bsp() };
-    });
+    let (io_mem_builder, ctx) = ctx.run_once_with_output(InitIommu { io_mem_builder });
+    let ctx = ctx
+        .run_once(InitIoAllocators { io_mem_builder })
+        .run_once(InitAcpiInfo)
+        .run_once(InitPower);
 
-    if_tdx_enabled!({
-    } else {
-        match iommu::init(&io_mem_builder) {
-            Ok(_) => {}
-            Err(err) => crate::warn!("IOMMU initialization error: {:?}", err),
-        }
-    });
+    #[cfg(feature = "cvm_guest")]
+    let ctx = ctx.run_once(InitTdxEarlyConsole);
 
-    // SAFETY:
-    // 1. All the system device memory have been removed from the builder.
-    // 2. All the port I/O regions belonging to the system device are defined using the macros.
-    // 3. `MAX_IO_PORT` defined in `crate::arch::io` is the maximum value specified by x86-64.
-    unsafe { crate::io::init(io_mem_builder) };
-
-    kernel::acpi::init();
-    power::init();
+    ctx
 }
 
-/// Initializes application-processor-specific state.
-///
-/// # Safety
-///
-/// 1. This function must be called only once on each application processor.
-/// 2. This function must be called after the BSP's call to [`late_init_on_bsp`],
-///    after the AP's call to [`trap::init_on_cpu`], and before any other
-///    architecture-specific code in this module is called on this AP.
-pub(crate) unsafe fn init_on_ap() {
-    timer::init_on_ap();
+/// Initializes the architecture-specific part of OSTD on an application processor.
+pub(crate) fn init_on_ap<H: History>(ctx: BootstrapCtx<H>) -> BootstrapCtx<impl History> {
+    ctx.run_once(InitTimerOnAp)
 }
 
 /// Returns the frequency of TSC. The unit is Hz.
@@ -194,6 +208,7 @@ pub(crate) fn enable_cpu_features() {
     // modern OSes. See recommendation from "Intel(R) 64 and IA-32 Architectures Software
     // Developer's Manual" - Volume 3 - Section 10.2.1, Configuring the x87 FPU Environment.
     cr0 |= Cr0Flags::NUMERIC_ERROR | Cr0Flags::MONITOR_COPROCESSOR;
+    // SAFETY: The flags only make the CPU report more errors in the kernel mode.
     unsafe { x86_64::registers::control::Cr0::write(cr0) };
 
     let mut cr4 = x86_64::registers::control::Cr4::read();
@@ -212,6 +227,8 @@ pub(crate) fn enable_cpu_features() {
     if has_extensions(IsaExtensions::FSGSBASE) {
         cr4 |= Cr4Flags::FSGSBASE;
     }
+    // SAFETY: The flags only make more instructions available and enable global pages, which the
+    // page table code takes into account when flushing the TLB.
     unsafe { x86_64::registers::control::Cr4::write(cr4) };
 
     if has_extensions(IsaExtensions::XSAVE) {
@@ -223,6 +240,8 @@ pub(crate) fn enable_cpu_features() {
         if has_extensions(IsaExtensions::AVX512F) {
             xcr0 |= XCr0Flags::OPMASK | XCr0Flags::ZMM_HI256 | XCr0Flags::HI16_ZMM;
         }
+        // SAFETY: The CPU supports the extended states that we enable, which are saved and restored
+        // along with the user context.
         unsafe { x86_64::registers::xcontrol::XCr0::write(xcr0) };
     }
 

@@ -6,12 +6,21 @@ use alloc::vec::Vec;
 
 use align_ext::AlignExt;
 
-use crate::{boot::memory_region::MemoryRegionType, io::IoMemAllocatorBuilder};
+use crate::{
+    arch::{iommu::IOMMU_PROBED, kernel::apic::APIC_READY},
+    boot::memory_region::MemoryRegionType,
+    bootstrap::Condition,
+    io::IoMemAllocatorBuilder,
+    irq::IRQ_CHIP_READY,
+};
 
 pub(crate) mod io_mem;
 
 #[cfg(feature = "cvm_guest")]
 pub(crate) mod cvm;
+
+/// The conditions that hold after system devices have reserved their I/O memory.
+pub(crate) const SYSTEM_DEVICES_READY: &[Condition] = &[APIC_READY, IRQ_CHIP_READY, IOMMU_PROBED];
 
 /// Initializes the allocatable MMIO area based on the x86-64 memory distribution map.
 ///
@@ -33,7 +42,7 @@ pub(crate) mod cvm;
 ///    bootstrapping processor.
 /// 2. This function must be called after the kernel page table is activated on
 ///    the bootstrapping processor.
-pub(super) unsafe fn construct_io_mem_allocator_builder() -> IoMemAllocatorBuilder {
+pub(crate) unsafe fn construct_io_mem_allocator_builder() -> IoMemAllocatorBuilder {
     // TODO: Add MMIO regions below 1MB (e.g., VGA framebuffer).
     let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
     let mut ranges = Vec::with_capacity(2);

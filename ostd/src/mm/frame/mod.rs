@@ -223,7 +223,7 @@ impl<M: AnyFrameMeta + ?Sized> Frame<M> {
     /// # Safety
     ///
     /// The caller should only restore a `Frame` that was previously forgotten using
-    /// [`Frame::into_raw`].
+    /// [`Frame::into_raw`], or as part of a forgotten [`Segment`].
     ///
     /// And the restoring operation should only be done once for a forgotten
     /// [`Frame`]. Otherwise double-free will happen.

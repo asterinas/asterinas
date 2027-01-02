@@ -26,8 +26,11 @@ use crate::{
     },
 };
 
+mod init;
 mod monitor;
 pub mod non_null;
+
+pub(crate) use self::init::{InitRcu, RCU_READY};
 
 /// A Read-Copy Update (RCU) cell for sharing a pointer between threads.
 ///
@@ -540,7 +543,3 @@ pub(crate) unsafe fn finish_grace_period() {
 }
 
 static RCU_MONITOR: Once<RcuMonitor> = Once::new();
-
-pub(super) fn init() {
-    RCU_MONITOR.call_once(RcuMonitor::new);
-}

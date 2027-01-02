@@ -11,6 +11,7 @@ pub use jiffies::Jiffies;
 
 use crate::{
     arch::trap::TrapFrame,
+    bootstrap::Condition,
     cpu::{CpuId, PinCurrentCpu},
     cpu_local, irq,
 };
@@ -23,6 +24,17 @@ use crate::{
 /// For system performance reasons, this rate cannot be set too high, otherwise most of the time is
 /// spent in executing timer code.
 pub const TIMER_FREQ: u64 = 1000;
+
+/// The IRQ line and the frequency of the system timer are ready.
+///
+/// This and [`LOCAL_TIMER_STARTED`] do not guarantee that there is a timer on AArch64,
+/// where a failure to initialize the timer is only logged.
+pub(crate) const TIMER_READY: Condition = Condition::global("timer::TIMER_READY");
+
+/// The system timer is started on the current CPU.
+///
+/// Timer interrupts will occur once local IRQs are enabled.
+pub(crate) const LOCAL_TIMER_STARTED: Condition = Condition::per_cpu("timer::LOCAL_TIMER_STARTED");
 
 type InterruptCallback = Box<dyn Fn() + Sync + Send>;
 

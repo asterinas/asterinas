@@ -36,30 +36,30 @@
 
 #![cfg_attr(target_arch = "loongarch64", expect(unused_imports))]
 
+mod init;
 pub(crate) mod kvirt_area;
 
 use core::ops::Range;
 
 use spin::Once;
 
+pub(crate) use self::init::{
+    ActivateKernelPageTable, InitKernelPageTable, KERNEL_PAGE_TABLE_ACTIVE, KERNEL_PAGE_TABLE_READY,
+};
+
 #[cfg(ktest)]
 mod test;
 
 use super::{
-    Frame, HasSize, Paddr, PagingConstsTrait, Vaddr,
-    frame::{
-        Segment,
-        meta::{AnyFrameMeta, MetaPageMeta, mapping},
-    },
-    page_prop::{CachePolicy, PageFlags, PageProperty, PrivilegedPageFlags},
-    page_table::{PageTable, PageTableConfig, largest_pages, max_page_level},
+    Frame, Paddr, PagingConstsTrait, Vaddr,
+    frame::meta::AnyFrameMeta,
+    page_prop::{PageProperty, PrivilegedPageFlags},
+    page_table::{PageTable, PageTableConfig},
 };
 use crate::{
     arch::mm::{PageTableEntry, PagingConsts},
-    boot::memory_region::MemoryRegionType,
-    const_assert, info,
+    const_assert,
     mm::{HasPaddr, PAGE_SIZE, PagingLevel, frame::FrameRef},
-    task::disable_preempt,
 };
 
 // The shortest supported address width is 39 bits. So the literal
@@ -223,113 +223,4 @@ pub(crate) enum MappedItemRef<'a> {
     Tracked(FrameRef<'a, dyn AnyFrameMeta>, PageProperty),
     #[cfg_attr(not(ktest), expect(dead_code))]
     Untracked(Paddr, PagingLevel, PageProperty),
-}
-
-/// Initializes the kernel page table.
-///
-/// This function should be called after:
-///  - the page allocator and the heap allocator are initialized;
-///  - the memory regions are initialized.
-///
-/// This function should be called before:
-///  - any initializer that modifies the kernel page table.
-pub(crate) fn init_kernel_page_table(meta_pages: Segment<MetaPageMeta>) {
-    info!("Initializing the kernel page table");
-
-    // Start to initialize the kernel page table.
-    let kpt = PageTable::<KernelPtConfig>::new_kernel_page_table();
-    let preempt_guard = disable_preempt();
-
-    // In LoongArch64, we don't need to do linear mappings for the kernel because of DMW0.
-    #[cfg(not(target_arch = "loongarch64"))]
-    // Do linear mappings for the kernel.
-    {
-        let max_paddr = crate::mm::frame::max_paddr();
-        let from = LINEAR_MAPPING_BASE_VADDR..LINEAR_MAPPING_BASE_VADDR + max_paddr;
-        let prop = PageProperty {
-            flags: PageFlags::RW,
-            cache: CachePolicy::Writeback,
-            priv_flags: PrivilegedPageFlags::GLOBAL,
-        };
-        let min_level = max_page_level::<KernelPtConfig>(from.len());
-        let mut cursor = kpt
-            .cursor_mut_with_min_level(&preempt_guard, &from, min_level)
-            .unwrap();
-        for (pa, level) in largest_pages::<KernelPtConfig>(from.start, 0, max_paddr) {
-            // SAFETY: We are doing the linear mapping for the kernel.
-            unsafe { cursor.map(MappedItem::Untracked(pa, level, prop)) };
-        }
-    }
-
-    // Map the metadata pages.
-    {
-        let start_va = mapping::frame_to_meta::<PagingConsts>(crate::mm::frame::min_paddr());
-        let from = start_va..start_va + meta_pages.size();
-        let prop = PageProperty {
-            flags: PageFlags::RW,
-            cache: CachePolicy::Writeback,
-            priv_flags: PrivilegedPageFlags::GLOBAL,
-        };
-        let min_level = max_page_level::<KernelPtConfig>(from.len());
-        let mut cursor = kpt
-            .cursor_mut_with_min_level(&preempt_guard, &from, min_level)
-            .unwrap();
-        // We use untracked mapping so that we can benefit from huge pages.
-        // We won't unmap them anyway, so there's no leaking problem yet.
-        let pa_range = meta_pages.into_raw();
-        for (pa, level) in
-            largest_pages::<KernelPtConfig>(from.start, pa_range.start, pa_range.len())
-        {
-            // SAFETY: We are doing the metadata mappings for the kernel.
-            unsafe { cursor.map(MappedItem::Untracked(pa, level, prop)) };
-        }
-    }
-
-    // In LoongArch64, we don't need to do linear mappings for the kernel code because of DMW0.
-    #[cfg(not(target_arch = "loongarch64"))]
-    // Map for the kernel code itself.
-    // TODO: set separated permissions for each segments in the kernel.
-    {
-        let regions = &crate::boot::EARLY_INFO.get().unwrap().memory_regions;
-        let region = regions
-            .iter()
-            .find(|r| r.typ() == MemoryRegionType::Kernel)
-            .unwrap();
-        let offset = kernel_loaded_offset();
-        let from = region.base() + offset..region.end() + offset;
-        let prop = PageProperty {
-            flags: PageFlags::RWX,
-            cache: CachePolicy::Writeback,
-            priv_flags: PrivilegedPageFlags::GLOBAL,
-        };
-        let min_level = max_page_level::<KernelPtConfig>(from.len());
-        let mut cursor = kpt
-            .cursor_mut_with_min_level(&preempt_guard, &from, min_level)
-            .unwrap();
-        for (pa, level) in largest_pages::<KernelPtConfig>(from.start, region.base(), from.len()) {
-            // SAFETY: We are doing the kernel code mapping.
-            unsafe { cursor.map(MappedItem::Untracked(pa, level, prop)) };
-        }
-    }
-
-    KERNEL_PAGE_TABLE.call_once(|| kpt);
-}
-
-/// Activates the kernel page table.
-///
-/// All address translation of symbols in the boot sections must be manually
-/// done from now on.
-///
-/// # Safety
-///
-/// This function must only be called once per CPU.
-pub(crate) unsafe fn activate_kernel_page_table() {
-    let kpt = KERNEL_PAGE_TABLE
-        .get()
-        .expect("The kernel page table is not initialized yet");
-    // SAFETY: The kernel page table is initialized properly.
-    unsafe {
-        kpt.first_activate_unchecked();
-        crate::arch::mm::tlb_flush_all_including_global();
-    }
 }

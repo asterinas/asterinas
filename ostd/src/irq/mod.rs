@@ -73,6 +73,7 @@
 
 mod bottom_half;
 mod guard;
+mod init;
 mod level;
 mod top_half;
 
@@ -81,6 +82,9 @@ pub use guard::{DisabledLocalIrqGuard, disable_local};
 pub use level::InterruptLevel;
 pub use top_half::{IrqCallbackFunction, IrqLine};
 
+pub(crate) use self::init::{
+    EnableLocalIrq, IRQ_CHIP_READY, InitTrapHandling, LOCAL_IRQ_ENABLED, TRAP_HANDLING_READY,
+};
 use crate::{
     arch::{irq::HwIrqLine, trap::TrapFrame},
     cpu::PrivilegeLevel,

@@ -6,8 +6,8 @@ use fdt::{Fdt, node::FdtNode};
 use int_to_c_enum::TryFromInt;
 use spin::Once;
 
+pub(in crate::arch) use self::init::InitPower;
 use crate::{
-    arch::boot,
     io::IoMem,
     mm::{HasPaddr, HasSize, VmIoOnce},
     power::ExitCode,
@@ -36,40 +36,6 @@ pub fn try_restart(_code: ExitCode) {
     if let Some(action) = RESTART.get() {
         action.trigger();
     }
-}
-
-pub(super) fn init() {
-    let device_tree = boot::DEVICE_TREE.get().unwrap();
-
-    let poweroff = find_action(device_tree, "syscon-poweroff", None);
-    let restart = find_action(device_tree, "syscon-reboot", poweroff.as_ref());
-
-    if let Some(action) = poweroff {
-        POWEROFF.call_once(|| action);
-    }
-    if let Some(action) = restart {
-        RESTART.call_once(|| action);
-    }
-}
-
-fn find_action(
-    device_tree: &Fdt,
-    compatible: &str,
-    shared: Option<&PowerAction>,
-) -> Option<PowerAction> {
-    device_tree
-        .all_nodes()
-        .filter(is_available)
-        .find_map(|parent| {
-            parent
-                .children()
-                .filter(is_available)
-                .filter(|node| {
-                    node.compatible()
-                        .is_some_and(|c| c.all().any(|c| c == compatible))
-                })
-                .find_map(|node| PowerAction::parse(device_tree, node, parent, shared))
-        })
 }
 
 fn is_available(node: &FdtNode) -> bool {
@@ -198,5 +164,73 @@ impl PowerAction {
             IoWidth::Half => self.register.write_once(0, &(value as u16)).unwrap(),
             IoWidth::Word => self.register.write_once(0, &value).unwrap(),
         }
+    }
+}
+
+mod init {
+    use fdt::Fdt;
+
+    use super::{POWEROFF, PowerAction, RESTART, is_available};
+    use crate::{
+        arch::boot,
+        boot::EARLY_BOOT_INFO_READY,
+        bootstrap::{BootstrapStep, Condition},
+        cpu::{CPU_FEATURES_ENABLED, local::CPU_LOCAL_READY},
+        io::IO_ALLOCATORS_READY,
+        mm::{heap::HEAP_READY, kspace::KERNEL_PAGE_TABLE_ACTIVE},
+        power::POWER_READY,
+    };
+
+    /// A step that initializes power management according to the device tree.
+    pub(in crate::arch) struct InitPower;
+
+    // SAFETY: `run_once` acquires I/O memory, which is never released.
+    unsafe impl BootstrapStep for InitPower {
+        type Output = ();
+
+        const NAME: &'static str = "arch::power::InitPower";
+        const REQUIRED_CONDS: &'static [Condition] = &[
+            EARLY_BOOT_INFO_READY,
+            CPU_FEATURES_ENABLED,
+            CPU_LOCAL_READY,
+            HEAP_READY,
+            KERNEL_PAGE_TABLE_ACTIVE,
+            IO_ALLOCATORS_READY,
+        ];
+        const WILL_ADD_CONDS: &'static [Condition] = &[POWER_READY];
+
+        unsafe fn run_once(self) {
+            let device_tree = boot::DEVICE_TREE.get().unwrap();
+
+            let poweroff = find_action(device_tree, "syscon-poweroff", None);
+            let restart = find_action(device_tree, "syscon-reboot", poweroff.as_ref());
+
+            if let Some(action) = poweroff {
+                POWEROFF.call_once(|| action);
+            }
+            if let Some(action) = restart {
+                RESTART.call_once(|| action);
+            }
+        }
+    }
+
+    fn find_action(
+        device_tree: &Fdt,
+        compatible: &str,
+        shared: Option<&PowerAction>,
+    ) -> Option<PowerAction> {
+        device_tree
+            .all_nodes()
+            .filter(is_available)
+            .find_map(|parent| {
+                parent
+                    .children()
+                    .filter(is_available)
+                    .filter(|node| {
+                        node.compatible()
+                            .is_some_and(|c| c.all().any(|c| c == compatible))
+                    })
+                    .find_map(|node| PowerAction::parse(device_tree, node, parent, shared))
+            })
     }
 }

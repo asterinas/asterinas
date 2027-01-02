@@ -11,6 +11,7 @@ macro_rules! __log_prefix {
 
 mod dma_remapping;
 mod fault;
+mod init;
 mod interrupt_remapping;
 mod invalidate;
 mod registers;
@@ -20,7 +21,8 @@ pub(in crate::arch) use interrupt_remapping::{
     IrtEntryHandle, alloc_irt_entry, has_interrupt_remapping,
 };
 
-use crate::{io::IoMemAllocatorBuilder, mm::page_table::PageTableError};
+pub(in crate::arch) use self::init::{IOMMU_PROBED, InitIommu};
+use crate::mm::page_table::PageTableError;
 
 /// An enumeration representing possible errors related to IOMMU.
 #[derive(Debug)]
@@ -30,12 +32,4 @@ pub(crate) enum IommuError {
     /// Error encountered during modification of the page table.
     #[expect(dead_code)]
     ModificationError(PageTableError),
-}
-
-pub(crate) fn init(io_mem_builder: &IoMemAllocatorBuilder) -> Result<(), IommuError> {
-    registers::init(io_mem_builder)?;
-    invalidate::init();
-    dma_remapping::init();
-    interrupt_remapping::init();
-    Ok(())
 }
