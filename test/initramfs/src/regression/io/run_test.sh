@@ -20,4 +20,5 @@ set -e
 ./file_io/fcntl_sigio
 ./file_io/fcntl_status_flags
 ./file_io/file_err
+./file_io/umask
 ./file_io/iovec_err
