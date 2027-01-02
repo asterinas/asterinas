@@ -50,4 +50,4 @@ External links.
 -->
 [ostd-pod]: https://docs.rs/ostd-pod/
 [zerocopy]: https://docs.rs/zerocopy/
-[`::core::prelude::v1::derive`]: https://doc.rust-lang.org/core/prelude/v1/attr.derive.html
+[`::core::prelude::v1::derive`]: https://doc.rust-lang.org/core/attr.derive.html
