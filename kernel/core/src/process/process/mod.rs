@@ -10,7 +10,7 @@ use ostd::timer::Jiffies;
 use self::timer_manager::PosixTimerManager;
 use super::{
     pid_table::{self, PidTable},
-    posix_thread::{AsPosixThread, FIRST_POSIX_TID},
+    posix_thread::{AsPosixThread, FIRST_POSIX_TID, PosixThread},
     process_vm::ProcessVmarGuard,
     rlimit::ResourceLimits,
     signal::{
@@ -136,6 +136,9 @@ pub struct Process {
     // Signal
     /// Sig dispositions
     sig_dispositions: Mutex<Arc<Mutex<SigDispositions>>>,
+    /// Serializes job-control signal generation with dequeue and group stop.
+    /// Incremented on every SIGCONT, even if the process is still running.
+    pub(super) sigcont_count: Mutex<u64>,
     /// The process-level sigqueue.
     sig_queues: SigQueues,
     /// The signal that the process should receive when parent process exits.
@@ -261,6 +264,7 @@ impl Process {
                 is_child_subreaper: AtomicBool::new(false),
                 has_child_subreaper: AtomicBool::new(false),
                 sig_dispositions: Mutex::new(sig_dispositions),
+                sigcont_count: Mutex::new(0),
                 sig_queues: SigQueues::new(),
                 parent_death_signal: AtomicSigNum::new_empty(),
                 exit_signal: AtomicSigNum::new_empty(),
@@ -643,6 +647,11 @@ impl Process {
             return;
         }
 
+        if signal.num().is_job_control() {
+            self.enqueue_job_control_signal(signal, None);
+            return;
+        }
+
         self.sig_queues.enqueue(signal);
 
         for task in self.tasks.lock().as_slice() {
@@ -653,6 +662,57 @@ impl Process {
             // for simplicity we wake up all threads.
             // Reference: <https://elixir.bootlin.com/linux/v6.17/source/kernel/signal.c#L969>.
             posix_thread.wake_signalled_waker();
+        }
+    }
+
+    /// Applies job-control effects at generation time, independently of the
+    /// signal mask and disposition. Only delivery is thread-specific.
+    pub(super) fn enqueue_job_control_signal(
+        &self,
+        signal: Box<dyn Signal>,
+        target: Option<&PosixThread>,
+    ) {
+        use super::signal::constants::SIGCONT;
+
+        let is_cont = signal.num() == SIGCONT;
+        let discard: &[SigNum] = if is_cont {
+            &SigNum::STOP_SIGNALS
+        } else {
+            &[SIGCONT]
+        };
+        let queues = target.map_or(&self.sig_queues, PosixThread::sig_queues);
+
+        // Lock order: tasks -> sigcont_count -> individual signal queues.
+        let tasks = self.tasks.lock();
+        if target.is_some_and(PosixThread::has_exited) {
+            return;
+        }
+
+        let mut count = self.sigcont_count.lock();
+        let notify = queues.enqueue_no_notify(signal);
+        self.sig_queues.discard_std(discard);
+        let resumed = if is_cont {
+            *count = count.wrapping_add(1);
+            self.status.stop_status().resume()
+        } else {
+            false
+        };
+
+        for task in tasks.as_slice() {
+            let thread = task.as_posix_thread().unwrap();
+            thread.sig_queues().discard_std(discard);
+            if resumed || target.is_none_or(|target| core::ptr::eq(target, thread)) {
+                thread.wake_signalled_waker();
+            }
+        }
+        drop(count);
+        drop(tasks);
+
+        if notify {
+            queues.notify_signalfd();
+        }
+        if resumed {
+            self.wake_up_parent();
         }
     }
 
@@ -689,25 +749,17 @@ impl Process {
         &self.status
     }
 
-    /// Stops the process.
-    pub(crate) fn stop(&self, sig_num: SigNum) {
-        if self.status.stop_status().stop(sig_num) {
-            self.wake_up_parent();
+    /// A SIGCONT generated since dequeue cancels the stop, even if it
+    /// arrived during a ptrace stop and is itself blocked or ignored.
+    pub(super) fn stop(&self, sig_num: SigNum, sigcont_count: u64) {
+        let count = self.sigcont_count.lock();
+        if *count != sigcont_count {
+            return;
         }
-    }
-
-    /// Resumes the stopped process.
-    pub(crate) fn resume(&self) {
-        if self.status.stop_status().resume() {
+        let stopped = self.status.stop_status().stop(sig_num);
+        drop(count);
+        if stopped {
             self.wake_up_parent();
-
-            // Note that the resume function is called by the thread which deals with SIGCONT,
-            // since SIGCONT is handled by any thread in this process, we need to wake
-            // up other stopped threads in the same process.
-            for task in self.tasks.lock().as_slice() {
-                let posix_thread = task.as_posix_thread().unwrap();
-                posix_thread.wake_signalled_waker();
-            }
         }
     }
 
@@ -723,8 +775,10 @@ impl Process {
 
     fn wake_up_parent(&self) {
         let parent_guard = self.parent.lock();
-        let parent = parent_guard.process().upgrade().unwrap();
-        parent.children_wait_queue.wake_all();
+        // The sender of SIGCONT can race with the target being reaped.
+        if let Some(parent) = parent_guard.process().upgrade() {
+            parent.children_wait_queue.wake_all();
+        }
     }
 
     // ******************* Subreaper ********************

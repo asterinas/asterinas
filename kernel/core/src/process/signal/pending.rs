@@ -72,6 +72,7 @@ pub(crate) trait HandlePendingSignal {
 
 impl HandlePendingSignal for Context<'_> {
     fn pending_signals(&self) -> SigSet {
+        let _guard = self.process.sigcont_count.lock();
         self.posix_thread.sig_queues().sig_pending() | self.process.sig_queues().sig_pending()
     }
 
@@ -87,22 +88,15 @@ impl HandlePendingSignal for Context<'_> {
     }
 
     fn dequeue_signal(&self, mask: &SigMask) -> Option<DequeuedSignal> {
-        self.posix_thread
-            .sig_queues()
-            .dequeue(mask)
-            .map(DequeuedSignal::FromThread)
-            .or_else(|| {
-                self.process
-                    .sig_queues()
-                    .dequeue(mask)
-                    .map(DequeuedSignal::FromProcess)
-            })
+        dequeue_signal(self.posix_thread, &self.process, mask).map(|(signal, _)| signal)
     }
 }
 
 impl HandlePendingSignal for PosixThread {
     fn pending_signals(&self) -> SigSet {
-        self.sig_queues().sig_pending() | self.process().sig_queues().sig_pending()
+        let process = self.process();
+        let _guard = process.sigcont_count.lock();
+        self.sig_queues().sig_pending() | process.sig_queues().sig_pending()
     }
 
     fn has_pending(&self) -> bool {
@@ -116,16 +110,29 @@ impl HandlePendingSignal for PosixThread {
     }
 
     fn dequeue_signal(&self, mask: &SigMask) -> Option<DequeuedSignal> {
-        self.sig_queues()
-            .dequeue(mask)
-            .map(DequeuedSignal::FromThread)
-            .or_else(|| {
-                self.process()
-                    .sig_queues()
-                    .dequeue(mask)
-                    .map(DequeuedSignal::FromProcess)
-            })
+        dequeue_signal(self, &self.process(), mask).map(|(signal, _)| signal)
     }
+}
+
+/// Snapshot the SIGCONT count at dequeue, before the tracer can delay or
+/// replace the signal. No lock may be held across the ptrace stop.
+pub(super) fn dequeue_signal(
+    thread: &PosixThread,
+    process: &Process,
+    mask: &SigMask,
+) -> Option<(DequeuedSignal, u64)> {
+    let count = process.sigcont_count.lock();
+    let signal = thread
+        .sig_queues()
+        .dequeue(mask)
+        .map(DequeuedSignal::FromThread)
+        .or_else(|| {
+            process
+                .sig_queues()
+                .dequeue(mask)
+                .map(DequeuedSignal::FromProcess)
+        })?;
+    Some((signal, *count))
 }
 
 fn has_pending_signal(posix_thread: &PosixThread, process: &Process) -> bool {
@@ -138,6 +145,7 @@ fn has_pending_signal(posix_thread: &PosixThread, process: &Process) -> bool {
     let sig_dispositions = process.sig_dispositions().lock();
     let sig_dispositions = sig_dispositions.lock();
     let blocked = posix_thread.sig_mask();
+    let _guard = process.sigcont_count.lock();
 
     posix_thread
         .sig_queues()

@@ -36,12 +36,35 @@ impl SigQueues {
     }
 
     pub(crate) fn enqueue(&self, signal: Box<dyn Signal>) {
+        if self.enqueue_no_notify(signal) {
+            self.notify_signalfd();
+        }
+    }
+
+    /// The caller must notify signalfd after releasing any outer locks.
+    pub(in crate::process) fn enqueue_no_notify(&self, signal: Box<dyn Signal>) -> bool {
         let mut queues = self.queues.lock();
-        if queues.enqueue(signal) {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            // Avoid holding lock when notifying observers
-            drop(queues);
-            self.signalfd_pollee.notify(IoEvents::IN);
+        if !queues.enqueue(signal) {
+            return false;
+        }
+        self.count.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+
+    pub(in crate::process) fn notify_signalfd(&self) {
+        self.signalfd_pollee.notify(IoEvents::IN);
+    }
+
+    pub(in crate::process) fn discard_std(&self, signals: &[SigNum]) {
+        if self.is_empty() {
+            return;
+        }
+
+        let mut queues = self.queues.lock();
+        for &num in signals {
+            if queues.get_std_queue_mut(num).take().is_some() {
+                self.count.fetch_sub(1, Ordering::Relaxed);
+            }
         }
     }
 

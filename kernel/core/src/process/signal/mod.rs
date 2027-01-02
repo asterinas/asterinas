@@ -68,7 +68,7 @@ pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
         .take()
         .map(|mask| RestoreSigMaskGuard { ctx, mask });
 
-    let (dequeued, sig_action) = if let Some(dequeued_signal) = dequeue_pending_signal(ctx) {
+    let pending = if let Some(dequeued_signal) = dequeue_pending_signal(ctx) {
         dequeued_signal
     } else {
         // Fast path: There is no signal mask to restore.
@@ -86,6 +86,7 @@ pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
         }
     };
 
+    let (dequeued, sig_action, sigcont_count) = pending;
     let (signal, sig_action) = if dequeued.num() != SIGKILL {
         match ctx.posix_thread.ptrace_stop(dequeued, ctx, user_ctx) {
             PtraceStopResult::Continued(Some(dequeued)) => {
@@ -109,7 +110,7 @@ pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
             PtraceStopResult::Continued(None) => return,
             PtraceStopResult::Interrupted => {
                 match dequeue_pending_signal(ctx) {
-                    Some((dequeued, action)) if dequeued.num() == SIGKILL => {
+                    Some((dequeued, action, _)) if dequeued.num() == SIGKILL => {
                         (dequeued.unwrap(), action)
                     }
                     // SIGKILL was consumed by a sibling thread; this thread will be
@@ -201,8 +202,9 @@ pub(crate) fn handle_pending_signal(user_ctx: &mut UserContext, ctx: &Context) {
                     do_exit_group(TermStatus::Killed(sig_num), ctx, user_ctx);
                 }
                 SigDefaultAction::Ign => {}
-                SigDefaultAction::Stop => ctx.process.stop(sig_num),
-                SigDefaultAction::Cont => ctx.process.resume(),
+                SigDefaultAction::Stop => ctx.process.stop(sig_num, sigcont_count),
+                // SIGCONT already resumed the process when it was generated.
+                SigDefaultAction::Cont => {}
             }
         }
     }
@@ -233,7 +235,7 @@ impl Drop for RestoreSigMaskGuard<'_> {
     }
 }
 
-fn dequeue_pending_signal(ctx: &Context) -> Option<(DequeuedSignal, SigAction)> {
+fn dequeue_pending_signal(ctx: &Context) -> Option<(DequeuedSignal, SigAction, u64)> {
     let posix_thread = ctx.posix_thread;
 
     // Fast path: no pending signals at either the thread or process level.
@@ -245,15 +247,16 @@ fn dequeue_pending_signal(ctx: &Context) -> Option<(DequeuedSignal, SigAction)> 
     let sig_dispositions = sig_dispositions.lock();
 
     let sig_mask = posix_thread.sig_mask();
-    let (signal, sig_num, sig_action) = loop {
-        let signal = ctx.dequeue_signal(&sig_mask)?;
+    let (signal, sig_num, sig_action, sigcont_count) = loop {
+        let (signal, sigcont_count) =
+            pending::dequeue_signal(posix_thread, &ctx.process, &sig_mask)?;
         let sig_num = signal.num();
         let sig_action = sig_dispositions.get(sig_num);
         if sig_action.will_ignore(sig_num) && !posix_thread.is_traced() {
             continue;
         }
 
-        break (signal, sig_num, sig_action);
+        break (signal, sig_num, sig_action, sigcont_count);
     };
 
     debug!(
@@ -263,7 +266,7 @@ fn dequeue_pending_signal(ctx: &Context) -> Option<(DequeuedSignal, SigAction)> 
         sig_action
     );
 
-    Some((signal, sig_action))
+    Some((signal, sig_action, sigcont_count))
 }
 
 /// Re-queue the ptrace-captured signal.
