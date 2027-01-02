@@ -117,6 +117,11 @@ fn update_existing_signalfd(
 
     signal_file.update_signal_mask(new_mask);
     signal_file.set_non_blocking(non_blocking);
+
+    // Signals that are already pending may match the new mask.
+    // Reference: <https://elixir.bootlin.com/linux/v7.0/source/fs/signalfd.c#L293>.
+    ctx.posix_thread.notify_signalfd_pollers();
+
     Ok(raw_fd)
 }
 

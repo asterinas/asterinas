@@ -272,6 +272,15 @@ impl PosixThread {
             .register_signalfd_poller(poller, mask);
     }
 
+    /// Notifies the signalfd pollers of all threads in the current process.
+    ///
+    /// This should be called when a signalfd may become readable without a new signal arriving.
+    pub(crate) fn notify_signalfd_pollers(&self) {
+        // Every signalfd poller is registered with the process-wide queues, no matter which
+        // thread it belongs to. So there is no need to notify the per-thread queues.
+        self.process().sig_queues().notify_signalfd_pollers();
+    }
+
     /// Returns a reference to the profiling clock of the current thread.
     pub(crate) fn prof_clock(&self) -> &Arc<ProfClock> {
         &self.prof_clock
