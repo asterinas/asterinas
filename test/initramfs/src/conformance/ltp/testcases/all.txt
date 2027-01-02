@@ -907,7 +907,7 @@ mmap03
 # mmap04
 mmap05
 mmap06
-# mmap08
+mmap08
 mmap09
 # mmap12
 # mmap13
