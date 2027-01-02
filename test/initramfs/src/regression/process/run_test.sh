@@ -65,6 +65,7 @@ fi
 ./sched/setpriority_permission
 
 ./signal/kill
+./signal/orphaned_pgrp
 ./signal/parent_death_signal
 ./signal/pidfd_send_signal
 ./signal/rt_sigpending
